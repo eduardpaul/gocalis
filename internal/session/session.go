@@ -24,6 +24,12 @@ const (
 	StateDone State = "DONE"
 )
 
+// capturePreRoll is how much audio before the VAD first calls it speech a
+// capture keeps. Silero needs 0.25 s of speech, plus its window, before it
+// says so, so a shorter pre-roll cuts a soft first syllable ("apaga" heard as
+// "paga").
+const capturePreRoll = 16000 / 2
+
 // Session owns the per-turn state for one interaction: an explicit lifecycle
 // FSM, an isolated capture buffer, and barge-in signaling. It is safe for
 // concurrent use.
@@ -217,8 +223,8 @@ func (s *Session) FeedPCM(samples []float32, speech bool) {
 		}
 		if s.speechStarted.IsZero() {
 			s.preRoll = append(s.preRoll, samples...)
-			if len(s.preRoll) > 16000/4 {
-				s.preRoll = append([]float32(nil), s.preRoll[len(s.preRoll)-16000/4:]...)
+			if len(s.preRoll) > capturePreRoll {
+				s.preRoll = append([]float32(nil), s.preRoll[len(s.preRoll)-capturePreRoll:]...)
 			}
 			return
 		}

@@ -471,9 +471,10 @@ type WakeVerifyConfig struct {
 	// Default 3.
 	TimeoutSeconds float64 `yaml:"timeout_seconds"`
 
-	// AcceptEmpty accepts a detection when the recognizer wrote nothing at
-	// all, instead of refusing it as noise. Default false.
-	AcceptEmpty bool `yaml:"accept_empty"`
+	// RejectEmpty refuses a detection when the recognizer wrote nothing at
+	// all. Off by default: on the evaluation corpus Moonshine wrote nothing
+	// for 11% of real "Hey Alfred"s said alone, and for 0.3% of other speech.
+	RejectEmpty bool `yaml:"reject_empty"`
 }
 
 // LoadConfig reads and parses a YAML configuration file.

@@ -17,7 +17,7 @@ kws:
     # pre_roll_seconds: 1.5
     # post_roll_seconds: 0.4
     # timeout_seconds: 3
-    # accept_empty: false
+    # reject_empty: false
   one_breath: true
   vad_gain: true
 ```
@@ -60,7 +60,7 @@ The similarity is one minus the edit distance over the longer length.
 
 A detection is refused when:
 
-- the ASR wrote nothing (`empty`; `accept_empty: true` accepts these instead),
+- the ASR wrote nothing (`empty`), only with `reject_empty: true`,
 - a `confusables` phrase matches the text `confusable_margin` (0.1) better
   than the wake phrase does (`confusable`), or
 - the wake phrase matches less than `min_similarity` (0.75) (`no_match`).
@@ -152,4 +152,72 @@ a stub transport, audio in real time) when `GOCALIS_WAKE_MODELS` and
 
 ## Measurements
 
-(filled in below)
+`tools/wakeeval` on 10 Supertonic Spanish voices saying "Hey Alfred" alone, "Hey
+Alfred, <one of 15 commands>" without a pause, 25 near misses ("Hey, Alfonso",
+"Al freír el huevo", "La alfalfa"…) and 20 everyday sentences, in five rooms:
+clean (-20 dBFS), noisy (-26 dBFS, pink noise at 10 dB SNR), far (-38 dBFS,
+reverb, 15 dB SNR), quiet (-46 dBFS) and faint (-58 dBFS). Spotter threshold
+0.25, `phrases: ["hey alfred", "alfred"]`, no confusables, defaults otherwise.
+The voices are synthetic; read the numbers as relative, not as what the
+household will see.
+
+### Second opinion
+
+| | wake words caught | near misses fired | other speech fired |
+|---|---|---|---|
+| spotter alone | 24.1% (164/680) | 0/1250 | 0/1000 |
+| spotter + check | 22.6% (154/680) | 0/1250 | 0/1000 |
+
+- The spotter is the weak stage: it hears 45% of the wake words in the clean
+  room, 15% in noise, 36% in the quiet room and almost none in the far one. At
+  threshold 0.10 it hears 24.9%. It never fired on anything else, so at this
+  threshold there was no false wake for the check to remove.
+- The check kept 94% of what the spotter caught (154/164). All 10 refusals
+  were `no_match`, mostly Moonshine writing "Hey Alfred" as "Ella al frente".
+  Adding that as a phrase recovers them (23.7%) but then accepts 7% of near
+  misses, so it is not in the defaults. Refusing empty transcripts
+  (`reject_empty: true`) would drop recall to 20.0%: 11% of real wake words
+  come back empty, against 0.3% of other speech.
+- What the check would let through from a more eager spotter, measured by
+  running it at the end of every near miss and sentence: 0.9% of near misses
+  (11/1249) and 0.1% of other speech (1/995). The near misses it accepts are
+  really heard as the wake word ("Al freír el huevo" -> "Alfred y el huevo")
+  or come back empty; a `confusables` entry cannot fix the first kind.
+
+### One breath
+
+146 "Hey Alfred, <command>" streams the spotter caught:
+
+| | command exactly right | first word right | word error rate |
+|---|---|---|---|
+| old flow (reply, chime, then listen) | 0% | 0% | 1.00 |
+| capture cut at the detection | 0% | 1.4% | 0.63 |
+| one breath (pre-roll + capture, wake phrase stripped) | 82.2% | 91.1% | 0.07 |
+
+93.8% of them were taken as one breath. Of 18 "Hey Alfred" said alone, none
+were (no reply wrongly skipped). Cutting at the detection loses the command's
+first word nearly every time ("enciende la luz" -> "de la luz"), which is why
+the cut is made in the text.
+
+### VAD gain
+
+No measurable effect. On 18 commands said after the reply, the VAD heard all
+of them with and without gain, including the quiet room at a median of x3.5;
+it found speech in 68% of frames either way. It is cheap and stays as a
+safeguard for devices quieter than these rooms, but there is no number to show
+for it yet.
+
+### A fix found on the way
+
+`internal/runtime/wake_integration_test.go` found that a command said after
+the reply lost a soft first syllable ("apaga" -> "paga"), in the old flow as
+in the new. A turn kept only 0.25 s of audio before the VAD first called it
+speech, and Silero needs 0.25 s of speech, plus its window, before it does.
+The capture now keeps 0.5 s.
+
+### Time
+
+The check took a median of 729 ms (p90 898 ms) on 4 threads with nothing else
+running, and 1.97 s on 1 thread with four checks sharing the CPU. Set
+`timeout_seconds` above what the node's machine needs; a check that times out
+accepts.

@@ -14,8 +14,9 @@ word's level.
 The spotter (`sherpa-onnx-kws-zipformer-gigaspeech-3.3M`) is an English model.
 A Spanish speaker's "Hey Alfred" is not the English one, and the measurements in
 [wake-word.md](wake-word.md) show the spotter is the weakest stage: it misses a
-large share of wake words that the recognizer then hears clearly, and lowering
-its threshold from 0.25 to 0.10 changed nothing.
+large share of wake words that the recognizer then hears clearly (it caught
+24% of synthesized Spanish "Hey Alfred"s), and lowering its threshold from
+0.25 to 0.10 only took that to 25%.
 
 Home Assistant's largest single gain came from the same kind of fix: accepting
 three pronunciations of "nabu" took British speakers from 65.5% to 92.5%.

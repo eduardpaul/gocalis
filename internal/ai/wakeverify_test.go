@@ -34,6 +34,7 @@ func verifyConfig() config.WakeVerifyConfig {
 		Enabled:          true,
 		Phrases:          map[string][]string{"ALFRED": {"alfred", "alfredo"}},
 		Confusables:      []string{"alfombra", "al frente"},
+		RejectEmpty:      true,
 		MinSimilarity:    0.75,
 		ConfusableMargin: 0.1,
 		TimeoutSeconds:   0.2,
@@ -79,9 +80,9 @@ func TestWakeVerifierFailsOpen(t *testing.T) {
 	if got := none.Verify(context.Background(), "ALFRED", nil); !got.Accepted {
 		t.Errorf("a disabled verifier refused: %+v", got)
 	}
-	cfg.AcceptEmpty = true
+	cfg.RejectEmpty = false
 	if got := NewWakeVerifier(&fakeTranscriber{}, cfg, "es", 10).Judge("ALFRED", ""); !got.Accepted {
-		t.Errorf("accept_empty refused an empty transcript: %+v", got)
+		t.Errorf("without reject_empty an empty transcript was refused: %+v", got)
 	}
 }
 

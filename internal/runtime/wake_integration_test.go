@@ -294,36 +294,44 @@ func TestWakeAloneStillReplies(t *testing.T) {
 	t.Fatal("no voice's wake word was taken")
 }
 
-// Ordinary speech the spotter fires on is refused with a wake_rejected
-// event, and no turn starts.
+// A detection whose audio the recognizer does not write as the wake phrase is
+// refused with a wake_rejected event, and no turn starts. The spotter almost
+// never fires on the corpus's other speech (see docs/wake-word.md), so the
+// test fires it on a real "Hey Alfred" and tells the check to expect a phrase
+// the recognizer will not write: the runtime's refusal path, not the
+// matching, is what is under test here (tools/wakeeval measures that).
 func TestWakeRefusesWhatIsNotTheWakeWord(t *testing.T) {
 	models, corpus, clips := loadCorpus(t)
 	h := startWakeNode(t, models, config.KWSConfig{
-		Verify:        config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"HEY_ALFRED": {"hey alfred", "alfred"}}},
+		OneBreath: true,
+		Verify: config.WakeVerifyConfig{Enabled: true, RejectEmpty: true,
+			Phrases: map[string][]string{"HEY_ALFRED": {"abracadabra"}}},
 		WakeResponses: []string{"¿Qué desea?"},
 	})
-	fired := 0
 	for _, c := range clips {
-		if c.Kind != "near_miss" && c.Kind != "speech" {
+		if c.Kind != "wake_cmd" || c.Command != "enciende la luz del salón" {
 			continue
 		}
 		h.play(readClip(t, corpus, c))
-		ev, ok := h.awaitWake(1500 * time.Millisecond)
+		ev, ok := h.awaitWake(6 * time.Second)
 		if !ok {
+			t.Logf("voice %d: the spotter did not fire; trying the next voice", c.Voice)
 			continue
 		}
-		fired++
 		if ev.Event != "wake_rejected" {
-			t.Errorf("%q (voice %d) was taken for the wake word: %+v", c.Text, c.Voice, ev)
+			t.Fatalf("voice %d: want wake_rejected, got %+v", c.Voice, ev)
 		}
-		if fired >= 3 {
-			break
+		if ev.Reason != string(ai.WakeNoMatch) && ev.Reason != string(ai.WakeEmpty) {
+			t.Fatalf("voice %d: reason %q", c.Voice, ev.Reason)
 		}
+		// No turn: no reply, and no further event while the room is quiet.
+		if late, ok := h.awaitWake(3 * time.Second); ok {
+			t.Fatalf("voice %d: a turn followed the refusal: %+v", c.Voice, late)
+		}
+		if spoken := h.tts.spoken(); len(spoken) != 0 {
+			t.Fatalf("voice %d: a refused wake word still got a reply: %q", c.Voice, spoken)
+		}
+		return
 	}
-	if fired == 0 {
-		t.Skip("the spotter fired on none of the negatives")
-	}
-	if spoken := h.tts.spoken(); len(spoken) != 0 {
-		t.Errorf("a refused wake word still got a reply: %q", spoken)
-	}
+	t.Fatal("the spotter fired on no voice")
 }

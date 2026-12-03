@@ -98,8 +98,8 @@ type result struct {
 	// Detections by spotter threshold.
 	Detections map[string][]detection
 	// For wake_cmd streams, the command each flow handed on.
-	OldCommand, NewCommand, CutCommand, FullCommand string
-	NewFollowed                                     bool
+	OldCommand, NewCommand, CutCommand string
+	NewFollowed                        bool
 	// For wake streams: the command after the reply, as the VAD heard it.
 	PlainHeard, GainHeard       float64 // fraction of the command's frames called speech
 	PlainCutShort, GainCutShort bool    // the turn ended before the command did
@@ -531,8 +531,6 @@ func (w *worker) run(s *stream) result {
 				r.OldCommand = w.transcribe(x[open:end])
 			}
 		}
-		// The recognizer's ceiling: the whole clip, wake phrase stripped.
-		r.FullCommand, _ = w.verifier.StripWake(w.cfg.keyword, w.transcribe(x), "es")
 	case "wake":
 		// The command after the reply: does the turn's VAD hear it, and does
 		// the turn last until it is over? Capture opens as in the old flow.
@@ -684,15 +682,15 @@ func report(cfg evalConfig, all []result) {
 	}
 
 	fmt.Println("\n## One breath: \"<wake word>, <command>\" with no pause")
-	fmt.Println("\n| condition | n | taken as one breath | old flow: command exact | first word | WER | cut at detection: exact | first word | WER | new (pre-roll + strip): exact | first word | WER | recognizer ceiling: exact |")
-	fmt.Println("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	fmt.Println("\n| condition | n | taken as one breath | old flow: command exact | first word | WER | cut at detection: exact | first word | WER | new (pre-roll + strip): exact | first word | WER |")
+	fmt.Println("|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, c := range conds {
 		var n, fol int
 		type acc struct {
 			exact, first int
 			wer          float64
 		}
-		var old, cut, nw, full acc
+		var old, cut, nw acc
 		add := func(a *acc, got, want string) {
 			e, f, w := commandScore(got, want)
 			if e {
@@ -714,15 +712,14 @@ func report(cfg evalConfig, all []result) {
 			add(&old, r.OldCommand, r.Command)
 			add(&cut, r.CutCommand, r.Command)
 			add(&nw, r.NewCommand, r.Command)
-			add(&full, r.FullCommand, r.Command)
 		}
 		if n == 0 {
 			continue
 		}
 		f := float64(n)
-		fmt.Printf("| %s | %d | %s | %s | %s | %.2f | %s | %s | %.2f | %s | %s | %.2f | %s |\n", c, n, pct(fol, n),
+		fmt.Printf("| %s | %d | %s | %s | %s | %.2f | %s | %s | %.2f | %s | %s | %.2f |\n", c, n, pct(fol, n),
 			pct(old.exact, n), pct(old.first, n), old.wer/f, pct(cut.exact, n), pct(cut.first, n), cut.wer/f,
-			pct(nw.exact, n), pct(nw.first, n), nw.wer/f, pct(full.exact, n))
+			pct(nw.exact, n), pct(nw.first, n), nw.wer/f)
 	}
 	var wrongFollow, wakeN int
 	for _, r := range all {
@@ -740,7 +737,7 @@ func report(cfg evalConfig, all []result) {
 	fmt.Println("\nSample commands (new flow):")
 	k := 0
 	for _, r := range all {
-		if r.Kind == "wake_cmd" && r.Cond == "far" && k < 8 {
+		if r.Kind == "wake_cmd" && r.Cond == "clean" && r.NewCommand != "" && k < 8 {
 			fmt.Printf("  want %q | old %q | cut %q | new %q\n", r.Command, r.OldCommand, r.CutCommand, r.NewCommand)
 			k++
 		}
@@ -784,12 +781,17 @@ func report(cfg evalConfig, all []result) {
 
 	fmt.Println("\n## The check alone, on speech that is not the wake word")
 	fmt.Println("\nThe check's verdict had the spotter fired at the end of each near miss or sentence: what it would let through from a more eager spotter.")
-	fmt.Println("\n| condition | near misses accepted | other speech accepted |")
-	fmt.Println("|---|---|---|")
+	fmt.Println("\nA check the recognizer did not finish in time accepts (fail open); those are counted apart, as this harness runs every worker on a shared CPU.")
+	fmt.Println("\n| condition | near misses accepted | other speech accepted | failed open |")
+	fmt.Println("|---|---|---|---|")
 	for _, c := range conds {
-		var nm, nmA, sp, spA int
+		var nm, nmA, sp, spA, open int
 		for _, r := range all {
 			if !in(r, c) || r.Forced == nil {
+				continue
+			}
+			if r.Forced.Reason == ai.WakeFailOpen {
+				open++
 				continue
 			}
 			if r.Kind == "near_miss" {
@@ -805,12 +807,12 @@ func report(cfg evalConfig, all []result) {
 			}
 		}
 		if nm+sp > 0 {
-			fmt.Printf("| %s | %s (%d/%d) | %s (%d/%d) |\n", c, pct(nmA, nm), nmA, nm, pct(spA, sp), spA, sp)
+			fmt.Printf("| %s | %s (%d/%d) | %s (%d/%d) | %d |\n", c, pct(nmA, nm), nmA, nm, pct(spA, sp), spA, sp, open)
 		}
 	}
 	k = 0
 	for _, r := range all {
-		if r.Forced != nil && r.Forced.Accepted && k < 10 {
+		if r.Forced != nil && r.Forced.Accepted && r.Forced.Reason != ai.WakeFailOpen && k < 10 {
 			fmt.Printf("  accepted %s v%d: %q -> heard %q (%q %.2f)\n", r.Cond, r.Voice, r.Text, r.Forced.Transcript, r.Forced.Phrase, r.Forced.Similarity)
 			k++
 		}

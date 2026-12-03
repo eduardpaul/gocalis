@@ -60,7 +60,7 @@ func main() {
 		limit := fs.Int("limit", 0, "evaluate a random subset of this many streams")
 		out := fs.String("out", "", "write per-stream results here (JSON lines)")
 		minSim := fs.Float64("min-similarity", 0, "kws.verify.min_similarity (0: default)")
-		acceptEmpty := fs.Bool("accept-empty", false, "kws.verify.accept_empty")
+		rejectEmpty := fs.Bool("reject-empty", false, "kws.verify.reject_empty")
 		keyword := fs.String("keyword", "▁HE Y ▁A L F RE D @HEY_ALFRED", "the spotter's keywords file line")
 		phrases := fs.String("phrases", "hey alfred,alfred", "accepted spellings of the wake word")
 		confusables := fs.String("confusables", "", "kws.verify.confusables, comma separated")
@@ -79,7 +79,7 @@ func main() {
 			Phrases:         map[string][]string{keywordLabel(*keyword): split(*phrases)},
 			Confusables:     split(*confusables),
 			MinSimilarity:   *minSim,
-			AcceptEmpty:     *acceptEmpty,
+			RejectEmpty:     *rejectEmpty,
 		}
 		// Fill the verifier's defaults the way the configuration loader does.
 		if err := v.Normalize(); err != nil {

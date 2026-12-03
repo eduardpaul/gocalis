@@ -121,7 +121,7 @@ func (v *WakeVerifier) Judge(keyword, transcript string) WakeVerdict {
 	verdict := WakeVerdict{Transcript: strings.TrimSpace(transcript)}
 	if len(wakematch.Words(transcript)) == 0 {
 		verdict.Reason = WakeEmpty
-		verdict.Accepted = v.cfg.AcceptEmpty
+		verdict.Accepted = !v.cfg.RejectEmpty
 		return verdict
 	}
 	wake := wakematch.Best(transcript, v.Phrases(keyword), v.lang)
