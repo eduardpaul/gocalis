@@ -65,6 +65,7 @@ func main() {
 		phrases := fs.String("phrases", "hey alfred,alfred", "accepted spellings of the wake word")
 		confusables := fs.String("confusables", "", "kws.verify.confusables, comma separated")
 		vadGain := fs.Bool("vad-gain", true, "kws.vad_gain for the new flow's turns")
+		forced := fs.Bool("forced", true, "also run the check on every negative, as if the spotter had fired at its end")
 		kinds := fs.String("kinds", "", "only these stream kinds (wake,wake_cmd,near_miss,speech)")
 		from := fs.String("rejudge", "", "judge the transcripts of an earlier run's -out file again, with these verifier settings")
 		preRoll := fs.Float64("pre-roll", 0, "kws.verify.pre_roll_seconds (0: default)")
@@ -93,7 +94,7 @@ func main() {
 			ths = append(ths, th)
 		}
 		ecfg := evalConfig{corpus: *corpus, kwsDir: *kws, asrDir: *asr, vadPath: *vad, thresholds: ths,
-			workers: *workers, asrThreads: *asrThreads, limit: *limit, out: *out, verify: v, vadGain: *vadGain,
+			workers: *workers, asrThreads: *asrThreads, limit: *limit, out: *out, verify: v, vadGain: *vadGain, forced: *forced,
 			keywordLine: *keyword, keyword: keywordLabel(*keyword)}
 		ecfg.kinds = map[string]bool{}
 		for _, k := range split(*kinds) {

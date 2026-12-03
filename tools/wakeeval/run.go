@@ -54,6 +54,7 @@ var conditions = []condition{
 	{Name: "noisy", LevelDBFS: -26, SNRDB: 10, Desciption: "-26 dBFS, pink noise at 10 dB SNR"},
 	{Name: "far", LevelDBFS: -38, SNRDB: 15, RT60: 0.5, DRRDB: 0, Desciption: "-38 dBFS, reverb RT60 0.5 s, 15 dB SNR"},
 	{Name: "quiet", LevelDBFS: -46, FloorDBFS: -80, Desciption: "-46 dBFS, no AGC, quiet room"},
+	{Name: "faint", LevelDBFS: -58, FloorDBFS: -90, Desciption: "-58 dBFS, no AGC, very quiet room"},
 }
 
 // stream is one test case: a clip (or two) in a room.
@@ -75,7 +76,7 @@ type evalConfig struct {
 	corpus, kwsDir, asrDir, vadPath string
 	thresholds                      []float64
 	workers, asrThreads             int
-	vadGain                         bool
+	vadGain, forced                 bool
 	keywordLine, keyword            string
 	kinds                           map[string]bool
 	limit                           int
@@ -105,6 +106,9 @@ type result struct {
 	PlainOnset, GainOnset       bool    // speech was heard at all during the command
 	Gain                        float64
 	VerifyMS                    []float64
+	// Forced is the check's verdict on a negative had the spotter fired at
+	// the end of its speech: what a more eager spotter would hand it.
+	Forced *ai.WakeVerdict `json:",omitempty"`
 }
 
 func evaluate(cfg evalConfig) error {
@@ -493,6 +497,14 @@ func (w *worker) run(s *stream) result {
 		}
 	}
 
+	if (s.Kind == "near_miss" || s.Kind == "speech") && w.cfg.forced {
+		at := min(len(x), s.SpeechEnds+wakeflow.Samples(150*time.Millisecond))
+		window := append([]float32(nil), x[max(0, at-preN):at]...)
+		window = append(window, x[at:min(len(x), at+postN)]...)
+		v := w.verifier.Verify(context.Background(), w.cfg.keyword, window)
+		r.Forced = &v
+	}
+
 	// The turn that follows the first detection at the current threshold.
 	hits := r.Detections[thName(w.cfg.thresholds[0])]
 	if len(hits) == 0 || (s.Kind != "wake" && s.Kind != "wake_cmd") {
@@ -768,6 +780,40 @@ func report(cfg evalConfig, all []result) {
 		sort.Float64s(gains)
 		fmt.Printf("| %s | %d | x%.1f | %s | %s | %.0f%% | %.0f%% | %s | %s |\n", c, n, gains[len(gains)/2], pct(po, n), pct(go_, n),
 			100*ph/float64(n), 100*gh/float64(n), pct(pc, n), pct(gc, n))
+	}
+
+	fmt.Println("\n## The check alone, on speech that is not the wake word")
+	fmt.Println("\nThe check's verdict had the spotter fired at the end of each near miss or sentence: what it would let through from a more eager spotter.")
+	fmt.Println("\n| condition | near misses accepted | other speech accepted |")
+	fmt.Println("|---|---|---|")
+	for _, c := range conds {
+		var nm, nmA, sp, spA int
+		for _, r := range all {
+			if !in(r, c) || r.Forced == nil {
+				continue
+			}
+			if r.Kind == "near_miss" {
+				nm++
+				if r.Forced.Accepted {
+					nmA++
+				}
+			} else {
+				sp++
+				if r.Forced.Accepted {
+					spA++
+				}
+			}
+		}
+		if nm+sp > 0 {
+			fmt.Printf("| %s | %s (%d/%d) | %s (%d/%d) |\n", c, pct(nmA, nm), nmA, nm, pct(spA, sp), spA, sp)
+		}
+	}
+	k = 0
+	for _, r := range all {
+		if r.Forced != nil && r.Forced.Accepted && k < 10 {
+			fmt.Printf("  accepted %s v%d: %q -> heard %q (%q %.2f)\n", r.Cond, r.Voice, r.Text, r.Forced.Transcript, r.Forced.Phrase, r.Forced.Similarity)
+			k++
+		}
 	}
 
 	var ms []float64

@@ -31,6 +31,10 @@ func rejudge(path string, cfg evalConfig) error {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			return err
 		}
+		if r.Forced != nil && r.Forced.Reason != ai.WakeFailOpen {
+			v := v.Judge(cfg.keyword, r.Forced.Transcript)
+			r.Forced = &v
+		}
 		for th, ds := range r.Detections {
 			thresholds[th] = true
 			for i := range ds {
