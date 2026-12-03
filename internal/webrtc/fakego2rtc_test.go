@@ -28,7 +28,10 @@ import (
 //   - POST /api/webrtc?dst=<in>: the WHIP talkback producer.
 //   - POST /api/streams?dst=<dst>&src=<bridge>: the AAC-ELD route. Like
 //     go2rtc's Stream.Play, every POST restarts the bridge: the doorbell's
-//     backchannel is attached to it attachDelay later. An empty src clears it.
+//     backchannel is attached to it attachDelay later. Like the ffmpeg the
+//     bridge runs, it needs packets on talkback_in when it starts: posted
+//     while the WHIP producer sends nothing, the POST stalls for probeStall
+//     and leaves a dead bridge that never attaches. An empty src clears it.
 //   - GET /api/streams?src=<dst>: the listing routeActive reads.
 type fakeGo2rtc struct {
 	t   *testing.T
@@ -36,6 +39,7 @@ type fakeGo2rtc struct {
 	api *webrtc.API
 
 	attachDelay  time.Duration // POST -> backchannel attached to the new bridge
+	probeStall   time.Duration // a POST with no talkback RTP flowing hangs this long
 	whipDelay    time.Duration // slows the WHIP answer (a slow talkback set-up)
 	refuseOffers bool          // answer offers with go2rtc's "stream not found"
 	onClear      func()        // runs inside a clearing POST (before it answers)
@@ -52,7 +56,9 @@ type fakeGo2rtc struct {
 	peers       []*webrtc.PeerConnection
 	sockets     map[*websocket.Conn]bool
 	handlers    sync.WaitGroup
-	rtpReceived int // talkback RTP packets received
+	rtpReceived int       // talkback RTP packets received
+	lastRTP     time.Time // when the last one arrived
+	deadBridges int       // route POSTs made while no talkback RTP was flowing
 }
 
 func loopbackSettingEngine() *webrtc.SettingEngine {
@@ -72,7 +78,7 @@ func newFakeGo2rtc(t *testing.T) *fakeGo2rtc {
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeGo2rtc{t: t, api: webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(*se)), attachDelay: 300 * time.Millisecond}
+	f := &fakeGo2rtc{t: t, api: webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(*se)), attachDelay: 300 * time.Millisecond, probeStall: 500 * time.Millisecond}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ws", f.signaling)
 	mux.HandleFunc("/api/webrtc", f.whip)
@@ -106,14 +112,14 @@ func (f *fakeGo2rtc) config() Config {
 }
 
 type fakeCounts struct {
-	routePosts, clears, wsOpen, wsTotal, consumers, whipTotal, rtpReceived int
-	attached                                                               bool
+	routePosts, clears, wsOpen, wsTotal, consumers, whipTotal, rtpReceived, deadBridges int
+	attached                                                                            bool
 }
 
 func (f *fakeGo2rtc) counts() fakeCounts {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fakeCounts{f.routePosts, f.clears, f.wsOpen, f.wsTotal, f.consumers, f.whipTotal, f.rtpReceived, f.attached}
+	return fakeCounts{f.routePosts, f.clears, f.wsOpen, f.wsTotal, f.consumers, f.whipTotal, f.rtpReceived, f.deadBridges, f.attached}
 }
 
 // detach drops the doorbell's backchannel from the bridge, as a HomeKit
@@ -293,6 +299,7 @@ func (f *fakeGo2rtc) whip(w http.ResponseWriter, r *http.Request) {
 			}
 			f.mu.Lock()
 			f.rtpReceived++
+			f.lastRTP = time.Now()
 			f.mu.Unlock()
 		}
 	})
@@ -338,7 +345,18 @@ func (f *fakeGo2rtc) streams(w http.ResponseWriter, r *http.Request) {
 		f.attached = false // the bridge restarts
 		f.routeEpoch++
 		epoch := f.routeEpoch
+		flowing := !f.lastRTP.IsZero() && time.Since(f.lastRTP) < 100*time.Millisecond
+		if !flowing {
+			f.deadBridges++
+		}
 		f.mu.Unlock()
+		if !flowing {
+			// ffmpeg cannot probe a stream without packets: the POST hangs
+			// and the bridge it leaves never feeds the backchannel.
+			time.Sleep(f.probeStall)
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
 		time.AfterFunc(f.attachDelay, func() {
 			f.mu.Lock()
 			if f.routeEpoch == epoch {

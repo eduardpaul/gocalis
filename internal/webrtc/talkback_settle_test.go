@@ -15,7 +15,9 @@ func tone() []int16 {
 	return pcm
 }
 
-// A talkback set-up posts the route once. go2rtc takes a while to attach the
+// A talkback set-up posts the route once, and only once its producer is
+// sending: the bridge the POST starts probes talkback_in, and with no packets
+// there it stalls and never attaches. go2rtc takes a while to attach the
 // doorbell's backchannel to the bridge it starts; neither the watchdog tick
 // that was waiting on the set-up (it used to re-post ~65 ms after the first
 // POST, restarting the bridge that was coming up) nor speech that follows at
@@ -48,8 +50,8 @@ func TestTalkbackSetUpPostsTheRouteOnce(t *testing.T) {
 	}
 	waitFor(t, "the backchannel to attach", 5*time.Second, func() bool { return f.counts().attached })
 	time.Sleep(200 * time.Millisecond) // more watchdog ticks, now with the route up
-	if got := f.counts(); got.routePosts != 1 || got.whipTotal != 1 {
-		t.Fatalf("%d route POSTs and %d WHIP producers for one set-up, want 1 and 1", got.routePosts, got.whipTotal)
+	if got := f.counts(); got.routePosts != 1 || got.whipTotal != 1 || got.deadBridges != 0 {
+		t.Fatalf("%d route POSTs (%d before the producer was sending) and %d WHIP producers for one set-up, want 1, 0 and 1", got.routePosts, got.deadBridges, got.whipTotal)
 	}
 }
 
@@ -85,8 +87,8 @@ func TestTalkbackMissingRouteIsRepostedAfterTheGracePeriod(t *testing.T) {
 	waitFor(t, "the missing route to be re-posted", 5*time.Second, func() bool { return f.counts().routePosts == 2 })
 	waitFor(t, "the backchannel to attach again", 5*time.Second, func() bool { return f.counts().attached })
 	time.Sleep(c.routeGrace + 200*time.Millisecond)
-	if got := f.counts().routePosts; got != 2 {
-		t.Fatalf("%d route POSTs, want 2 (the set-up and one re-post)", got)
+	if got := f.counts(); got.routePosts != 2 || got.deadBridges != 0 {
+		t.Fatalf("%d route POSTs (%d before the producer was sending), want 2 (the set-up and one re-post) and 0", got.routePosts, got.deadBridges)
 	}
 }
 

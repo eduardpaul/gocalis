@@ -27,6 +27,10 @@ const (
 	// routeAttachPoll is how often a bring-up looks whether go2rtc attached the
 	// doorbell's backchannel to the route it just posted.
 	routeAttachPoll = 200 * time.Millisecond
+	// routeAttachWait bounds that wait. A working bridge attaches within a few
+	// seconds; one that does not is re-posted by the talkback watchdog after
+	// the grace period, and waiting longer would only delay the turn.
+	routeAttachWait = 5 * time.Second
 )
 
 // errClientClosed is returned by EnsureReady once the client is closed.
@@ -288,11 +292,14 @@ func (c *Client) bringUp() (err error) {
 	return nil
 }
 
-// waitRouteAttached waits, within the route's grace period, for go2rtc to
-// attach the device's backchannel to the route just posted, so the first words
-// are not spoken into a bridge that is still starting. It only looks (it never
-// re-posts); a route that does not come up in time is the talkback watchdog's.
+// waitRouteAttached waits, at most routeAttachWait and within the route's
+// grace period, for go2rtc to attach the device's backchannel to the route just
+// posted, so the first words are not spoken into a bridge that is still
+// starting. It only looks (it never re-posts); a route that does not come up in
+// time is the talkback watchdog's.
 func (c *Client) waitRouteAttached(ctx context.Context, tb *talkbackSender) {
+	ctx, cancel := context.WithTimeout(ctx, routeAttachWait)
+	defer cancel()
 	t := time.NewTicker(routeAttachPoll)
 	defer t.Stop()
 	for tb.routeSettling() {
@@ -301,6 +308,7 @@ func (c *Client) waitRouteAttached(ctx context.Context, tb *talkbackSender) {
 		}
 		select {
 		case <-ctx.Done():
+			log.Printf("[Talkback] AAC-ELD route not attached yet; going on")
 			return
 		case <-t.C:
 		}

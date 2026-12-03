@@ -38,6 +38,13 @@ const talkbackBitrate = 16000
 // re-posted.
 const routeSettleGrace = 12 * time.Second
 
+// talkbackPrimeFrames is how many frames (silence) the WHIP producer paces into
+// go2rtc before the route is posted. The ffmpeg bridge go2rtc starts for the
+// route probes the producer's stream first: with no packets arriving the probe
+// stalls (about 10 s) and the bridge never attaches to the doorbell's
+// backchannel. 20 frames are 200 ms of audio already flowing.
+const talkbackPrimeFrames = 20
+
 // talkbackSender delivers outbound TTS to a HomeKit doorbell backchannel using
 // the proven pocwebrtc mechanism instead of sending Opus over the receive
 // PeerConnection (which HomeKit doorbells silently drop):
@@ -85,13 +92,15 @@ type talkbackSender struct {
 	inFlight        bool
 	routePosted     time.Time     // when the route was last posted successfully
 	routeGrace      time.Duration // overrides routeSettleGrace when > 0 (tests)
+	framesSent      uint64        // frames written to the track
 	done            chan struct{}
 	closeOnce       sync.Once
 }
 
-// newTalkbackSender establishes the WHIP producer connection to inStream and the
-// AAC-ELD route into dstStream. setupCtx bounds the handshake; the caller starts
-// run() with a long-lived context afterwards.
+// newTalkbackSender establishes the WHIP producer connection to inStream.
+// setupCtx bounds the handshake. The caller then starts run() with a
+// long-lived context and calls startRoute, which posts the AAC-ELD route into
+// dstStream once the producer is sending.
 func newTalkbackSender(setupCtx context.Context, apiBaseURL, inStream, dstStream string, servers []config.ICEServer, routeGrace time.Duration) (*talkbackSender, error) {
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
@@ -205,14 +214,44 @@ func newTalkbackSender(setupCtx context.Context, apiBaseURL, inStream, dstStream
 		return nil, errors.New("talkback: timed out before WebRTC connection reached connected state")
 	}
 
-	// Transcode inStream (Opus) -> AAC-ELD and route into the HomeKit backchannel.
-	if err = t.assertRoute(setupCtx); err != nil {
-		pc.Close()
-		return nil, fmt.Errorf("talkback start AAC-ELD route: %w", err)
-	}
-	log.Printf("[Talkback] routing %q -> AAC-ELD -> %q", inStream, dstStream)
-
 	return t, nil
+}
+
+// startRoute posts the AAC-ELD route (inStream -> dstStream) for a new producer,
+// once run() has paced talkbackPrimeFrames frames into go2rtc: the bridge the
+// POST starts only works on a stream that already carries packets (see
+// talkbackPrimeFrames). It posts once.
+func (t *talkbackSender) startRoute(ctx context.Context) error {
+	if err := t.waitFramesSent(ctx, talkbackPrimeFrames); err != nil {
+		return fmt.Errorf("talkback producer not sending: %w", err)
+	}
+	// Transcode inStream (Opus) -> AAC-ELD and route into the HomeKit backchannel.
+	if err := t.assertRoute(ctx); err != nil {
+		return fmt.Errorf("talkback start AAC-ELD route: %w", err)
+	}
+	log.Printf("[Talkback] routing %q -> AAC-ELD -> %q", t.inStream, t.dstStream)
+	return nil
+}
+
+// waitFramesSent waits until run() has written at least n frames to the track.
+func (t *talkbackSender) waitFramesSent(ctx context.Context, n uint64) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	stop := context.AfterFunc(ctx, func() { t.mu.Lock(); t.cond.Broadcast(); t.mu.Unlock() })
+	defer stop()
+	for t.framesSent < n && !t.closed && ctx.Err() == nil {
+		t.cond.Wait()
+	}
+	if t.framesSent >= n {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t.failure != nil {
+		return t.failure
+	}
+	return io.ErrClosedPipe
 }
 
 // assertRoute (re)establishes the go2rtc AAC-ELD bridge that transcodes inStream
@@ -330,6 +369,7 @@ func (t *talkbackSender) run(ctx context.Context) {
 		}
 		t.mu.Lock()
 		t.inFlight = false
+		t.framesSent++
 		t.cond.Broadcast()
 		t.mu.Unlock()
 	}

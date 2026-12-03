@@ -61,6 +61,9 @@ func assertIdle(t *testing.T, c *Client, f *fakeGo2rtc) {
 	if c.currentLink() != nil {
 		t.Fatal("idle client still has a link")
 	}
+	if n := f.counts().deadBridges; n != 0 {
+		t.Fatalf("%d route POSTs were made before the producer was sending", n)
+	}
 	if pc, _ := c.current(); pc != nil {
 		t.Fatal("idle client still has a receive PeerConnection")
 	}
@@ -93,13 +96,19 @@ func TestOnDemandSayConnectsAndIdleTimeoutTearsDown(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	asked := time.Now()
 	if err := c.Play(ctx, tone(), 16000); err != nil {
 		t.Fatal(err)
 	}
 	ended := time.Now()
+	// Connect, route attach (300 ms here) and 200 ms of speech; not the
+	// 10 s ready timeout.
+	if took := ended.Sub(asked); took > 4*time.Second {
+		t.Fatalf("say on an idle node took %v", took)
+	}
 	n := f.counts()
-	if n.wsTotal != 1 || n.consumers != 1 || n.whipTotal != 1 || n.routePosts != 1 {
-		t.Fatalf("after say: %+v; want one consumer, one WHIP producer, one route POST", n)
+	if n.wsTotal != 1 || n.consumers != 1 || n.whipTotal != 1 || n.routePosts != 1 || n.deadBridges != 0 || !n.attached {
+		t.Fatalf("after say: %+v; want one consumer, one WHIP producer, one route POST made while it was sending, attached", n)
 	}
 	if n.rtpReceived == 0 {
 		t.Fatal("no talkback audio reached go2rtc")
@@ -362,9 +371,10 @@ func TestAlwaysConnectedNodeIsUnchanged(t *testing.T) {
 	if err := c.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.counts(); n.wsTotal != 1 || n.whipTotal != 1 || n.routePosts != 1 {
+	if n := f.counts(); n.wsTotal != 1 || n.whipTotal != 1 || n.routePosts != 1 || n.deadBridges != 0 {
 		t.Fatalf("after Connect: %+v; want connected with the talkback warm", n)
 	}
+	waitFor(t, "the backchannel to attach", 3*time.Second, func() bool { return f.counts().attached })
 	release, err := c.EnsureReady(ctx)
 	if err != nil {
 		t.Fatal(err)

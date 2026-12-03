@@ -1190,22 +1190,28 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 
 	ctx, cancel := context.WithCancel(c.ctx)
 	setupCtx, cancelSetup := context.WithTimeout(parent, 20*time.Second)
+	defer cancelSetup()
 	stop := context.AfterFunc(ctx, cancelSetup)
 	defer stop()
 	tb, err := newTalkbackSender(setupCtx, c.apiBaseURL, in, c.talkbackStream, c.iceServers, c.routeGrace)
-	cancelSetup()
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	// The producer paces silence from now on; the route is posted only once
+	// it is sending (see startRoute).
+	go tb.run(ctx)
 	if c.currentLink() != l || l.ctx.Err() != nil {
 		// Torn down meanwhile: the sender must not outlive its connection.
 		cancel()
-		close(tb.done) // run never started
 		tb.close()
 		return nil, errLinkDown
 	}
-	go tb.run(ctx)
+	if err := tb.startRoute(setupCtx); err != nil {
+		cancel()
+		tb.close()
+		return nil, err
+	}
 	c.tb = tb
 	c.tbCancel = cancel
 	return tb, nil

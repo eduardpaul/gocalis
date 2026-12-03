@@ -59,7 +59,15 @@ re-asserted`). Speech that sets the sender up had the same race through
 A route posted less than `routeSettleGrace` (12 s) ago is now trusted as it is:
 neither the watchdog nor `ensureRoute` before speech checks it, so speech in that
 window plays on the bridge that is coming up. After the grace period a route that
-is still missing is re-posted, once, and gets a new grace period. A node
+is still missing is re-posted, once, and gets a new grace period.
+
+The route is posted only once the WHIP producer is sending: a new sender paces
+`talkbackPrimeFrames` (200 ms) of silence into `talkback_in` first. The ffmpeg
+bridge go2rtc starts for the POST probes `talkback_in`; with no packets there the
+POST hangs for about 10 s and the bridge never attaches to the backchannel. The
+old second POST happened to come after the producer had started sending, which
+is why the bridge used to work in the end: with the grace period alone, the
+first say after a connect was spoken into a dead bridge. A node
 connected on demand also waits, within the grace period and without posting, for
 go2rtc to attach the backchannel before its first words.
 
