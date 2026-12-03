@@ -34,8 +34,9 @@ func main() {
 		tts := fs.String("tts", "./models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11", "Supertonic model directory")
 		out := fs.String("out", "./wakeeval-corpus", "corpus directory to write")
 		voices := fs.Int("voices", 10, "how many of the TTS voices to use")
+		wake := fs.String("wake", "Hey Alfred", "the wake word, as the TTS should say it")
 		_ = fs.Parse(os.Args[2:])
-		if err := generate(*tts, *out, *voices); err != nil {
+		if err := generate(*tts, *out, *wake, *voices); err != nil {
 			log.Fatal(err)
 		}
 	case "bench":
@@ -60,7 +61,8 @@ func main() {
 		out := fs.String("out", "", "write per-stream results here (JSON lines)")
 		minSim := fs.Float64("min-similarity", 0, "kws.verify.min_similarity (0: default)")
 		acceptEmpty := fs.Bool("accept-empty", false, "kws.verify.accept_empty")
-		phrases := fs.String("phrases", "alfred,alfredo", "accepted spellings of the wake word")
+		keyword := fs.String("keyword", "▁HE Y ▁A L F RE D @HEY_ALFRED", "the spotter's keywords file line")
+		phrases := fs.String("phrases", "hey alfred,alfred", "accepted spellings of the wake word")
 		confusables := fs.String("confusables", "", "kws.verify.confusables, comma separated")
 		vadGain := fs.Bool("vad-gain", true, "kws.vad_gain for the new flow's turns")
 		kinds := fs.String("kinds", "", "only these stream kinds (wake,wake_cmd,near_miss,speech)")
@@ -73,7 +75,7 @@ func main() {
 			PreRollSeconds:  *preRoll,
 			PostRollSeconds: *postRoll,
 			Enabled:         true,
-			Phrases:         map[string][]string{"ALFRED": split(*phrases)},
+			Phrases:         map[string][]string{keywordLabel(*keyword): split(*phrases)},
 			Confusables:     split(*confusables),
 			MinSimilarity:   *minSim,
 			AcceptEmpty:     *acceptEmpty,
@@ -91,7 +93,8 @@ func main() {
 			ths = append(ths, th)
 		}
 		ecfg := evalConfig{corpus: *corpus, kwsDir: *kws, asrDir: *asr, vadPath: *vad, thresholds: ths,
-			workers: *workers, asrThreads: *asrThreads, limit: *limit, out: *out, verify: v, vadGain: *vadGain}
+			workers: *workers, asrThreads: *asrThreads, limit: *limit, out: *out, verify: v, vadGain: *vadGain,
+			keywordLine: *keyword, keyword: keywordLabel(*keyword)}
 		ecfg.kinds = map[string]bool{}
 		for _, k := range split(*kinds) {
 			ecfg.kinds[k] = true
@@ -119,4 +122,13 @@ func split(s string) []string {
 		}
 	}
 	return out
+}
+
+// keywordLabel is what the spotter reports for a keywords file line: its
+// @label, or its tokens.
+func keywordLabel(line string) string {
+	if i := strings.LastIndex(line, "@"); i >= 0 {
+		return strings.TrimSpace(line[i+1:])
+	}
+	return strings.TrimSpace(line)
 }

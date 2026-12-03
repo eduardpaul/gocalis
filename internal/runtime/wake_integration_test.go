@@ -86,7 +86,7 @@ type wakeHarness struct {
 func startWakeNode(t *testing.T, models string, kws config.KWSConfig) *wakeHarness {
 	t.Helper()
 	kwFile := filepath.Join(t.TempDir(), "keywords.txt")
-	if err := os.WriteFile(kwFile, []byte("▁A L F RE D @ALFRED\n"), 0o644); err != nil {
+	if err := os.WriteFile(kwFile, []byte("▁HE Y ▁A L F RE D @HEY_ALFRED\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	kws.Enabled = true
@@ -212,14 +212,14 @@ func sameWords(a, b string) bool {
 	return strings.Join(wakematch.Words(a), " ") == strings.Join(wakematch.Words(b), " ")
 }
 
-// "Alfred, enciende la luz del salón" in one breath: the node skips its
+// "Hey Alfred, enciende la luz del salón" in one breath: the node skips its
 // reply and hands on the command alone.
 func TestWakeOneBreathHandsOnTheCommand(t *testing.T) {
 	models, corpus, clips := loadCorpus(t)
 	h := startWakeNode(t, models, config.KWSConfig{
 		OneBreath:     true,
 		VADGain:       true,
-		Verify:        config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"ALFRED": {"alfred", "alfredo"}}},
+		Verify:        config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"HEY_ALFRED": {"hey alfred", "alfred"}}},
 		WakeResponses: []string{"¿Qué desea?"},
 	})
 	tried := 0
@@ -248,14 +248,14 @@ func TestWakeOneBreathHandsOnTheCommand(t *testing.T) {
 	t.Fatalf("the spotter fired on none of %d voices", tried)
 }
 
-// "Alfred." then a pause: the node replies, then listens for the command.
+// "Hey Alfred." then a pause: the node replies, then listens for the command.
 func TestWakeAloneStillReplies(t *testing.T) {
 	models, corpus, clips := loadCorpus(t)
 	h := startWakeNode(t, models, config.KWSConfig{
 		OneBreath:                  true,
 		VADGain:                    true,
 		AutoAskCaptureDelaySeconds: 0.2,
-		Verify:                     config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"ALFRED": {"alfred", "alfredo"}}},
+		Verify:                     config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"HEY_ALFRED": {"hey alfred", "alfred"}}},
 		WakeResponses:              []string{"¿Qué desea?"},
 	})
 	var cmd corpusClip
@@ -265,7 +265,7 @@ func TestWakeAloneStillReplies(t *testing.T) {
 		}
 	}
 	for _, c := range clips {
-		if c.Kind != "wake" || c.Text != "Alfred." {
+		if c.Kind != "wake" || !strings.HasSuffix(c.Text, ".") {
 			continue
 		}
 		before := len(h.tts.spoken())
@@ -299,7 +299,7 @@ func TestWakeAloneStillReplies(t *testing.T) {
 func TestWakeRefusesWhatIsNotTheWakeWord(t *testing.T) {
 	models, corpus, clips := loadCorpus(t)
 	h := startWakeNode(t, models, config.KWSConfig{
-		Verify:        config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"ALFRED": {"alfred", "alfredo"}}},
+		Verify:        config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"HEY_ALFRED": {"hey alfred", "alfred"}}},
 		WakeResponses: []string{"¿Qué desea?"},
 	})
 	fired := 0

@@ -37,7 +37,7 @@ func rejudge(path string, cfg evalConfig) error {
 				if ds[i].Verdict.Reason == ai.WakeFailOpen {
 					continue
 				}
-				ds[i].Verdict = v.Judge("ALFRED", ds[i].Verdict.Transcript)
+				ds[i].Verdict = v.Judge(cfg.keyword, ds[i].Verdict.Transcript)
 			}
 		}
 		all = append(all, r)

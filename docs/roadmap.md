@@ -12,7 +12,7 @@ word's level.
 ### Several spellings per wake word in `keywords.txt`
 
 The spotter (`sherpa-onnx-kws-zipformer-gigaspeech-3.3M`) is an English model.
-A Spanish speaker's "Alfred" is not the English one, and the measurements in
+A Spanish speaker's "Hey Alfred" is not the English one, and the measurements in
 [wake-word.md](wake-word.md) show the spotter is the weakest stage: it misses a
 large share of wake words that the recognizer then hears clearly, and lowering
 its threshold from 0.25 to 0.10 changed nothing.
@@ -24,13 +24,13 @@ In sherpa-onnx, one keyword can have several token spellings, each with its own
 boost and threshold, under one label:
 
 ```
-▁A L F RE D :2.0 #0.20 @ALFRED
-▁A L F R E D :2.0 #0.20 @ALFRED
-▁AL FRE D :2.0 #0.20 @ALFRED
+▁HE Y ▁A L F RE D :2.0 #0.20 @HEY_ALFRED
+▁A Y ▁A L F RE D :2.0 #0.20 @HEY_ALFRED
+▁HE Y ▁A L F R E D :2.0 #0.20 @HEY_ALFRED
 ```
 
 Generate candidate spellings from how Spanish speakers say the word, then pick
-them with `tools/wakeeval` (add `-keywords` to point it at a file). Because the
+them with `tools/wakeeval` (its `-keyword` flag takes a keywords file line). Because the
 second opinion now refuses what the spotter wrongly fires on, the spotter can
 be made more eager than before.
 

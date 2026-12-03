@@ -154,7 +154,7 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     {
       "event": "wake_rejected",
       "node_id": "front_door",
-      "keyword": "ALFRED",
+      "keyword": "HEY_ALFRED",
       "reason": "no_match",
       "text": "pon la alfombra en el pasillo"
     }
@@ -354,9 +354,9 @@ Three per-node options under `kws:`, after Home Assistant's Voice Support app
 
 - `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
   detection, and the detection stands only if the text holds the wake phrase
-  (compared by sound, so "Alfredo" or "alfre" count for "Alfred"). A refusal
+  (compared by sound, so "Ey, Alfred" or "Alfredo" count for "Hey Alfred"). A refusal
   raises `wake_rejected`. Any failure or timeout accepts the detection.
-- `one_breath: true` — "Alfred, enciende la luz" without a pause: when speech
+- `one_breath: true` — "Hey Alfred, enciende la luz" without a pause: when speech
   carries on after the wake word, the turn skips the reply and passes on the
   command said after the wake phrase. Needs `auto_ask`.
 - `vad_gain: true` — the turn's VAD hears a quiet or distant speaker at the

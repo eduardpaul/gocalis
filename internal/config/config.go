@@ -409,8 +409,8 @@ type KWSConfig struct {
 	// holds the wake phrase. Off unless enabled.
 	Verify WakeVerifyConfig `yaml:"verify"`
 
-	// OneBreath lets a command follow the wake word without a pause ("Alfred,
-	// enciende la luz"). When speech carries on after the detection, the
+	// OneBreath lets a command follow the wake word without a pause ("Hey
+	// Alfred, enciende la luz"). When speech carries on after the detection, the
 	// AutoAsk turn skips its reply and chime and keeps listening from the
 	// wake word on; the command is what the recognizer wrote after the wake
 	// phrase. Needs auto_ask.

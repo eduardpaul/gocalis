@@ -11,8 +11,8 @@ kws:
   verify:
     enabled: true
     phrases:
-      ALFRED: ["alfred", "alfredo"]   # keyword (its @label) -> how the ASR writes it
-    # confusables: ["alfombra", "al frente"]
+      HEY_ALFRED: ["hey alfred", "alfred"]   # keyword (its @label) -> how the ASR writes it
+    # confusables: ["al frente", "alfombra"]
     # min_similarity: 0.75
     # pre_roll_seconds: 1.5
     # post_roll_seconds: 0.4
@@ -51,7 +51,8 @@ household's language. It transcribes the pre-roll and the first 0.4 s after the
 detection, and `internal/wakematch` looks for the wake phrase in the text.
 
 Words are compared by sound, not spelling. A Spanish ASR writes an English
-or invented wake word several ways ("Alfred", "Alfredo", "alfre"), so each
+or invented wake word several ways ("Hey Alfred", "Ey, Alfred", "Alfredo",
+often without the unstressed "hey"), so each
 word is folded to a Spanish phonetic key (b/v, c/k/q/z/s, ll/y, silent h, g/j
 before e and i, doubled letters), and the phrase is matched against the best
 run of up to one more word than it has, joined without spaces ("voca lis").
@@ -85,7 +86,7 @@ pronunciations of "nabu" took British speakers from 65.5% to 92.5% recall.
 ### One breath (`kws.one_breath`)
 
 Without it, a wake word starts a turn that plays the reply (or the chime),
-waits `auto_ask_capture_delay_seconds` and then listens, so "Alfred, enciende la
+waits `auto_ask_capture_delay_seconds` and then listens, so "Hey Alfred, enciende la
 luz" said without a pause is lost: the command is over before listening
 starts.
 

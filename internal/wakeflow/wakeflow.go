@@ -18,7 +18,7 @@ import (
 
 const sampleRate = 16000
 
-// One breath: "Alfred, enciende la luz" with no pause for the reply.
+// One breath: "Hey Alfred, enciende la luz" with no pause for the reply.
 //
 // The spotter fires after the wake word has ended (its right context), and
 // the VAD stops calling it speech a window later, so speech that the VAD

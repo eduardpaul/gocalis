@@ -76,8 +76,10 @@ func (v *WakeVerifier) Phrases(keyword string) []string {
 		if p, ok := v.cfg.Phrases[keyword]; ok {
 			return p
 		}
+		// "HEY_ALFRED", "hey alfred" and "▁HE Y ▁A L F RE D" are one keyword.
+		want := DefaultWakePhrase(keyword)
 		for k, p := range v.cfg.Phrases {
-			if strings.EqualFold(k, keyword) {
+			if DefaultWakePhrase(k) == want {
 				return p
 			}
 		}

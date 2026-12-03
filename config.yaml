@@ -163,11 +163,14 @@ nodes:
       # check accepts the detection.
       verify:
         enabled: true
-        # Spellings the ASR may write for each keyword (the @label of its line
-        # in keywords_file). Without an entry the keyword's own text is used.
-        # phrases:
-        #   ALFRED: ["alfred", "alfredo"]
-        # confusables: ["alfombra", "al frente"]
+        # Spellings the ASR may write for each keyword (its @label in
+        # keywords_file, e.g. "▁HE Y ▁A L F RE D @HEY_ALFRED"; "HEY_ALFRED",
+        # "HEY ALFRED" and the bare tokens all name the same keyword). Without
+        # an entry the keyword's own text is used. Moonshine-es often drops the
+        # unstressed "hey", so "alfred" alone counts too.
+        phrases:
+          HEY_ALFRED: ["hey alfred", "alfred"]
+        # confusables: ["al frente", "alfombra"]
       # "Alfred, enciende la luz" in one breath: skip the reply and pass on
       # the command said after the wake word.
       one_breath: true
@@ -218,8 +221,8 @@ nodes:
       priority: 10
       verify:
         enabled: true
-        # phrases:
-        #   ALFRED: ["alfred", "alfredo"]
+        phrases:
+          HEY_ALFRED: ["hey alfred", "alfred"]
       one_breath: true
       vad_gain: true
       wake_responses: 

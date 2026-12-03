@@ -5,13 +5,14 @@ package main
 // thresholds should finally be checked against (gocalis's diagnostics can
 // keep them), but it exercises every stage the same way.
 
-// wakeAlone is the wake word said and then a pause for the reply.
+// wakeAlone is the wake word said and then a pause for the reply: each is
+// spoken as <wake word><ending>.
 var wakeAlone = []string{
-	"Alfred.",
-	"Oye, Alfred.",
+	".",
+	"!",
 }
 
-// commands follow the wake word: in one breath ("Alfred, enciende la luz")
+// commands follow the wake word: in one breath ("Hey Alfred, enciende la luz")
 // or after the reply.
 var commands = []string{
 	"enciende la luz del salón",
@@ -34,6 +35,11 @@ var commands = []string{
 // nearMisses sound like the wake word, or start like it. The spotter may
 // fire on them; nobody said the wake word.
 var nearMisses = []string{
+	"Hey, Alberto, ven un momento.",
+	"Oye, Alfonso, ¿dónde estás?",
+	"Ey, al frente hay un coche.",
+	"Hey, ¿alguien ha visto mi móvil?",
+	"Hay alfombras nuevas en la tienda.",
 	"Pon la alfombra en el pasillo.",
 	"Mira al frente, por favor.",
 	"El fresco de la tarde es agradable.",

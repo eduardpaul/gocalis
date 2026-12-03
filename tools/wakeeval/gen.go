@@ -25,7 +25,7 @@ type clip struct {
 	samples []float32 // decoded at run time
 }
 
-func generate(ttsDir, out string, voices int) error {
+func generate(ttsDir, out, wake string, voices int) error {
 	cfg := sherpa.OfflineTtsConfig{}
 	cfg.Model.Supertonic.DurationPredictor = ttsDir + "/duration_predictor.int8.onnx"
 	cfg.Model.Supertonic.TextEncoder = ttsDir + "/text_encoder.int8.onnx"
@@ -54,11 +54,11 @@ func generate(ttsDir, out string, voices int) error {
 			clips = append(clips, clip{Kind: kind, Text: text, Voice: v, Command: command})
 		}
 	}
-	for _, t := range wakeAlone {
-		add("wake", t, "")
+	for _, end := range wakeAlone {
+		add("wake", wake+end, "")
 	}
 	for _, c := range commands {
-		add("wake_cmd", "Alfred, "+c+".", c)
+		add("wake_cmd", wake+", "+c+".", c)
 		add("cmd", capitalize(c)+".", c)
 	}
 	for _, t := range nearMisses {

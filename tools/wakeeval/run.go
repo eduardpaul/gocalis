@@ -76,6 +76,7 @@ type evalConfig struct {
 	thresholds                      []float64
 	workers, asrThreads             int
 	vadGain                         bool
+	keywordLine, keyword            string
 	kinds                           map[string]bool
 	limit                           int
 	out                             string
@@ -129,7 +130,7 @@ func evaluate(cfg evalConfig) error {
 	log.Printf("run: %d streams, %d workers, thresholds %v", len(streams), cfg.workers, cfg.thresholds)
 
 	kwFile := filepath.Join(os.TempDir(), "wakeeval-keywords.txt")
-	if err := os.WriteFile(kwFile, []byte("▁A L F RE D @ALFRED\n"), 0o644); err != nil {
+	if err := os.WriteFile(kwFile, []byte(cfg.keywordLine+"\n"), 0o644); err != nil {
 		return err
 	}
 
@@ -469,7 +470,7 @@ func (w *worker) run(s *stream) result {
 		pre := x[max(0, at-preN):at]
 		window := append(append([]float32(nil), pre...), x[at:min(len(x), at+postN)]...)
 		started := time.Now()
-		v := w.verifier.Verify(context.Background(), "ALFRED", window)
+		v := w.verifier.Verify(context.Background(), w.cfg.keyword, window)
 		r.VerifyMS = append(r.VerifyMS, float64(time.Since(started).Microseconds())/1000)
 		verdicts[at] = v
 
@@ -507,7 +508,7 @@ func (w *worker) run(s *stream) result {
 		// keep what follows the wake phrase.
 		end, _ := endpoint(w.turnFlags(x, at, plain), at, true)
 		full := w.transcribe(append(append([]float32(nil), pre...), x[at:end]...))
-		r.NewCommand, _ = w.verifier.StripWake("ALFRED", full, "es")
+		r.NewCommand, _ = w.verifier.StripWake(w.cfg.keyword, full, "es")
 		// Cut at the detection (no pre-roll).
 		r.CutCommand = w.transcribe(x[at:end])
 		// Old: capture opens after the chime and the capture delay.
@@ -519,7 +520,7 @@ func (w *worker) run(s *stream) result {
 			}
 		}
 		// The recognizer's ceiling: the whole clip, wake phrase stripped.
-		r.FullCommand, _ = w.verifier.StripWake("ALFRED", w.transcribe(x), "es")
+		r.FullCommand, _ = w.verifier.StripWake(w.cfg.keyword, w.transcribe(x), "es")
 	case "wake":
 		// The command after the reply: does the turn's VAD hear it, and does
 		// the turn last until it is over? Capture opens as in the old flow.
@@ -670,7 +671,7 @@ func report(cfg evalConfig, all []result) {
 		}
 	}
 
-	fmt.Println("\n## One breath: \"Alfred, <command>\" with no pause")
+	fmt.Println("\n## One breath: \"<wake word>, <command>\" with no pause")
 	fmt.Println("\n| condition | n | taken as one breath | old flow: command exact | first word | WER | cut at detection: exact | first word | WER | new (pre-roll + strip): exact | first word | WER | recognizer ceiling: exact |")
 	fmt.Println("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, c := range conds {

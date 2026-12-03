@@ -113,3 +113,22 @@ func TestStripWakeReturnsTheCommand(t *testing.T) {
 		t.Errorf("nil verifier StripWake = %q, %v", got, ok)
 	}
 }
+
+func TestWakeVerifierFindsPhrasesHoweverTheKeywordIsNamed(t *testing.T) {
+	cfg := verifyConfig()
+	cfg.Phrases = map[string][]string{"HEY_ALFRED": {"hey alfred", "alfred"}}
+	v := NewWakeVerifier(&fakeTranscriber{}, cfg, "es", 10)
+	for _, keyword := range []string{"HEY_ALFRED", "HEY ALFRED", "hey alfred", "▁HE Y ▁A L F RE D"} {
+		if got := v.Phrases(keyword); len(got) != 2 {
+			t.Errorf("Phrases(%q) = %v", keyword, got)
+		}
+	}
+	for _, text := range []string{"Hey Alfred.", "Ey, Alfred, enciende la luz", "Alfred, ¿qué hora es?", "hei alfredo"} {
+		if got := v.Judge("HEY_ALFRED", text); !got.Accepted {
+			t.Errorf("Judge(%q) refused: %+v", text, got)
+		}
+	}
+	if got, ok := v.StripWake("HEY_ALFRED", "Ey, Alfred, enciende la luz.", "es"); !ok || got != "enciende la luz." {
+		t.Errorf("StripWake = %q, %v", got, ok)
+	}
+}
