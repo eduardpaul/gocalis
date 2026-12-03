@@ -11,6 +11,13 @@ security:
   # only localhost and same-origin requests. Non-browser clients (no Origin
   # header) are always allowed.
   allowed_origins: []
+  # Callers with tokens of their own (a phone with the app). With neither
+  # auth_token nor clients, the APIs are open to everybody on the network.
+  # clients:
+  #   - name: maria                # her participant id in intercom calls
+  #     token: "a-long-random-token-for-maria"
+  #     scopes: ["intercom"]       # default ["*"]: everything
+  #     nodes: ["front_door"]      # default: every node (needs scopes ["intercom"])
 models:
   vad:
     silero_onnx_path: "./models/silero_vad.onnx"
@@ -76,6 +83,13 @@ models:
 #   # from the browser over HTTPS when the page is served over HTTPS.
 #   viewers:
 #     front_door: "https://go2rtc.example/stream.html?src=doorbell_tv&mode=webrtc"
+#   # How long an app or page whose connection dropped (Wi-Fi to mobile data)
+#   # keeps its place in the call. 0: it leaves at once.
+#   resume_seconds: 15
+#   # STUN/TURN servers of the WebRTC transport apps join calls with. Omitted:
+#   # a public STUN server; []: none (host candidates, enough on a LAN or VPN).
+#   ice_servers:
+#     - urls: ["stun:stun.l.google.com:19302"]
 
 # Plugins: optional parts of gocalis, switched on here. Each has an id (how API
 # requests address it, and the id of the node it adds), a type (the plugin

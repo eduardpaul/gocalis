@@ -41,7 +41,7 @@ type Server struct {
 	executor      *protocol.Executor
 	speakerEngine ai.SpeakerIdentifier
 	startTime     time.Time
-	authToken     string
+	auth          *httpsec.Auth
 
 	// intercomViewers maps a node id to the go2rtc viewer the intercom page
 	// embeds (config intercom.viewers).
@@ -50,6 +50,18 @@ type Server struct {
 	// intercomPing and intercomIdle are how often an intercom page is pinged
 	// and how long it may go without answering before it is dropped.
 	intercomPing, intercomIdle time.Duration
+
+	// intercomResume is how long a remote whose connection dropped keeps its
+	// place in the call; rtcConnectTimeout how long a WebRTC remote has to
+	// connect at first.
+	intercomResume, rtcConnectTimeout time.Duration
+
+	// rtc opens the WebRTC connections of remotes; nil without that transport.
+	rtc RTCOpener
+
+	// remotes are the sessions of the remotes in calls, by token.
+	remotesMu sync.Mutex
+	remotes   map[string]*remoteSession
 
 	hub      *wshub.Hub
 	upgrader websocket.Upgrader
@@ -63,21 +75,44 @@ type Server struct {
 // may open the events WebSocket (empty => localhost/same-origin only).
 func NewServer(addr string, b *brain.Brain, executor *protocol.Executor, speakerEngine ai.SpeakerIdentifier, authToken string, allowedOrigins []string) *Server {
 	return &Server{
-		addr:          addr,
-		brain:         b,
-		executor:      executor,
-		speakerEngine: speakerEngine,
-		startTime:     time.Now(),
-		authToken:     authToken,
-		intercomPing:  intercomPingInterval,
-		intercomIdle:  intercomIdleTimeout,
-		hub:           wshub.New(),
+		addr:              addr,
+		brain:             b,
+		executor:          executor,
+		speakerEngine:     speakerEngine,
+		startTime:         time.Now(),
+		auth:              httpsec.NewAuth(authToken, nil),
+		intercomPing:      intercomPingInterval,
+		intercomIdle:      intercomIdleTimeout,
+		intercomResume:    15 * time.Second,
+		rtcConnectTimeout: 15 * time.Second,
+		remotes:           map[string]*remoteSession{},
+		hub:               wshub.New(),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
 			CheckOrigin:     httpsec.OriginChecker(allowedOrigins),
 		},
 	}
+}
+
+// SetAuth replaces the authenticator built from the shared token (to add the
+// clients of the configuration).
+func (s *Server) SetAuth(a *httpsec.Auth) { s.auth = a }
+
+// SetIntercomResume sets how long a remote whose connection dropped keeps its
+// place in its call (config intercom.resume_seconds).
+func (s *Server) SetIntercomResume(d time.Duration) { s.intercomResume = d }
+
+// SetIntercomRTC enables the WebRTC transport of remotes.
+func (s *Server) SetIntercomRTC(open RTCOpener) { s.rtc = open }
+
+// principal is who the request comes from: the one Require found, or else as
+// the request authenticates.
+func (s *Server) principal(r *http.Request) *httpsec.Principal {
+	if p := httpsec.PrincipalOf(r); p != nil {
+		return p
+	}
+	return s.auth.Authenticate(r)
 }
 
 // Start launches the HTTP server. It blocks until the server exits.
@@ -88,8 +123,9 @@ func (s *Server) Start() error {
 	// without embedding credentials; control endpoints require the auth token.
 	mux.HandleFunc("/api/status", s.withCORS(s.handleStatus))
 	mux.HandleFunc("/api/nodes", s.withCORS(s.handleNodes))
-	mux.HandleFunc("/api/plugins", s.withCORS(httpsec.RequireToken(s.authToken, s.handlePlugins)))
-	mux.HandleFunc("/api/execute", s.withCORS(httpsec.RequireToken(s.authToken, s.handleExecute)))
+	mux.HandleFunc("/api/plugins", s.withCORS(s.auth.Require(httpsec.ScopeAll, s.handlePlugins)))
+	// Clients with the intercom scope may run its actions; handleExecute checks.
+	mux.HandleFunc("/api/execute", s.withCORS(s.auth.Require(httpsec.ScopeIntercom, s.handleExecute)))
 	mux.HandleFunc("/api/synthesize", s.control(s.handleSynthesize))
 	mux.HandleFunc("/api/ask", s.control(s.handleAsk))
 	mux.HandleFunc("/ask", s.control(s.handleAsk))
@@ -99,8 +135,12 @@ func (s *Server) Start() error {
 	// Intercom page: the browser joins the call of a node. It plays the node
 	// from go2rtc and exchanges the rest of the call's audio with gocalis.
 	mux.HandleFunc("/intercom", s.handleIntercomPage)
-	mux.HandleFunc("/api/intercom/config", s.withCORS(httpsec.RequireToken(s.authToken, s.handleIntercomConfig)))
+	mux.HandleFunc("/api/intercom/config", s.withCORS(s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomConfig)))
+	mux.HandleFunc("/api/intercom/calls", s.withCORS(s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomCalls)))
 	mux.HandleFunc("/api/intercom/ws", s.handleIntercomWS)
+	// Apps join calls over WebRTC too: an SDP offer in, the answer out.
+	mux.HandleFunc("/api/intercom/rtc", s.withCORS(s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomRTC)))
+	mux.HandleFunc("/api/intercom/rtc/", s.withCORS(s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomRTCSession)))
 
 	// Static files from embedded React build
 	staticFS, err := fs.Sub(distFS, "dist")
@@ -163,8 +203,9 @@ func (s *Server) Publish(event protocol.Response) { s.hub.Publish(event) }
 func (s *Server) withCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Auth-Token")
+		w.Header().Set("Access-Control-Expose-Headers", "Location, Gocalis-Remote-Id")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -210,6 +251,54 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, plugins)
 }
 
+// allowed tells whether the principal may run the command: everything with
+// ScopeAll, the intercom actions with ScopeIntercom, and only on its nodes and
+// on the remotes in calls with only its nodes.
+func (s *Server) allowed(p *httpsec.Principal, req protocol.Request) error {
+	if p == nil {
+		return errors.New("unauthorized")
+	}
+	switch req.Action {
+	case "intercom", "intercom_leave", "intercom_stop":
+		if !p.Can(httpsec.ScopeIntercom) {
+			return errors.New("forbidden action")
+		}
+	default:
+		if !p.Can(httpsec.ScopeAll) {
+			return fmt.Errorf("forbidden action %q", req.Action)
+		}
+	}
+	for _, id := range append([]string{req.NodeID}, req.NodeIDs...) {
+		switch {
+		case id == "":
+		case id == "all":
+			if !p.AllNodes() {
+				return errors.New("forbidden node 'all'")
+			}
+		case s.brain != nil && s.brain.GetNodeHandle(id) != nil:
+			if !p.CanUseNode(id) {
+				return fmt.Errorf("forbidden node '%s'", id)
+			}
+		case p.AllNodes():
+		default:
+			// Any other id is a remote in a call (or nothing, which the command
+			// reports): a client limited to some nodes may only act on the
+			// calls of those.
+			if s.executor == nil || s.executor.IntercomEngine == nil {
+				break
+			}
+			if c := s.executor.IntercomEngine.CallOf(id); c != nil {
+				for _, n := range c.NodeIDs {
+					if !p.CanUseNode(n) {
+						return fmt.Errorf("forbidden: '%s' is in a call with node '%s'", id, n)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -218,6 +307,10 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 
 	var req protocol.Request
 	if !httpsec.DecodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.allowed(s.principal(r), req); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 
@@ -405,8 +498,7 @@ func (s *Server) handleReloadSpeakers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	if !httpsec.TokenValid(r, s.authToken) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if _, ok := s.auth.Check(w, r, httpsec.ScopeAll); !ok {
 		return
 	}
 	conn, err := s.upgrader.Upgrade(w, r, nil)
@@ -440,7 +532,7 @@ func (s *Server) writeJSON(w http.ResponseWriter, v any) {
 
 // control tracks synchronous API work alongside detached commands.
 func (s *Server) control(next http.HandlerFunc) http.HandlerFunc {
-	return s.withCORS(httpsec.RequireToken(s.authToken, func(w http.ResponseWriter, r *http.Request) {
+	return s.withCORS(s.auth.Require(httpsec.ScopeAll, func(w http.ResponseWriter, r *http.Request) {
 		ctx, finish, err := s.executor.Tasks.Start(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)

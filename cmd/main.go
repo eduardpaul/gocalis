@@ -20,6 +20,9 @@ import (
 	"gocalis/internal/audio"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/httpsec"
+	"gocalis/internal/intercom"
+	"gocalis/internal/intercomrtc"
 	"gocalis/internal/mqtt"
 	"gocalis/internal/plugin"
 	_ "gocalis/internal/plugins/telegramcall" // the "telegram_call" plugin type
@@ -149,7 +152,19 @@ func main() {
 
 		// Initialize global WebSocket API server for Node-RED integration.
 		log.Printf("Starting Global Node-RED WebSocket API Server on %s...\n", *wsAddr)
+		// Who may use the HTTP/WebSocket APIs: everybody when neither a token
+		// nor clients are configured.
+		var clients []httpsec.Client
+		for _, c := range cfg.Security.Clients {
+			clients = append(clients, httpsec.Client{Name: c.Name, Token: c.Token, Scopes: c.Scopes, Nodes: c.Nodes})
+		}
+		auth := httpsec.NewAuth(cfg.Security.AuthToken, clients)
+		if auth.Open() {
+			log.Println("Security: no auth_token or clients configured; the HTTP/WebSocket APIs are open to everybody on the network.")
+		}
+
 		wsServer := server.NewServer(*wsAddr, executor, cfg.Security.AuthToken, cfg.Security.AllowedOrigins)
+		wsServer.SetAuth(auth)
 		eventBus.Add(wsServer)
 
 		go func() {
@@ -163,6 +178,19 @@ func main() {
 		log.Printf("Starting Dashboard Web Server on %s...\n", *httpAddr)
 		webServer := webserver.NewServer(*httpAddr, centralBrain, executor, speakerEngine, cfg.Security.AuthToken, cfg.Security.AllowedOrigins)
 		webServer.SetIntercomViewers(cfg.Intercom.Viewers)
+		webServer.SetAuth(auth)
+		webServer.SetIntercomResume(time.Duration(cfg.Intercom.GetResumeSeconds() * float64(time.Second)))
+		if rtc, err := intercomrtc.New(cfg.Intercom.ICEServers); err != nil {
+			log.Printf("[WebServer] WebRTC intercom transport unavailable: %v\n", err)
+		} else {
+			webServer.SetIntercomRTC(func(offer string, remote *intercom.Remote, hooks webserver.RTCHooks) (webserver.RTCPeer, string, error) {
+				peer, answer, err := rtc.Open(offer, remote, intercomrtc.Hooks(hooks))
+				if err != nil {
+					return nil, "", err
+				}
+				return peer, answer, nil
+			})
+		}
 		eventBus.Add(webServer)
 
 		go func() {

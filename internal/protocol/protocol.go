@@ -99,6 +99,10 @@ type Response struct {
 	// Reason is also set on the "error" that answers a tts or play for a node
 	// somebody has to answer: "unanswered" when nobody did, "hung_up" when they
 	// left before it was through. An ask reports the same two as its Status.
+	//
+	// CallID identifies the call ("call-1", ...) on every intercom event, and
+	// "intercom_extended" tells that the call's deadline was pushed back.
+	CallID           string   `json:"call_id,omitempty"`
 	NodeIDs          []string `json:"node_ids,omitempty"`
 	RemoteIDs        []string `json:"remote_ids,omitempty"`
 	ParticipantID    string   `json:"participant_id,omitempty"`

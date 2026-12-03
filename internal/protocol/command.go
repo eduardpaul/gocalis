@@ -57,6 +57,7 @@ func NewExecutor(ctx context.Context, brain *brain.Brain, asr ai.Transcriber, sp
 	e.IntercomEngine = intercom.NewEngine(brain, intercomCfg, func(ev intercom.Event) {
 		e.Publisher.Publish(Response{
 			Event:            ev.Event,
+			CallID:           ev.CallID,
 			NodeIDs:          ev.NodeIDs,
 			RemoteIDs:        ev.RemoteIDs,
 			ParticipantID:    ev.ParticipantID,
@@ -322,8 +323,10 @@ func (e *Executor) executeAsk(ctx context.Context, req Request) {
 
 // executeIntercom puts the nodes in 'node_ids' (two or more) in a call
 // together: it starts one, or brings the nodes that are not in a call into the
-// one the others are in. The call runs in the background and the engine
-// announces what happens to it ("intercom_started", "intercom_joined", ...).
+// one the others are in. 'node_ids' may name a remote (an app) that is in a
+// call, to bring the nodes into its call. The call runs in the background and
+// the engine announces what happens to it ("intercom_started",
+// "intercom_joined", ...).
 func (e *Executor) executeIntercom(req Request) {
 	duration := time.Duration(req.DurationSeconds * float64(time.Second))
 	log.Printf("[Executor] Intercom among [%s] (duration=%v)\n", strings.Join(req.NodeIDs, ", "), duration)

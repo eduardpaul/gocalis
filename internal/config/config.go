@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -74,6 +75,26 @@ type IntercomConfig struct {
 	// It must be reachable from the browser (over HTTPS when the intercom page
 	// is). Optional: a node without a viewer is heard through gocalis.
 	Viewers map[string]string `yaml:"viewers"`
+
+	// ResumeSeconds is how long an app or page whose connection dropped
+	// without hanging up (a phone moving from Wi-Fi to mobile data) keeps its
+	// place in the call, so it can come back to it. Nil: 15 seconds; 0: it
+	// leaves the call at once.
+	ResumeSeconds *float64 `yaml:"resume_seconds"`
+
+	// ICEServers are the STUN/TURN servers of the WebRTC transport apps join
+	// calls with (/api/intercom/rtc). Nil: a public STUN server; an explicit
+	// empty list: none (host candidates only, enough on a LAN or a VPN).
+	ICEServers []ICEServer `yaml:"ice_servers"`
+}
+
+// GetResumeSeconds returns how long a dropped remote keeps its place in a
+// call (default 15s).
+func (c IntercomConfig) GetResumeSeconds() float64 {
+	if c.ResumeSeconds == nil {
+		return 15
+	}
+	return *c.ResumeSeconds
 }
 
 // IntercomAECConfig configures the per-node software echo canceller.
@@ -125,6 +146,26 @@ type SecurityConfig struct {
 	// WebSocket connection. When empty, only same-origin and localhost origins
 	// are allowed. Use ["*"] to allow any origin (not recommended).
 	AllowedOrigins []string `yaml:"allowed_origins"`
+
+	// Clients are callers with a token of their own (a phone with the app),
+	// each limited to what its scopes and nodes allow. Optional: with neither
+	// clients nor auth_token the API is open to everybody.
+	Clients []ClientConfig `yaml:"clients"`
+}
+
+// ClientConfig is one caller of the HTTP/WebSocket API with a token of its own.
+type ClientConfig struct {
+	// Name identifies the client. In an intercom call it is the participant id
+	// (letters, digits, '-' and '_', at most 32).
+	Name string `yaml:"name"`
+	// Token is the client's bearer token, at least 16 characters.
+	Token string `yaml:"token"`
+	// Scopes is what the client may do: "*" (everything, the default) or
+	// "intercom" (take part in intercom calls and list nodes and calls only).
+	Scopes []string `yaml:"scopes"`
+	// Nodes limits the nodes the client may use in intercom calls. Empty (the
+	// default) or "*": every node. Only for a client with scopes [intercom].
+	Nodes []string `yaml:"nodes"`
 }
 
 // ModelsConfig contains the global configurations for different models.
@@ -563,6 +604,57 @@ func (c *Config) normalizeAndValidate() error {
 		}
 		if p.Type == "" {
 			return fmt.Errorf("plugin %s: type is required", p.ID)
+		}
+	}
+	if c.Intercom.ResumeSeconds != nil && !validNumber(*c.Intercom.ResumeSeconds, 0, 300) {
+		return fmt.Errorf("intercom.resume_seconds must be in [0,300]")
+	}
+	return c.validateClients(ids, pluginIDs)
+}
+
+// clientNameChars are the characters a client name may have: it becomes an
+// intercom participant id and an MQTT payload value.
+const clientNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+// validateClients checks security.clients against the nodes and plugins.
+func (c *Config) validateClients(nodeIDs, pluginIDs map[string]bool) error {
+	names := map[string]bool{}
+	tokens := map[string]bool{}
+	for i, cl := range c.Security.Clients {
+		if cl.Name == "" || len(cl.Name) > 32 || strings.Trim(cl.Name, clientNameChars) != "" {
+			return fmt.Errorf("security.clients[%d]: name is required: letters, digits, - and _, at most 32", i)
+		}
+		if names[cl.Name] || nodeIDs[cl.Name] || pluginIDs[cl.Name] || cl.Name == "all" {
+			return fmt.Errorf("client %s: name is used twice, or by a node or plugin", cl.Name)
+		}
+		// Pages that give no name are web-1, web-2, ...
+		if strings.HasPrefix(cl.Name, "web-") {
+			return fmt.Errorf("client %s: names starting with web- are kept for intercom pages", cl.Name)
+		}
+		names[cl.Name] = true
+		if len(cl.Token) < 16 {
+			return fmt.Errorf("client %s: token must have at least 16 characters", cl.Name)
+		}
+		if tokens[cl.Token] || cl.Token == c.Security.AuthToken {
+			return fmt.Errorf("client %s: token is used twice", cl.Name)
+		}
+		tokens[cl.Token] = true
+		all := len(cl.Scopes) == 0
+		for _, s := range cl.Scopes {
+			if s != "*" && s != "intercom" {
+				return fmt.Errorf("client %s: unknown scope %q (want \"*\" or \"intercom\")", cl.Name, s)
+			}
+			all = all || s == "*"
+		}
+		// Only intercom requests are checked against nodes: a client that may do
+		// everything could reach any node through the rest of the API.
+		if all && len(cl.Nodes) > 0 && !slices.Contains(cl.Nodes, "*") {
+			return fmt.Errorf("client %s: nodes limits a client with scopes [intercom] only", cl.Name)
+		}
+		for _, n := range cl.Nodes {
+			if n != "*" && !nodeIDs[n] && !pluginIDs[n] {
+				return fmt.Errorf("client %s: no node %q", cl.Name, n)
+			}
 		}
 	}
 	return nil

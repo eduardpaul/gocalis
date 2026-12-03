@@ -197,7 +197,10 @@ Publish JSON payloads to:
       "duration_seconds": 120
     }
     ```
-*   `gocalis/cmd/intercom_leave` (one node leaves its call) and `gocalis/cmd/intercom_stop` (the call of that node ends)
+    `node_ids` may also name an app that is in a call (its remote id, e.g.
+    `"maria"`): the nodes then join that app's call
+    (`{"node_ids": ["maria", "living_room"]}`).
+*   `gocalis/cmd/intercom_leave` (one participant leaves its call) and `gocalis/cmd/intercom_stop` (the call of that participant ends). `node_id` is a node or an app's remote id.
     ```json
     {
       "node_id": "front_door"
@@ -241,6 +244,25 @@ Events are published to `gocalis/event/<event_type>`, for example:
     }
     ```
 
+### Retained state topics (for apps that come and go)
+
+*   `gocalis/status`: `online` or `offline`, retained. The broker publishes
+    `offline` (last will) if gocalis goes away without saying so.
+*   `gocalis/state/intercom`: the calls in progress, retained and republished
+    on every intercom event, so an app that subscribes learns at once whether
+    somebody is at the door:
+    ```json
+    {"calls": [{"call_id": "call-7", "node_ids": ["front_door"], "remote_ids": ["maria"],
+                "ringing": false, "started_at": 1764766800, "remaining_seconds": 284.2}]}
+    ```
+
+MQTT commands are not subject to `security.clients`: whoever can publish to
+`gocalis/cmd/...` can run them. Limit an app's broker user with ACLs (for
+example: publish `gocalis/cmd/intercom`, `gocalis/cmd/intercom_leave` and
+`gocalis/cmd/intercom_stop`; subscribe `gocalis/status`, `gocalis/state/#` and
+`gocalis/event/intercom_+`), because other events carry transcripts and
+recordings.
+
 ---
 
 ## Build and run
@@ -254,7 +276,32 @@ docker compose logs -f app
 
 Compose mounts only configuration and models, so repository mounts cannot hide the embedded dashboard. It uses host networking for WebRTC and maps `/dev/snd` for local ALSA nodes. For a deployment using only WebRTC, remove the `devices` entry if the host has no sound devices. `privileged` mode is unnecessary.
 
-The default dashboard is at `http://localhost:8080`; the automation WebSocket is `ws://localhost:9090/ws`. Configure `security.auth_token` to require a bearer token for controls and both event sockets. Enter it in the dashboard's access-token field; it is stored for the current browser tab. The status endpoints remain public.
+The default dashboard is at `http://localhost:8080`; the automation WebSocket is `ws://localhost:9090/ws`. Out of the box the HTTP/WebSocket APIs are open to anybody on the network, so a first setup works without credentials. Configure `security.auth_token` to require a bearer token for controls and both event sockets. Enter it in the dashboard's access-token field; it is stored for the current browser tab. The status endpoints remain public.
+
+`security.clients` gives callers (a phone with the app) tokens of their own:
+
+```yaml
+security:
+  auth_token: ""                  # shared token: may do everything
+  clients:
+    - name: maria                 # her participant id in intercom calls
+      token: "a-long-random-token-for-maria"
+      scopes: ["intercom"]        # default ["*"]: everything
+      nodes: ["front_door", "living_room"]   # default: every node (needs scopes ["intercom"])
+```
+
+| Scope | Allows |
+| --- | --- |
+| `*` (default) | Everything, like `auth_token`. |
+| `intercom` | Joining calls (`/api/intercom/ws`, `/api/intercom/rtc`), `/api/intercom/config`, `/api/intercom/calls`, and `intercom`, `intercom_leave` and `intercom_stop` through `/api/execute`. No TTS, ask, play, plugins or event streams. |
+
+`nodes` limits the nodes a client can call, invite or name in `/api/execute`,
+and the calls it can act on (a remote it names must be in a call with only
+those nodes); `/api/intercom/calls` and its call's messages show it only those
+nodes. It is only for clients with `scopes: ["intercom"]`, since the rest of
+the API is not limited by node. With clients configured and no `auth_token`,
+only the clients get in. A client's participant id is its name, whatever the
+request says, and nobody else can take that name (nor `all` or `web-...`).
 
 ## Container-based testing
 
@@ -337,23 +384,25 @@ Shutdown cancels commands, closes event connections, joins command/wake/capture/
 
 An intercom call is a conference carried through Gocalis's nodes: participants
 join and leave it while it runs, and each one hears all the others. A
-participant is a node, or an intercom page (a browser). A bell chime tells the
-call that someone joined (rising) or left (falling), and that the call is over.
+participant is a node, or a remote: an app or an intercom page (a browser). A
+bell chime tells the call that someone joined (rising) or left (falling), and
+that the call is over.
 
 | Request | Effect |
 | --- | --- |
-| `{"action": "intercom", "node_ids": ["living_room", "front_door"], "duration_seconds": 120}` | Puts the nodes in a call together. When none is in a call, a new one starts; when some already are in one, the others join it. |
-| `{"action": "intercom_leave", "node_id": "living_room"}` | Takes one node out of its call. The call goes on for the others. |
-| `{"action": "intercom_stop", "node_id": "front_door"}` | Ends the whole call the node is in. |
+| `{"action": "intercom", "node_ids": ["living_room", "front_door"], "duration_seconds": 120}` | Puts the nodes in a call together. When none is in a call, a new one starts; when some already are in one, the others join it. A remote in a call may be listed too (`["maria", "living_room"]`): the nodes join its call. |
+| `{"action": "intercom_leave", "node_id": "living_room"}` | Takes one participant (node or remote) out of its call. The call goes on for the others. |
+| `{"action": "intercom_stop", "node_id": "front_door"}` | Ends the whole call the participant is in. |
 
 A call ends when fewer than two participants remain (`reason: "left"`), on its
 deadline (`"timeout"`), or when it is stopped (`"stopped"`). The deadline is
 `duration_seconds` (default `intercom.default_timeout_seconds`) after the last
 join: every join pushes it back.
 
-Events: `intercom_started`, `intercom_joined`, `intercom_left` and
-`intercom_ended`. All carry `node_ids` and `remote_ids` (intercom pages, e.g.
-`web-1`): who is in the call after the event. Joined and left add
+Events: `intercom_started`, `intercom_joined`, `intercom_left`,
+`intercom_extended` and `intercom_ended`. All carry `call_id` (`call-1`, ...)
+and `node_ids` and `remote_ids` (apps and pages, e.g. `maria` or `web-1`): who
+is in the call after the event. Joined and left add
 `participant_id` (who), ended adds `reason` and `duration_seconds`, the others
 `remaining_seconds`. A node whose playback fails is dropped from the call
 (`intercom_left` with `status: "error"`); the call ends in error only if that
@@ -379,6 +428,61 @@ and nodes, the chimes) comes down in the same format, next to the call's events
 as JSON. A node without a viewer is heard through that same downlink. Gocalis
 pings each page and takes one that stops answering out of the call, whether or
 not it was sending a microphone.
+
+**Apps.** An app (the Flutter app, say) joins a call as a remote, exactly like
+the page, and does not need to be a node: it never gets TTS or asks. It
+controls calls through MQTT and carries its audio over WebRTC (or the page's
+WebSocket):
+
+1. It subscribes to `gocalis/status`, `gocalis/state/intercom` (retained: who
+   is in which call now) and `gocalis/event/intercom_+`. Ringing the phone when
+   the doorbell is pressed is up to the automation (a push notification from
+   Home Assistant or Node-RED that opens the app).
+2. It joins the call of a node, or starts one with it:
+   `POST /api/intercom/rtc?node_id=front_door&plays_node=false` with its SDP
+   offer (`Content-Type: application/sdp`, one Opus audio track, sendrecv,
+   optionally a data channel, ICE gathering complete) and its token in
+   `Authorization: Bearer`. The answer comes back with `201`, its participant
+   id in `Gocalis-Remote-Id` and its session in `Location`.
+   `plays_node=false` makes gocalis send the node's audio in the mix, so the
+   app plays a single audio stream (show the go2rtc video muted); `true` leaves
+   the node out of the mix, for an app that plays it from go2rtc itself.
+3. It brings more devices into its call with
+   `gocalis/cmd/intercom` `{"node_ids": ["maria", "living_room"]}` (or the
+   data channel action below), and hangs up with `DELETE <Location>` (or
+   `gocalis/cmd/intercom_leave` `{"node_id": "maria"}`); `intercom_stop` ends the
+   call for everybody.
+4. When its network changes, it sends a new offer with an ICE restart to
+   `PATCH <Location>` and gets the answer; meanwhile it keeps its place in the
+   call for `intercom.resume_seconds` (default 15). An app that does not
+   connect within 15 s of its offer, or is not back within the resume window,
+   leaves the call.
+
+On the data channel, when the app opens one, it gets the events of its call
+(the first, `intercom_state`, says where the call stands) and may send the
+actions below. The WebSocket transport (`/api/intercom/ws`, PCM16 at 16 kHz,
+see the page) takes the same actions and parameters (`plays_node`, `name`), and
+its messages carry a `resume_token`: after a drop (no close frame), a socket
+opened with `?resume=<resume_token>` within the resume window takes the place
+back (`intercom_resumed`).
+
+| Action (data channel or socket) | Effect |
+| --- | --- |
+| `{"action": "invite", "node_ids": ["living_room"]}` | Brings the nodes into the call. |
+| `{"action": "extend", "duration_seconds": 600}` | The call lasts at least that long from now (`intercom_extended`, unless it already had more time left). |
+| `{"action": "stop"}` | Ends the call for everybody. |
+| `{"action": "leave"}` | Hangs up. |
+
+`GET /api/intercom/calls` lists the calls like `gocalis/state/intercom`, and
+`GET /api/intercom/config` the nodes the caller may use, their viewers, whether
+WebRTC is available (`rtc`) and `resume_seconds`. An app's participant id is
+its client name (see `security.clients`), or, with the shared token or no
+authentication, the `name` it passes (`?name=maria`). A name still in use (an
+earlier place of the same app whose connection dropped and is in its resume
+window) gets a number (`maria-3`), so an app should use the id it is given
+(`Gocalis-Remote-Id`, `remote_id`) in its commands. `intercom.ice_servers` sets the STUN/TURN servers of the
+WebRTC transport (default: a public STUN server; `[]`: none, enough on a LAN
+or VPN).
 
 **One source of doorbell audio.** Every call plays through the node's normal
 output: for the doorbell, the single WHIP producer on `talkback_in` and the one

@@ -2,8 +2,8 @@
 //
 // A call is a conference its participants join and leave while it runs. A
 // participant is either a node (a registered audio node: the doorbell, a local
-// speakerphone) or a remote (an intercom web page, which streams its microphone
-// to gocalis and plays the mix gocalis sends back). Every node is taken over for
+// speakerphone) or a remote (an app or intercom web page, which streams its
+// microphone to gocalis and plays the mix gocalis sends back). Every node is taken over for
 // as long as it is in the call with brain.AcquireNodeIntercom, which preempts
 // the TTS or ask turn in progress and rejects any other turn until the node
 // leaves: the call's mix is the only audio sent to that node's speaker, through
@@ -66,10 +66,16 @@ type EchoCanceller interface {
 // RemoteSampleRate is the PCM16 rate of a Remote's audio, in both directions.
 const RemoteSampleRate = bridgeRate
 
-// Remote is a participant outside gocalis: an intercom web page. Its transport
-// pushes the page's microphone with Push and sends the page what Read returns.
+// Remote is a participant outside gocalis: an app or an intercom web page. Its
+// transport pushes the remote's microphone with Push and sends the remote what
+// Read returns.
 type Remote struct {
+	// ID is the remote's participant id, unique among the participants of every
+	// call. A named remote gets it when it joins (see NewNamedRemote).
 	ID string
+
+	// name is what a named remote's id is made from.
+	name string
 
 	notify func(Event)
 	mic    *bridge
@@ -98,7 +104,8 @@ func (r *Remote) Left() <-chan struct{} { return r.left }
 // Event is an intercom lifecycle notification emitted to the transport layer.
 // It is transport-neutral so this package does not depend on protocol.
 type Event struct {
-	Event            string   // "intercom_ringing" | "intercom_started" | "intercom_joined" | "intercom_left" | "intercom_ended"
+	Event            string   // "intercom_ringing" | "intercom_started" | "intercom_joined" | "intercom_left" | "intercom_extended" | "intercom_ended"
+	CallID           string   // the call's id, unique for the life of the engine ("call-1", ...)
 	ParticipantID    string   // who is rung to join a running call, joined or left (a node id or a remote id)
 	NodeIDs          []string // nodes in the call after the event, in join order
 	RemoteIDs        []string // remotes in the call after the event, in join order
@@ -134,6 +141,7 @@ type Engine struct {
 	mu        sync.Mutex
 	calls     map[string]*call // participant id -> the call it is in
 	remoteSeq int
+	callSeq   int
 
 	// outbox holds the notifications still to deliver. They are queued under mu
 	// (so their order is the order things happened in) and delivered outside it
@@ -146,6 +154,8 @@ type Engine struct {
 // expect it held unless they say otherwise.
 type call struct {
 	e       *Engine
+	id      string
+	seq     int
 	started time.Time
 	mix     *mixer
 	over    chan struct{} // closed when the call has to end
@@ -208,6 +218,9 @@ func (e *Engine) Shutdown() { e.baseCancel() }
 // is how long the call lasts from now at least; when <= 0 the configured default
 // is used. It returns at once: the call runs in the background.
 //
+// The list may also name remotes that are in a call (an app): that call is the
+// one the nodes join. That is how a remote brings more nodes into its call.
+//
 // A node somebody has to answer is rung first. A new call with one only starts
 // once they answered: "intercom_ringing" now, "intercom_started" then, and the
 // other nodes are left alone until then. Nobody answering takes that node out
@@ -226,9 +239,10 @@ func (e *Engine) Connect(nodes []string, duration time.Duration) error {
 	if len(uniq) > MaxParticipants {
 		return fmt.Errorf("intercom supports at most %d participants", MaxParticipants)
 	}
+	var remotes []string
 	for _, n := range uniq {
 		if e.brain.GetNodeHandle(n) == nil {
-			return fmt.Errorf("node '%s' not registered", n)
+			remotes = append(remotes, n)
 		}
 	}
 
@@ -236,6 +250,13 @@ func (e *Engine) Connect(nodes []string, duration time.Duration) error {
 	defer e.mu.Unlock()
 	if e.baseCtx.Err() != nil {
 		return fmt.Errorf("intercom engine is shutting down")
+	}
+	// An id that is no node has to be a remote in a call, which then is the
+	// call to join.
+	for _, id := range remotes {
+		if c := e.calls[id]; c == nil || !slices.ContainsFunc(c.remotes, func(r *Remote) bool { return r.ID == id }) {
+			return fmt.Errorf("node '%s' not registered", id)
+		}
 	}
 	var c *call
 	var joiners []string
@@ -281,17 +302,30 @@ func (e *Engine) Connect(nodes []string, duration time.Duration) error {
 }
 
 // NewRemote creates a remote participant, ready to be passed to ConnectRemote.
-// Its id is unique within this engine. notify, when not nil, receives every
-// event of the call the remote is in, in order; it must not block.
+// Its id ("web-1", ...) is unique within this engine. notify, when not nil,
+// receives every event of the call the remote is in, in order; it must not
+// block.
 func (e *Engine) NewRemote(notify func(Event)) *Remote {
-	e.mu.Lock()
-	e.remoteSeq++
-	id := fmt.Sprintf("web-%d", e.remoteSeq)
-	e.mu.Unlock()
+	return e.NewNamedRemote("", notify)
+}
+
+// NewNamedRemote is NewRemote for a remote that says who it is (the app of
+// "maria"). Its id is the name, or, when a node or a participant of a call
+// already has that id, the name with a number ("maria-3"). It gets its id when
+// it joins, in ConnectRemote. Without a name it is NewRemote.
+func (e *Engine) NewNamedRemote(name string, notify func(Event)) *Remote {
+	id := ""
+	if name == "" {
+		e.mu.Lock()
+		e.remoteSeq++
+		id = fmt.Sprintf("web-%d", e.remoteSeq)
+		e.mu.Unlock()
+	}
 	mic := newBridgeBuffer(bridgeRate, bridgeRate*remoteMaxMs/1000)
 	mic.prime = bridgeRate * remotePrimeMs / 1000
 	return &Remote{
 		ID:     id,
+		name:   name,
 		notify: notify,
 		mic:    mic,
 		out:    newBridgeBuffer(bridgeRate, bridgeRate*remoteMaxMs/1000),
@@ -308,7 +342,7 @@ func (e *Engine) ConnectRemote(r *Remote, nodeID string, playsNode bool, duratio
 	if e.brain.GetNodeHandle(nodeID) == nil {
 		return fmt.Errorf("node '%s' not registered", nodeID)
 	}
-	if e.brain.GetNodeHandle(r.ID) != nil {
+	if r.ID != "" && e.brain.GetNodeHandle(r.ID) != nil {
 		return fmt.Errorf("remote id '%s' clashes with a node", r.ID)
 	}
 	if playsNode {
@@ -319,6 +353,14 @@ func (e *Engine) ConnectRemote(r *Remote, nodeID string, playsNode bool, duratio
 	defer e.mu.Unlock()
 	if e.baseCtx.Err() != nil {
 		return fmt.Errorf("intercom engine is shutting down")
+	}
+	if r.ID == "" {
+		id := r.name
+		for e.calls[id] != nil || e.brain.GetNodeHandle(id) != nil {
+			e.remoteSeq++
+			id = fmt.Sprintf("%s-%d", r.name, e.remoteSeq)
+		}
+		r.ID = id
 	}
 	if e.calls[r.ID] != nil {
 		return fmt.Errorf("remote '%s' is already in an intercom call", r.ID)
@@ -361,6 +403,22 @@ func (e *Engine) Leave(id string) bool {
 	return true
 }
 
+// LeaveRemote is Leave for this very remote: it does nothing (and returns false)
+// when the remote is out of its call already, even if a newer remote got the
+// same id since.
+func (e *Engine) LeaveRemote(r *Remote) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.calls[r.ID]
+	if c == nil || !slices.Contains(c.remotes, r) {
+		return false
+	}
+	if !c.ending {
+		c.remove(r.ID, "", "")
+	}
+	return true
+}
+
 // Stop ends the whole call that the participant is in, for everyone. It returns
 // false when the participant is not in a call.
 func (e *Engine) Stop(id string) bool {
@@ -372,6 +430,79 @@ func (e *Engine) Stop(id string) bool {
 	}
 	c.end("stopped")
 	return true
+}
+
+// Extend pushes back the deadline of the call the participant is in, so that it
+// lasts at least duration from now (when <= 0, the configured default), and
+// announces it ("intercom_extended") when that moved the deadline: a call with
+// more time left than asked for is left as it is. It returns false when the
+// participant is not in a call.
+func (e *Engine) Extend(id string, duration time.Duration) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.calls[id]
+	if c == nil || c.ending {
+		return false
+	}
+	if c.extend(duration) {
+		c.announce(c.event("intercom_extended", id))
+	}
+	return true
+}
+
+// CallOf describes the call the participant is in, or returns nil when it is in
+// none (or the call is ending).
+func (e *Engine) CallOf(id string) *CallInfo {
+	e.mu.Lock()
+	c := e.calls[id]
+	e.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	for _, info := range e.Calls() {
+		if info.CallID == c.id {
+			return &info
+		}
+	}
+	return nil
+}
+
+// CallInfo describes a call in progress.
+type CallInfo struct {
+	CallID           string   `json:"call_id"`
+	NodeIDs          []string `json:"node_ids"`
+	RemoteIDs        []string `json:"remote_ids"`
+	Ringing          bool     `json:"ringing"`    // it waits for somebody to answer before it starts
+	StartedAt        int64    `json:"started_at"` // unix seconds; when it was asked for, while ringing
+	RemainingSeconds float64  `json:"remaining_seconds"`
+}
+
+// Calls lists the calls in progress, oldest first. A call that is ending is not
+// listed.
+func (e *Engine) Calls() []CallInfo {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var calls []*call
+	for _, c := range e.calls {
+		if !c.ending && !slices.Contains(calls, c) {
+			calls = append(calls, c)
+		}
+	}
+	slices.SortFunc(calls, func(a, b *call) int { return a.seq - b.seq })
+	out := make([]CallInfo, 0, len(calls))
+	for _, c := range calls {
+		ev := c.event("", "")
+		info := CallInfo{
+			CallID:           c.id,
+			NodeIDs:          append([]string{}, ev.NodeIDs...),
+			RemoteIDs:        append([]string{}, ev.RemoteIDs...),
+			Ringing:          c.waiting,
+			StartedAt:        c.started.Unix(),
+			RemainingSeconds: ev.RemainingSeconds,
+		}
+		out = append(out, info)
+	}
+	return out
 }
 
 // timeout resolves a requested call length against the configured default.
@@ -427,8 +558,11 @@ func (e *Engine) drain() {
 
 func (e *Engine) newCall(duration time.Duration) *call {
 	now := time.Now()
+	e.callSeq++
 	return &call{
 		e:        e,
+		id:       fmt.Sprintf("call-%d", e.callSeq),
+		seq:      e.callSeq,
 		started:  now,
 		mix:      newMixer(bridgeRate),
 		over:     make(chan struct{}),
@@ -464,7 +598,8 @@ func (c *call) admit(n int) error {
 }
 
 // extend pushes the deadline back so the call lasts at least duration from now.
-func (c *call) extend(duration time.Duration) {
+// It reports whether the deadline moved.
+func (c *call) extend(duration time.Duration) bool {
 	// A call that has not started counts its time from the answer (goLive):
 	// keep the longest it was asked to last.
 	if c.waiting && c.e.timeout(duration) > c.e.timeout(c.duration) {
@@ -472,7 +607,9 @@ func (c *call) extend(duration time.Duration) {
 	}
 	if d := time.Now().Add(c.e.timeout(duration)); d.After(c.deadline) {
 		c.deadline = d
+		return true
 	}
+	return false
 }
 
 func (c *call) addNode(id string) *nodeMember {
@@ -491,7 +628,7 @@ func (c *call) addRemote(r *Remote) {
 
 // event builds a lifecycle event from the call as it is now.
 func (c *call) event(name, participant string) Event {
-	ev := Event{Event: name, ParticipantID: participant, Status: "success"}
+	ev := Event{Event: name, CallID: c.id, ParticipantID: participant, Status: "success"}
 	for _, m := range c.nodes {
 		ev.NodeIDs = append(ev.NodeIDs, m.id)
 	}

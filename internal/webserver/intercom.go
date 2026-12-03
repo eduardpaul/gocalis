@@ -5,9 +5,9 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -61,22 +61,27 @@ func (s *Server) handleIntercomPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(intercomPage)
 }
 
-// handleIntercomConfig tells the page which nodes it can call and which go2rtc
-// viewer to embed for each.
+// handleIntercomConfig tells the page or app which nodes it can call and which
+// go2rtc viewer to embed for each.
 func (s *Server) handleIntercomConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var nodes []string
+	p := s.principal(r)
+	nodes := []string{}
 	if s.brain != nil {
 		for _, n := range s.brain.ListNodes() {
-			nodes = append(nodes, n.NodeID)
+			if p.CanUseNode(n.NodeID) {
+				nodes = append(nodes, n.NodeID)
+			}
 		}
 	}
-	viewers := s.intercomViewers
-	if viewers == nil {
-		viewers = map[string]string{}
+	viewers := map[string]string{}
+	for id, v := range s.intercomViewers {
+		if p.CanUseNode(id) {
+			viewers[id] = v
+		}
 	}
 	s.writeJSON(w, map[string]any{
 		"nodes":                    nodes,
@@ -84,21 +89,51 @@ func (s *Server) handleIntercomConfig(w http.ResponseWriter, r *http.Request) {
 		"sample_rate":              intercom.RemoteSampleRate,
 		"default_duration_seconds": intercomPageCallSeconds,
 		"max_duration_seconds":     intercomMaxCallSeconds,
+		"resume_seconds":           s.intercomResume.Seconds(),
+		"rtc":                      s.rtc != nil,
+		"name":                     p.Name,
 	})
 }
 
-// intercomMessage is a JSON message on the intercom socket.
+// handleIntercomCalls lists the calls in progress (those with a node the
+// caller may use).
+func (s *Server) handleIntercomCalls(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.executor == nil || s.executor.IntercomEngine == nil {
+		http.Error(w, "intercom unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	p := s.principal(r)
+	calls := []intercom.CallInfo{}
+	for _, c := range s.executor.IntercomEngine.Calls() {
+		// A call shows the nodes in it the caller may use, and is listed when
+		// there is one.
+		if c.NodeIDs = visibleNodes(p, c.NodeIDs); len(c.NodeIDs) > 0 {
+			calls = append(calls, c)
+		}
+	}
+	s.writeJSON(w, map[string]any{"calls": calls})
+}
+
+// intercomMessage is a JSON message on the intercom socket or data channel.
 type intercomMessage struct {
-	Action string `json:"action,omitempty"` // page: "leave"
+	// Remote: "leave" | "stop" | "invite" (NodeIDs) | "extend" (DurationSeconds).
+	Action string `json:"action,omitempty"`
 
 	// Server: "intercom_ringing" | "intercom_started" | "intercom_joined" |
-	// "intercom_left" | "intercom_ended" (the events of the call the page is
-	// in) | "error".
+	// "intercom_left" | "intercom_extended" | "intercom_ended" (the events of
+	// the call the remote is in) | "intercom_resumed" (where the call stands,
+	// to a connection that took the session back) | "error".
 	Event            string   `json:"event,omitempty"`
-	RemoteID         string   `json:"remote_id,omitempty"`      // the page's own id in the call
+	CallID           string   `json:"call_id,omitempty"`
+	RemoteID         string   `json:"remote_id,omitempty"`      // the remote's own id in the call
+	ResumeToken      string   `json:"resume_token,omitempty"`   // WebSocket: takes the session back after a drop
 	ParticipantID    string   `json:"participant_id,omitempty"` // who joined or left
-	NodeIDs          []string `json:"node_ids,omitempty"`       // nodes in the call
-	RemoteIDs        []string `json:"remote_ids,omitempty"`     // pages in the call
+	NodeIDs          []string `json:"node_ids,omitempty"`       // nodes in the call; nodes to invite
+	RemoteIDs        []string `json:"remote_ids,omitempty"`     // remotes in the call
 	Status           string   `json:"status,omitempty"`
 	Reason           string   `json:"reason,omitempty"`
 	Message          string   `json:"message,omitempty"`
@@ -106,25 +141,30 @@ type intercomMessage struct {
 	RemainingSeconds float64  `json:"remaining_seconds,omitempty"`
 }
 
-// handleIntercomWS puts the page in the call of a node:
+// handleIntercomWS puts a page or app in the call of a node:
 //
-//	GET /api/intercom/ws?node_id=front_door[&duration_seconds=300][&token=...]
+//	GET /api/intercom/ws?node_id=front_door[&duration_seconds=300][&plays_node=false][&name=maria][&token=...]
+//	GET /api/intercom/ws?resume=<resume_token>[&token=...]
 //
-// The page joins the call the node is in, or starts one with it, when the
-// socket opens. Sending a microphone is up to the page: it may join to listen
-// and open its microphone later, or never. When it does, it sends 16 kHz mono
+// The remote joins the call the node is in, or starts one with it, when the
+// socket opens. Sending a microphone is up to it: it may join to listen and
+// open its microphone later, or never. When it does, it sends 16 kHz mono
 // PCM16 little-endian as binary messages; gocalis mixes it into the call, which
 // reaches the node through its normal output (for the doorbell, the one WHIP
-// talkback track and AAC-ELD bridge that TTS uses). The page gets binary
-// messages in the same format with the rest of the call (the other pages and
-// nodes, the chimes), minus the node it shows when that one has a go2rtc
-// viewer: the page plays it from there. It also gets the events of the call as
-// JSON. The page leaves the call when the socket closes, when it sends
-// {"action":"leave"} or when it stops answering pings; the call goes on for the
-// others unless fewer than two remain.
+// talkback track and AAC-ELD bridge that TTS uses). The remote gets binary
+// messages in the same format with the rest of the call (the other remotes and
+// nodes, the chimes), minus the node it joined when it plays that one itself
+// (plays_node, by default whether the node has a go2rtc viewer). It also gets
+// the events of the call as JSON, each with its resume_token, and may send the
+// actions remoteSession.act runs.
+//
+// It leaves the call when it sends {"action":"leave"} or closes the socket. A
+// socket that drops without either (no close frame, or no answer to pings)
+// keeps its place in the call for the resume window: a socket opened with
+// resume=<resume_token> in that time takes it back ("intercom_resumed").
 func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
-	if !httpsec.TokenValid(r, s.authToken) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	p, ok := s.auth.Check(w, r, httpsec.ScopeIntercom)
+	if !ok {
 		return
 	}
 	if s.executor == nil || s.executor.IntercomEngine == nil {
@@ -132,24 +172,20 @@ func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	nodeID := q.Get("node_id")
-	if nodeID == "" || s.brain == nil || s.brain.GetNodeHandle(nodeID) == nil {
-		http.Error(w, "unknown node_id", http.StatusNotFound)
-		return
-	}
-	seconds := float64(intercomPageCallSeconds)
-	if v := q.Get("duration_seconds"); v != "" {
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil || f <= 0 || f > intercomMaxCallSeconds {
-			http.Error(w, "duration_seconds must be in (0, 1800]", http.StatusBadRequest)
+	var rs *remoteSession
+	var rp remoteParams
+	if token := q.Get("resume"); token != "" {
+		if rs = s.findRemote(token, p); rs == nil || rs.isRTC {
+			http.Error(w, "no call to resume", http.StatusGone)
 			return
 		}
-		seconds = f
+	} else if rp, ok = s.parseRemoteParams(w, q, p); !ok {
+		return
 	}
 
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("[Intercom] page WebSocket upgrade failed: %v\n", err)
+		log.Printf("[Intercom] remote WebSocket upgrade failed: %v\n", err)
 		return
 	}
 	defer conn.Close()
@@ -162,51 +198,49 @@ func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
 		return conn.WriteMessage(kind, data)
 	}
 	send := func(m intercomMessage) {
+		if rs != nil {
+			m.ResumeToken = rs.token
+		}
 		if data, err := json.Marshal(m); err == nil {
 			_ = write(websocket.TextMessage, data)
 		}
 	}
 
-	// The engine must not be held up by a slow page: its events are queued
-	// here (each one carries the whole list of participants, so a dropped one
-	// is made up for by the next).
-	events := make(chan intercom.Event, 32)
-	engine := s.executor.IntercomEngine
-	remote := engine.NewRemote(func(ev intercom.Event) {
-		select {
-		case events <- ev:
-		default:
+	resumed := rs != nil
+	if !resumed {
+		if rs, err = s.openRemote(p, rp); err != nil {
+			send(intercomMessage{Event: "error", Status: "error", Message: err.Error()})
+			return
 		}
-	})
-	_, playsNode := s.intercomViewers[nodeID]
-	if err := engine.ConnectRemote(remote, nodeID, playsNode, time.Duration(seconds*float64(time.Second))); err != nil {
-		send(intercomMessage{Event: "error", Status: "error", Message: err.Error()})
-		return
+		log.Printf("[Intercom] %s (%s) joins the call of '%s'\n", rs.remote.ID, r.RemoteAddr, rp.nodeID)
 	}
-	log.Printf("[Intercom] page %s (%s) joins the call of '%s'\n", remote.ID, r.RemoteAddr, nodeID)
-	sendEvent := func(ev intercom.Event) {
-		send(intercomMessage{
-			Event:            ev.Event,
-			RemoteID:         remote.ID,
-			ParticipantID:    ev.ParticipantID,
-			NodeIDs:          ev.NodeIDs,
-			RemoteIDs:        ev.RemoteIDs,
-			Status:           ev.Status,
-			Reason:           ev.Reason,
-			Message:          ev.Message,
-			DurationSeconds:  ev.DurationSeconds,
-			RemainingSeconds: ev.RemainingSeconds,
-		})
-	}
-
-	// Send the page the call's mix until the page is out of the call.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	gen := rs.attach(func() {
+		cancel()
+		_ = conn.Close()
+	})
+	if resumed {
+		log.Printf("[Intercom] %s (%s) is back in its call\n", rs.remote.ID, r.RemoteAddr)
+		// What was queued while the remote was away is older than where the
+		// call stands now, which is all it needs.
+		for drained := false; !drained; {
+			select {
+			case <-rs.events:
+			default:
+				drained = true
+			}
+		}
+		send(rs.resumedMessage())
+	}
+
+	// Send the remote the call's mix until it is out of the call, or this
+	// socket no longer has the session.
 	mixed := make(chan struct{})
 	go func() {
 		defer close(mixed)
 		for {
-			pcm, err := remote.Read(ctx)
+			pcm, err := rs.remote.Read(ctx)
 			if len(pcm) > 0 {
 				data := make([]byte, 2*len(pcm))
 				for i, v := range pcm {
@@ -222,25 +256,28 @@ func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Send the page the events of its call. Once it is out of the call (it left
-	// or the call ended) and it has been told, close the socket, which also
-	// unblocks the read loop below.
+	// Send the remote the events of its call. Once it is out of the call (it
+	// left or the call ended) and it has been told, close the socket, which also
+	// unblocks the read loop below. A socket that lost the session leaves the
+	// events to the next one.
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		for out := false; !out; {
 			select {
-			case ev := <-events:
-				sendEvent(ev)
-			case <-remote.Left():
+			case ev := <-rs.events:
+				send(rs.message(ev))
+			case <-rs.remote.Left():
 				out = true
+			case <-ctx.Done():
+				return
 			}
 		}
 		<-mixed
 		for more := true; more; {
 			select {
-			case ev := <-events:
-				sendEvent(ev)
+			case ev := <-rs.events:
+				send(rs.message(ev))
 			default:
 				more = false
 			}
@@ -251,8 +288,8 @@ func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 	}()
 
-	// Ping the page for as long as it is in the call. Its pongs, like anything
-	// else it sends, push the read deadline back.
+	// Ping the remote for as long as the socket has the session. Its pongs, like
+	// anything else it sends, push the read deadline back.
 	go func() {
 		ticker := time.NewTicker(s.intercomPing)
 		defer ticker.Stop()
@@ -272,10 +309,15 @@ func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	conn.SetReadLimit(intercomMaxFrameBytes)
-	for {
+	hungUp := false
+	for !hungUp {
 		alive()
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
+			// A close frame is the remote hanging up; anything else is the
+			// connection lost (which gorilla reports as an abnormal closure).
+			var closeErr *websocket.CloseError
+			hungUp = errors.As(err, &closeErr) && closeErr.Code != websocket.CloseAbnormalClosure
 			break
 		}
 		if kind == websocket.BinaryMessage {
@@ -283,15 +325,27 @@ func (s *Server) handleIntercomWS(w http.ResponseWriter, r *http.Request) {
 			for i := range pcm {
 				pcm[i] = int16(binary.LittleEndian.Uint16(data[2*i:]))
 			}
-			remote.Push(pcm)
+			rs.remote.Push(pcm)
 			continue
 		}
 		var m intercomMessage
-		if json.Unmarshal(data, &m) == nil && m.Action == "leave" {
-			break
+		if json.Unmarshal(data, &m) != nil {
+			continue
 		}
+		leave, err := rs.act(m)
+		if err != nil {
+			send(intercomMessage{Event: "error", Status: "error", RemoteID: rs.remote.ID, Message: err.Error()})
+		}
+		hungUp = leave
 	}
-	engine.Leave(remote.ID)
+	if hungUp {
+		// The remote is told it left, then the socket closes.
+		rs.leave(gen)
+		<-closed
+		cancel()
+		return
+	}
+	rs.suspend(gen, s.intercomResume)
 	cancel()
 	<-closed
 }

@@ -16,6 +16,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/httpsec"
 	"gocalis/internal/intercom"
 	"gocalis/internal/node"
 	"gocalis/internal/protocol"
@@ -30,6 +31,9 @@ func newIntercomTestServer(t *testing.T, tune ...func(*Server)) (*httptest.Serve
 	p := node.NewPhysicalNode("door", "rtc_stream")
 	t.Cleanup(p.Close)
 	b.RegisterNode("door", &brain.NodeHandle{Node: p, Audio: stub, Config: config.NodeConfig{NodeID: "door", Type: "rtc_stream"}})
+	hall := node.NewPhysicalNode("hall", "local")
+	t.Cleanup(hall.Close)
+	b.RegisterNode("hall", &brain.NodeHandle{Node: hall, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "hall", Type: "local"}})
 	eng := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(intercom.Event) {}, nil)
 	t.Cleanup(eng.Shutdown)
 	s := NewServer("", b, &protocol.Executor{IntercomEngine: eng}, nil, "secret", nil)
@@ -39,6 +43,9 @@ func newIntercomTestServer(t *testing.T, tune ...func(*Server)) (*httptest.Serve
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/intercom/ws", s.handleIntercomWS)
+	mux.HandleFunc("/api/intercom/calls", s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomCalls))
+	mux.HandleFunc("/api/intercom/rtc", s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomRTC))
+	mux.HandleFunc("/api/intercom/rtc/", s.auth.Require(httpsec.ScopeIntercom, s.handleIntercomRTCSession))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv, stub, b
@@ -242,6 +249,9 @@ func quickPings(s *Server) {
 	s.intercomPing, s.intercomIdle = 40*time.Millisecond, 300*time.Millisecond
 }
 
+// noResume makes a page whose connection is lost leave its call at once.
+func noResume(s *Server) { s.intercomResume = 0 }
+
 // TestIntercomWSListenOnly verifies a page that never sends a microphone stays
 // in the call and hears it: answering pings is all it takes to be there.
 func TestIntercomWSListenOnly(t *testing.T) {
@@ -284,7 +294,7 @@ func TestIntercomWSListenOnly(t *testing.T) {
 // TestIntercomWSDropsVanishedPage verifies a page that stops answering pings is
 // taken out of the call, which frees the node.
 func TestIntercomWSDropsVanishedPage(t *testing.T) {
-	srv, _, b := newIntercomTestServer(t, quickPings)
+	srv, _, b := newIntercomTestServer(t, quickPings, noResume)
 	c, _, err := dialIntercom(t, srv, "node_id=door&token=secret")
 	if err != nil {
 		t.Fatal(err)

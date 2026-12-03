@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,13 +33,25 @@ type Config struct {
 }
 
 // Client wraps a Paho MQTT connection and routes commands through the shared Executor.
+//
+// Besides the events it keeps two retained topics for clients that come and go
+// (an app): <prefix>/status, "online" or "offline" (the broker publishes
+// "offline" when gocalis goes away without saying so), and
+// <prefix>/state/intercom, the calls in progress ({"calls": [...]}), republished
+// whenever an intercom event changes them.
 type Client struct {
 	tasks     *taskgroup.Group
 	closeOnce sync.Once
 	cfg       Config
 	client    paho.Client
 	executor  *protocol.Executor
+
+	// stateDirty asks the state loop to republish the intercom state.
+	stateDirty chan struct{}
 }
+
+// noCalls is the intercom state when there is no call.
+var noCalls = []byte(`{"calls":[]}`)
 
 // NewClient creates an MQTT client bound to the given executor.
 func NewClient(ctx context.Context, cfg Config, executor *protocol.Executor) (*Client, error) {
@@ -52,15 +65,21 @@ func NewClient(ctx context.Context, cfg Config, executor *protocol.Executor) (*C
 		cfg.ClientID = fmt.Sprintf("gocalis-%d", time.Now().Unix())
 	}
 
-	c := &Client{cfg: cfg, executor: executor, tasks: taskgroup.New(ctx, 64)}
+	c := &Client{cfg: cfg, executor: executor, tasks: taskgroup.New(ctx, 64), stateDirty: make(chan struct{}, 1)}
+	if err := c.tasks.Go(c.publishStates); err != nil {
+		return nil, err
+	}
 	opts := paho.NewClientOptions().
 		AddBroker(cfg.Broker).
 		SetClientID(cfg.ClientID).
+		SetWill(c.statusTopic(), "offline", c.cfg.QoS, true).
 		SetAutoReconnect(cfg.AutoReconnect).
 		SetConnectRetry(false).
 		SetConnectTimeout(10 * time.Second).
 		SetConnectRetryInterval(5 * time.Second).
 		SetOnConnectHandler(func(client paho.Client) {
+			client.Publish(c.statusTopic(), c.cfg.QoS, true, "online")
+			c.markState()
 			_ = c.tasks.Go(func(ctx context.Context) {
 				topics := map[string]byte{}
 				for _, action := range []string{"tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin"} {
@@ -114,6 +133,9 @@ func (c *Client) Publish(event protocol.Response) {
 		return
 	}
 
+	if strings.HasPrefix(event.Event, "intercom_") {
+		c.markState()
+	}
 	topic := c.eventTopic(event.Event)
 	if err := c.tasks.Go(func(parent context.Context) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
@@ -132,12 +154,59 @@ func (c *Client) Publish(event protocol.Response) {
 	}
 }
 
-// Close disconnects from the broker.
+// Close disconnects from the broker, saying that gocalis is offline and that
+// it has no call any more.
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		c.tasks.Close()
+		if c.client.IsConnected() {
+			c.client.Publish(c.stateTopic("intercom"), c.cfg.QoS, true, noCalls).WaitTimeout(time.Second)
+			c.client.Publish(c.statusTopic(), c.cfg.QoS, true, "offline").WaitTimeout(time.Second)
+		}
 		c.client.Disconnect(250)
 	})
+}
+
+// markState asks for the intercom state to be republished.
+func (c *Client) markState() {
+	select {
+	case c.stateDirty <- struct{}{}:
+	default:
+	}
+}
+
+// publishStates republishes the intercom state, retained, each time it is
+// asked to. A single loop does it, reading the state when it publishes, so the
+// last state published is always the latest one.
+func (c *Client) publishStates(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.stateDirty:
+		}
+		if !c.client.IsConnected() {
+			continue // the connect handler asks again
+		}
+		payload := noCalls
+		if c.executor != nil && c.executor.IntercomEngine != nil {
+			data, err := json.Marshal(map[string]any{"calls": c.executor.IntercomEngine.Calls()})
+			if err != nil {
+				log.Printf("[MQTT] intercom state: %v", err)
+				continue
+			}
+			payload = data
+		}
+		token := c.client.Publish(c.stateTopic("intercom"), c.cfg.QoS, true, payload)
+		select {
+		case <-ctx.Done():
+			return
+		case <-token.Done():
+		}
+		if err := token.Error(); err != nil {
+			log.Printf("[MQTT] publish intercom state: %v", err)
+		}
+	}
 }
 
 func (c *Client) onMessage(_ paho.Client, msg paho.Message) {
@@ -172,6 +241,14 @@ func (c *Client) cmdTopic(action string) string {
 
 func (c *Client) eventTopic(event string) string {
 	return fmt.Sprintf("%s/event/%s", c.cfg.TopicPrefix, event)
+}
+
+func (c *Client) stateTopic(name string) string {
+	return fmt.Sprintf("%s/state/%s", c.cfg.TopicPrefix, name)
+}
+
+func (c *Client) statusTopic() string {
+	return c.cfg.TopicPrefix + "/status"
 }
 
 func actionFromTopic(topic string, prefix string) string {

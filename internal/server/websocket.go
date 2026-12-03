@@ -17,11 +17,11 @@ import (
 
 // Server orchestrates the Node-RED WebSocket API server.
 type Server struct {
-	addr      string
-	hub       *wshub.Hub
-	upgrader  websocket.Upgrader
-	executor  *protocol.Executor
-	authToken string
+	addr     string
+	hub      *wshub.Hub
+	upgrader websocket.Upgrader
+	executor *protocol.Executor
+	auth     *httpsec.Auth
 
 	httpMutex sync.Mutex
 	httpSrv   *http.Server
@@ -32,10 +32,10 @@ type Server struct {
 // browser Origins may connect (empty => localhost/same-origin only).
 func NewServer(addr string, executor *protocol.Executor, authToken string, allowedOrigins []string) *Server {
 	return &Server{
-		addr:      addr,
-		executor:  executor,
-		authToken: authToken,
-		hub:       wshub.New(),
+		addr:     addr,
+		executor: executor,
+		auth:     httpsec.NewAuth(authToken, nil),
+		hub:      wshub.New(),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
@@ -76,12 +76,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return srv.Shutdown(ctx)
 }
 
+// SetAuth replaces the authenticator built from the shared token (to add the
+// clients of the configuration). The socket takes clients with every scope.
+func (s *Server) SetAuth(a *httpsec.Auth) { s.auth = a }
+
 // Publish implements protocol.EventPublisher by sending a JSON event payload to all connected clients.
 func (s *Server) Publish(event protocol.Response) { s.hub.Publish(event) }
 
 func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
-	if !httpsec.TokenValid(r, s.authToken) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if _, ok := s.auth.Check(w, r, httpsec.ScopeAll); !ok {
 		return
 	}
 

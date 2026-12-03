@@ -213,3 +213,41 @@ func TestOnDemandRTCStreamKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityClientsAndIntercomTransport(t *testing.T) {
+	cfg, err := loadText(t, "security:\n  clients:\n    - name: maria\n      token: maria-token-0123456789\n      scopes: [intercom]\n      nodes: [room]\n    - name: admin\n      token: admin-token-0123456789\nintercom:\n  resume_seconds: 0\n  ice_servers: []\n"+minimalConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Security.Clients) != 2 || cfg.Intercom.GetResumeSeconds() != 0 || cfg.Intercom.ICEServers == nil {
+		t.Fatalf("security = %+v, intercom = %+v", cfg.Security, cfg.Intercom)
+	}
+	cfg, err = loadText(t, minimalConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Intercom.GetResumeSeconds() != 15 || cfg.Intercom.ICEServers != nil || len(cfg.Security.Clients) != 0 {
+		t.Fatalf("defaults: %+v", cfg.Intercom)
+	}
+
+	client := func(lines string) string { return "security:\n  clients:\n" + lines + minimalConfig }
+	for name, text := range map[string]string{
+		"no name":        client("    - token: maria-token-0123456789\n"),
+		"bad name":       client("    - name: maria phone\n      token: maria-token-0123456789\n"),
+		"node name":      client("    - name: room\n      token: maria-token-0123456789\n"),
+		"short token":    client("    - name: maria\n      token: short\n"),
+		"same token":     client("    - name: a\n      token: maria-token-0123456789\n    - name: b\n      token: maria-token-0123456789\n"),
+		"same name":      client("    - name: a\n      token: maria-token-0123456789\n    - name: a\n      token: other-token-0123456789\n"),
+		"unknown scope":  client("    - name: a\n      token: maria-token-0123456789\n      scopes: [tts]\n"),
+		"unknown node":   client("    - name: a\n      token: maria-token-0123456789\n      scopes: [intercom]\n      nodes: [garage]\n"),
+		"nodes with *":   client("    - name: a\n      token: maria-token-0123456789\n      nodes: [room]\n"),
+		"web- name":      client("    - name: web-1\n      token: maria-token-0123456789\n"),
+		"resume too big": "intercom:\n  resume_seconds: 1000\n" + minimalConfig,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadText(t, text); err == nil {
+				t.Fatal("invalid config accepted")
+			}
+		})
+	}
+}
