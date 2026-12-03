@@ -23,6 +23,11 @@ func (c *Client) Diagnostics() any {
 		"decode_errors": c.stats.decodeErrors.Load(), "concealed_samples": c.stats.concealed.Load(),
 		"max_arrival_gap_ns": c.stats.maxArrivalGap.Load(), "max_receive_processing_ns": c.stats.maxProcessing.Load(),
 	}
+	if c.demand.enabled {
+		state, holds := c.onDemandState()
+		result["on_demand_state"] = state.String() // idle, connecting, ready, stopping
+		result["on_demand_holds"] = holds          // turns holding the node connected
+	}
 	c.tbMu.Lock()
 	tb := c.tb
 	c.tbMu.Unlock()

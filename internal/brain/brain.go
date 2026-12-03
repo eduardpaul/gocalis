@@ -486,8 +486,10 @@ func (b *Brain) IsCallee(nodeID string) bool {
 }
 
 // take reserves the node for a turn. It waits for the node's turn slot (or,
-// exclusive, takes the node over for an intercom call) and then, on a node
-// somebody has to answer, calls it: the node is RINGING until they do. The
+// exclusive, takes the node over for an intercom call), connects a node that is
+// connected on demand (audionode.OnDemand) and holds it connected until the
+// turn is released, and then, on a node somebody has to answer, calls it: the
+// node is RINGING until they do. The
 // returned context is the turn's: besides what the queue ends it for, it ends
 // with cause audionode.ErrHungUp when the far side goes. release must be called
 // exactly once; it also lets the line go, hanging up at once after an
@@ -506,6 +508,20 @@ func (b *Brain) take(ctx context.Context, handle *NodeHandle, priority int, excl
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	// A node connected on demand is connected now, for the whole turn: its
+	// idle timeout only starts once the turn is released (for an intercom
+	// call, once the node leaves the call).
+	if od, ok := handle.Audio.(audionode.OnDemand); ok {
+		done, err := od.EnsureReady(turnCtx)
+		if err != nil {
+			err = turnErr(turnCtx, err)
+			release()
+			return nil, nil, err
+		}
+		inner := release
+		var once sync.Once
+		release = func() { once.Do(func() { inner(); done() }) }
 	}
 	callee, ok := handle.Audio.(audionode.Callee)
 	if !ok {

@@ -1,6 +1,11 @@
 package runtime
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"gocalis/internal/config"
+)
 
 func TestSignalingURL(t *testing.T) {
 	tests := []struct {
@@ -32,5 +37,29 @@ func TestSignalingURL(t *testing.T) {
 				t.Fatalf("signalingURL(%q,%q) = %q, want %q", tt.apiURL, tt.stream, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRTCConfigOnDemand(t *testing.T) {
+	off := false
+	door := config.NodeConfig{NodeID: "door", Type: "rtc_stream", RTCStream: config.RTCStreamConfig{
+		ApiURL: "http://127.0.0.1:1984", StreamName: "doorbell", TalkbackStream: "doorbell_raw_homekit",
+	}}
+	cfg, err := rtcConfig(door)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OnDemand {
+		t.Fatal("a node without autowake is on demand; the default must stay always connected")
+	}
+
+	door.RTCStream.AutoWake = &off
+	door.RTCStream.IdleTimeoutSeconds = 45
+	cfg, err = rtcConfig(door)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.OnDemand || cfg.IdleTimeout != 45*time.Second || cfg.ReadyTimeout != 20*time.Second {
+		t.Fatalf("autowake: false gave %+v", cfg)
 	}
 }

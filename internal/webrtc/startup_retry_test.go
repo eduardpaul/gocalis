@@ -30,8 +30,9 @@ func TestConnectFailureKeepsRetrying(t *testing.T) {
 	if err := c.Connect(ctx); err != nil {
 		t.Fatalf("Connect returned %v; want nil and a background retry", err)
 	}
+	l := c.currentLink()
 	c.reconnectMu.Lock()
-	reconnecting := c.reconnecting
+	reconnecting := l != nil && l.reconnecting
 	c.reconnectMu.Unlock()
 	if !reconnecting {
 		t.Fatal("no reconnect loop running after a failed first connect")

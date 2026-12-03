@@ -157,6 +157,17 @@ nodes:
       # When false (default), the brain runs a half-duplex gate: the mic capture
       # path is muted while the node is SPEAKING to prevent self-barge-in.
       echo_cancellation: false
+      # Connection on demand. By default (autowake: true) the node is connected
+      # from start to shutdown and reconnects forever. With autowake: false it
+      # holds nothing while idle (no receive WebRTC connection, no WHIP talkback
+      # producer, no route), so go2rtc has no consumer of the doorbell's streams
+      # and closes its HomeKit session. A tts, play, ask or intercom call on the
+      # node connects it first (failing with an error if it is not ready within
+      # ready_timeout_seconds), and it disconnects idle_timeout_seconds after
+      # the last of them ended. Its wake word only hears while it is connected.
+      # autowake: false
+      # idle_timeout_seconds: 30
+      # ready_timeout_seconds: 20
     kws:
       enabled: true
       encoder: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"

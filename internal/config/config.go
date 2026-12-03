@@ -255,6 +255,49 @@ type RTCStreamConfig struct {
 	// mutes the capture/VAD path while the node is SPEAKING so the microphone does
 	// not pick up the node's own TTS output (preventing self-wake / self-barge-in).
 	EchoCancellation bool `yaml:"echo_cancellation"`
+
+	// AutoWake connects the node at start and keeps it connected until
+	// shutdown, reconnecting forever: the default (unset means true). With
+	// autowake: false the node is connected on demand: it holds no connection
+	// to go2rtc while idle (no receive WebRTC connection, no talkback producer,
+	// no route), so go2rtc has no consumer of its streams and can close the
+	// device's session (a HomeKit doorbell's, say). Every say, play, ask or
+	// intercom call on the node connects it first, waits until its audio flows
+	// (at most ReadyTimeoutSeconds) and fails with an error if it cannot; it
+	// is disconnected IdleTimeoutSeconds after the last of them ended. The
+	// node's wake word only hears while it is connected.
+	AutoWake *bool `yaml:"autowake"`
+
+	// IdleTimeoutSeconds is how long an on-demand node (autowake: false) stays
+	// connected after its last say, play, ask or intercom call ended, so that a
+	// reply following shortly does not connect again. Defaults to 30 s.
+	IdleTimeoutSeconds float64 `yaml:"idle_timeout_seconds"`
+
+	// ReadyTimeoutSeconds bounds how long a request on an on-demand node waits
+	// for the node to connect before it fails. Defaults to 20 s.
+	ReadyTimeoutSeconds float64 `yaml:"ready_timeout_seconds"`
+}
+
+// GetAutoWake reports whether the node is connected from start to shutdown
+// (true, the default) or only while it is used (autowake: false).
+func (r RTCStreamConfig) GetAutoWake() bool {
+	return r.AutoWake == nil || *r.AutoWake
+}
+
+// GetIdleTimeoutSeconds returns the on-demand idle teardown delay (default 30 s).
+func (r RTCStreamConfig) GetIdleTimeoutSeconds() float64 {
+	if r.IdleTimeoutSeconds > 0 {
+		return r.IdleTimeoutSeconds
+	}
+	return 30
+}
+
+// GetReadyTimeoutSeconds returns the on-demand connect bound (default 20 s).
+func (r RTCStreamConfig) GetReadyTimeoutSeconds() float64 {
+	if r.ReadyTimeoutSeconds > 0 {
+		return r.ReadyTimeoutSeconds
+	}
+	return 20
 }
 
 // KWSConfig holds Wake Word / Keyword Spotting parameters for a node.
@@ -467,6 +510,9 @@ func (c *Config) normalizeAndValidate() error {
 			}
 			if n.RTCStream.StreamName == "" {
 				return fmt.Errorf("node %s: stream_name is required", n.NodeID)
+			}
+			if !validNumber(n.RTCStream.IdleTimeoutSeconds, 0, 86400) || !validNumber(n.RTCStream.ReadyTimeoutSeconds, 0, 120) {
+				return fmt.Errorf("node %s: idle_timeout_seconds must be in [0,86400] and ready_timeout_seconds in [0,120]", n.NodeID)
 			}
 		}
 		if !validNumber(float64(n.RTCStream.OutputGainDb), -60, 30) {

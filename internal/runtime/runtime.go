@@ -89,6 +89,25 @@ func signalingURL(apiURL, streamName string) (string, error) {
 	return u.String(), nil
 }
 
+// rtcConfig is the WebRTC client configuration of an rtc_stream node.
+func rtcConfig(nodeCfg config.NodeConfig) (webrtc.Config, error) {
+	sigURL, err := signalingURL(nodeCfg.RTCStream.ApiURL, nodeCfg.RTCStream.StreamName)
+	if err != nil {
+		return webrtc.Config{}, err
+	}
+	return webrtc.Config{
+		SignalingURL:   sigURL,
+		ICEServers:     nodeCfg.RTCStream.ICEServers,
+		SendCodec:      "opus",
+		APIBaseURL:     nodeCfg.RTCStream.ApiURL,
+		TalkbackStream: nodeCfg.RTCStream.TalkbackStream,
+		TalkbackIn:     nodeCfg.RTCStream.TalkbackInStream,
+		OnDemand:       !nodeCfg.RTCStream.GetAutoWake(),
+		IdleTimeout:    seconds(nodeCfg.RTCStream.GetIdleTimeoutSeconds()),
+		ReadyTimeout:   seconds(nodeCfg.RTCStream.GetReadyTimeoutSeconds()),
+	}, nil
+}
+
 // Run manages the life-cycle, signaling, ASR, TTS, and state transitions for the
 // node. It blocks until ctx is cancelled, then tears everything down via defers.
 func (r *NodeRuntime) Run(ctx context.Context) {
@@ -110,18 +129,10 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 
 	var rtcCfg webrtc.Config
 	if nodeCfg.Type == "rtc_stream" {
-		sigURL, err := signalingURL(nodeCfg.RTCStream.ApiURL, nodeCfg.RTCStream.StreamName)
-		if err != nil {
+		var err error
+		if rtcCfg, err = rtcConfig(nodeCfg); err != nil {
 			log.Printf("[Node:%s] Error parsing apiURL: %v\n", nodeCfg.NodeID, err)
 			return
-		}
-		rtcCfg = webrtc.Config{
-			SignalingURL:   sigURL,
-			ICEServers:     nodeCfg.RTCStream.ICEServers,
-			SendCodec:      "opus",
-			APIBaseURL:     nodeCfg.RTCStream.ApiURL,
-			TalkbackStream: nodeCfg.RTCStream.TalkbackStream,
-			TalkbackIn:     nodeCfg.RTCStream.TalkbackInStream,
 		}
 	} else if nodeCfg.Type != "local" {
 		log.Printf("[Node:%s] Skipping handler: node type '%s' is not supported in this version\n", nodeCfg.NodeID, nodeCfg.Type)
@@ -409,6 +420,10 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	connectTarget := "local audio devices"
 	if nodeCfg.Type == "rtc_stream" {
 		connectTarget = fmt.Sprintf("WebRTC at %s", rtcCfg.SignalingURL)
+		if rtcCfg.OnDemand {
+			// Connect only registers the node; the brain connects it per turn.
+			connectTarget += ", on demand"
+		}
 	}
 	log.Printf("[Node:%s] Connecting to audio transport (%s)...\n", nodeCfg.NodeID, connectTarget)
 	if err := audioNode.Connect(ctx); err != nil {
@@ -421,6 +436,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	<-ctx.Done()
 	log.Printf("[Node:%s] Closing node handler...\n", nodeCfg.NodeID)
 }
+
+// seconds converts a configured number of seconds to a duration.
+func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // vadModelConfig is how every node's speech gate is set up.
 func vadModelConfig(global *config.Config, threads int) sherpa.VadModelConfig {

@@ -47,6 +47,22 @@ type AudioNode interface {
 	Close() error
 }
 
+// OnDemand is implemented by the audio node of an endpoint that is connected
+// only while something uses it (an rtc_stream node with autowake: false), as
+// opposed to one connected from start to shutdown. The brain holds such a node
+// for every turn on it (speech, a clip, an ask, an intercom call): the node is
+// connected before the turn starts and stays connected until the turn is over,
+// then for the node's idle timeout. A node that is always connected may
+// implement it too and return at once.
+type OnDemand interface {
+	// EnsureReady connects the node unless it is connected already, waits
+	// (bounded by the node's own ready timeout, or ctx) until audio can flow
+	// both ways, and holds the connection until release is called. It fails
+	// with a clear error when the node cannot be connected. Concurrent calls
+	// share one connect.
+	EnsureReady(ctx context.Context) (release func(), err error)
+}
+
 // SliceSource reads immutable PCM clips without copying the complete recording.
 type SliceSource struct {
 	samples      []int16

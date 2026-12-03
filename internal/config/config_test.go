@@ -174,3 +174,42 @@ func TestRejectInvalidPlugins(t *testing.T) {
 		}
 	}
 }
+
+func TestOnDemandRTCStreamKeys(t *testing.T) {
+	node := func(extra string) string {
+		return minimalConfig + `  - node_id: door
+    type: rtc_stream
+    rtc_stream:
+      api_url: http://127.0.0.1:1984
+      stream_name: doorbell
+` + extra
+	}
+	cfg, err := loadText(t, node(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := cfg.Nodes[1].RTCStream
+	if !door.GetAutoWake() || door.GetIdleTimeoutSeconds() != 30 || door.GetReadyTimeoutSeconds() != 20 {
+		t.Fatalf("defaults: autowake %v, idle %v, ready %v; want always connected, 30, 20", door.GetAutoWake(), door.GetIdleTimeoutSeconds(), door.GetReadyTimeoutSeconds())
+	}
+
+	cfg, err = loadText(t, node("      autowake: false\n      idle_timeout_seconds: 45\n      ready_timeout_seconds: 10\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	door = cfg.Nodes[1].RTCStream
+	if door.GetAutoWake() || door.GetIdleTimeoutSeconds() != 45 || door.GetReadyTimeoutSeconds() != 10 {
+		t.Fatalf("on demand: autowake %v, idle %v, ready %v", door.GetAutoWake(), door.GetIdleTimeoutSeconds(), door.GetReadyTimeoutSeconds())
+	}
+
+	cfg, err = loadText(t, node("      autowake: true\n"))
+	if err != nil || !cfg.Nodes[1].RTCStream.GetAutoWake() {
+		t.Fatalf("explicit autowake: true: %v", err)
+	}
+
+	for _, bad := range []string{"      idle_timeout_seconds: -1\n", "      ready_timeout_seconds: 500\n"} {
+		if _, err := loadText(t, node(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

@@ -85,9 +85,9 @@ type Client struct {
 	pc           *webrtc.PeerConnection
 	gen          uint64
 	genStart     time.Time    // when the current generation started signaling
+	link         *link        // the connection in use; nil while an on-demand client is idle
 	lastRTP      atomic.Int64 // unix nanos of the last RTP packet on the current generation
 	rtpGen       atomic.Uint64
-	watchdog     sync.Once
 	opusEnc      *opus.Encoder // nil for pcmu
 	connected    chan struct{}
 	onceConnect  sync.Once
@@ -106,16 +106,37 @@ type Client struct {
 	tbMu           sync.Mutex
 	tb             *talkbackSender
 	tbCancel       context.CancelFunc
-	tbBackoff      routeBackoff // talkbackWatchdog only
 
 	// Test knobs; zero means the production value.
 	routeGrace         time.Duration // see routeSettleGrace
 	talkbackCheckEvery time.Duration // talkbackWatchdog's tick (3 s)
 
-	reconnectMu  sync.Mutex
+	reconnectMu sync.Mutex
+	closing     bool
+	iceServers  []config.ICEServer
+
+	demand demand // on-demand connection state (see ondemand.go)
+}
+
+// link is one stretch of the client's connection to go2rtc: the receive
+// PeerConnection generations built in it with their signaling and track
+// readers, the reconnect loop and the watchdogs, all run on its task group. An
+// always-connected client has a single link for its whole life. An on-demand
+// client builds one when it is needed and tears it down when it goes idle,
+// which cancels and joins every one of those goroutines.
+type link struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	tasks     *taskgroup.Group
+	watchdogs sync.Once
+
+	// Guarded by Client.reconnectMu. up is false while an on-demand link is
+	// still being brought up: its connect attempts are retried by the bring-up
+	// itself, not by the reconnect loop.
+	up           bool
 	reconnecting bool
-	closing      bool
-	iceServers   []config.ICEServer
+
+	tbBackoff routeBackoff // talkbackWatchdog only
 }
 
 // Config configures a WebRTC Client. SignalingURL and SendCodec drive the receive
@@ -136,6 +157,22 @@ type Config struct {
 	// TalkbackIn is the go2rtc stream fed by the WHIP producer. Defaults to
 	// "talkback_in" when empty.
 	TalkbackIn string
+
+	// OnDemand leaves the node disconnected until something needs it
+	// (rtc_stream.autowake: false). Connect then only registers the node; every
+	// turn on it (say, play, ask, intercom) calls EnsureReady, which connects
+	// the receive PeerConnection and the talkback backchannel and holds them
+	// until the turn is over. IdleTimeout after the last turn ended, everything
+	// is torn down, so go2rtc has no consumer of the node's streams and can
+	// close the device's session. False keeps the node connected from Connect
+	// to Close, reconnecting forever.
+	OnDemand bool
+	// IdleTimeout is how long an on-demand node stays connected after its last
+	// turn ended (default 30 s).
+	IdleTimeout time.Duration
+	// ReadyTimeout bounds how long EnsureReady waits for the node's audio to
+	// flow and its talkback route to come up (default 20 s).
+	ReadyTimeout time.Duration
 }
 
 // NewClient creates the production WebRTC client, which uses Opus wideband
@@ -223,6 +260,7 @@ func NewClientWithConfig(cfg Config) (*Client, error) {
 		talkbackStream: cfg.TalkbackStream,
 		talkbackIn:     cfg.TalkbackIn,
 	}
+	client.demand.init(cfg)
 
 	if sendCodec != "pcmu" {
 		enc, err := opus.NewEncoder(opusRate, opusChannels, opus.AppVoIP)
@@ -237,7 +275,19 @@ func NewClientWithConfig(cfg Config) (*Client, error) {
 		client.opusEnc = enc
 	}
 
-	if _, _, err := client.newPeerConnection(); err != nil {
+	if cfg.OnDemand {
+		// Nothing is connected until EnsureReady; only check now that a
+		// PeerConnection can be built (it gathers nothing before an offer).
+		pc, err := api.NewPeerConnection(config)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		_ = pc.Close()
+		return client, nil
+	}
+	client.link = &link{ctx: ctx, cancel: cancel, tasks: client.tasks, up: true}
+	if _, _, err := client.newPeerConnection(client.link); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -261,9 +311,13 @@ func newAPI(m *webrtc.MediaEngine) *webrtc.API {
 // dead even if ICE/DTLS still report "connected".
 const rxStallTimeout = 10 * time.Second
 
-// newPeerConnection builds a fresh receive PeerConnection, makes it current and
-// closes the previous one. Its callbacks only act while it is still current.
-func (c *Client) newPeerConnection() (*webrtc.PeerConnection, uint64, error) {
+// errLinkDown is returned by work of a link that was torn down meanwhile.
+var errLinkDown = errors.New("webrtc: the connection was closed")
+
+// newPeerConnection builds a fresh receive PeerConnection in link l, makes it
+// current and closes the previous one. Its callbacks only act while it is still
+// current. It fails once l is no longer the client's link (torn down).
+func (c *Client) newPeerConnection(l *link) (*webrtc.PeerConnection, uint64, error) {
 	pc, err := c.api.NewPeerConnection(c.pcConfig)
 	if err != nil {
 		return nil, 0, err
@@ -276,6 +330,11 @@ func (c *Client) newPeerConnection() (*webrtc.PeerConnection, uint64, error) {
 	}
 
 	c.pcMu.Lock()
+	if c.link != l || l.ctx.Err() != nil {
+		c.pcMu.Unlock()
+		_ = pc.Close()
+		return nil, 0, errLinkDown
+	}
 	c.gen++
 	gen := c.gen
 	old := c.pc
@@ -299,7 +358,7 @@ func (c *Client) newPeerConnection() (*webrtc.PeerConnection, uint64, error) {
 			return
 		}
 		if s == webrtc.PeerConnectionStateDisconnected || s == webrtc.PeerConnectionStateFailed {
-			c.scheduleReconnect(gen, "peer connection state "+s.String())
+			c.scheduleReconnect(l, gen, "peer connection state "+s.String())
 		}
 	})
 
@@ -310,7 +369,7 @@ func (c *Client) newPeerConnection() (*webrtc.PeerConnection, uint64, error) {
 	// Register remote track reader
 	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 		log.Printf("[WebRTC] Received remote track: MimeType=%s, PayloadType=%d\n", track.Codec().MimeType, track.PayloadType())
-		_ = c.tasks.Go(func(context.Context) { c.readRemoteTrack(track, gen) })
+		_ = l.tasks.Go(func(context.Context) { c.readRemoteTrack(l, track, gen) })
 	})
 
 	return pc, gen, nil
@@ -328,6 +387,14 @@ func (c *Client) isCurrent(gen uint64) bool {
 	return c.gen == gen
 }
 
+// currentLink returns the connection in use, or nil when there is none (an
+// idle on-demand client, or a closed one).
+func (c *Client) currentLink() *link {
+	c.pcMu.Lock()
+	defer c.pcMu.Unlock()
+	return c.link
+}
+
 // OnAudio registers a callback to process incoming audio samples (converted to float32).
 func (c *Client) OnAudio(callback func(samples []float32)) {
 	c.audioRxMutex.Lock()
@@ -338,14 +405,24 @@ func (c *Client) OnAudio(callback func(samples []float32)) {
 // Connect establishes the WebSocket signaling connection and completes the SDP
 // handshake. After that the client keeps itself connected: any loss of the
 // signaling socket, the PeerConnection or the audio itself triggers a rebuild.
+// An on-demand client (Config.OnDemand) connects nothing here: it waits for
+// EnsureReady.
 func (c *Client) Connect(ctx context.Context) error {
 	ctx, finish, err := c.tasks.Start(ctx)
 	if err != nil {
 		return err
 	}
 	defer finish()
+	if c.demand.enabled {
+		log.Printf("[WebRTC] On demand: %s is connected only while it is used (idle timeout %v)", c.signalingURL, c.demand.idleTimeout)
+		return nil
+	}
+	l := c.currentLink()
+	if l == nil {
+		return errLinkDown
+	}
 	pc, gen := c.current()
-	if err := c.connect(ctx, pc, gen); err != nil {
+	if err := c.connect(ctx, l, pc, gen); err != nil {
 		if ctx.Err() != nil {
 			return err
 		}
@@ -353,20 +430,20 @@ func (c *Client) Connect(ctx context.Context) error {
 		// over to the reconnect loop, which never gives up while the client is
 		// open, instead of leaving the node without audio for good.
 		log.Printf("[WebRTC] Initial connect failed: %v; retrying in the background", err)
-		c.scheduleReconnect(gen, "initial connect failed")
-		c.startWatchdogs()
+		c.scheduleReconnect(l, gen, "initial connect failed")
+		c.startWatchdogs(l)
 		return nil // the reconnect loop warms the talkback once audio flows
 	}
-	c.startWatchdogs()
+	c.startWatchdogs(l)
 	c.warmTalkback(ctx)
 	return nil
 }
 
-func (c *Client) startWatchdogs() {
-	c.watchdog.Do(func() {
-		_ = c.tasks.Go(c.rxWatchdog)
+func (c *Client) startWatchdogs(l *link) {
+	l.watchdogs.Do(func() {
+		_ = l.tasks.Go(func(lifetime context.Context) { c.rxWatchdog(l, lifetime) })
 		if c.talkbackEnabled() {
-			_ = c.tasks.Go(c.talkbackWatchdog)
+			_ = l.tasks.Go(func(lifetime context.Context) { c.talkbackWatchdog(l, lifetime) })
 		}
 	})
 }
@@ -382,8 +459,9 @@ func (c *Client) warmTalkback(ctx context.Context) {
 	}
 }
 
-// connect runs the signaling handshake for one PeerConnection generation.
-func (c *Client) connect(ctx context.Context, pc *webrtc.PeerConnection, gen uint64) error {
+// connect runs the signaling handshake for one PeerConnection generation of
+// link l; the signaling read loop then runs on l.
+func (c *Client) connect(ctx context.Context, l *link, pc *webrtc.PeerConnection, gen uint64) error {
 	u, err := url.Parse(c.signalingURL)
 	if err != nil {
 		return err
@@ -459,8 +537,8 @@ func (c *Client) connect(ctx context.Context, pc *webrtc.PeerConnection, gen uin
 		return err
 	}
 
-	// Read SDP Answer and start candidate loop. Its lifetime belongs to the client.
-	if err := c.tasks.Go(func(lifetime context.Context) {
+	// Read SDP Answer and start candidate loop. Its lifetime belongs to the link.
+	if err := l.tasks.Go(func(lifetime context.Context) {
 		stop := context.AfterFunc(lifetime, func() { _ = wsConn.Close() })
 		defer stop()
 		defer wsConn.Close()
@@ -469,7 +547,7 @@ func (c *Client) connect(ctx context.Context, pc *webrtc.PeerConnection, gen uin
 			if err != nil {
 				if c.isCurrent(gen) {
 					log.Printf("[Signaling] WebSocket read loop exited: %v\n", err)
-					c.scheduleReconnect(gen, "signaling read loop exited")
+					c.scheduleReconnect(l, gen, "signaling read loop exited")
 				}
 				return
 			}
@@ -529,6 +607,15 @@ func (c *Client) Play(ctx context.Context, pcm16 []int16, sourceSampleRate int) 
 // each 20ms frame as audio becomes available. This lets playback begin before the
 // whole utterance has been synthesized.
 func (c *Client) PlayStream(ctx context.Context, src audionode.PCM16Source) error {
+	if c.demand.enabled {
+		// The brain holds the node for the whole turn already; this hold covers
+		// any caller that plays without one, and is free once connected.
+		release, err := c.EnsureReady(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	if c.talkbackEnabled() {
 		tb, err := c.ensureTalkback(ctx)
 		if err != nil {
@@ -762,50 +849,83 @@ func (c *Client) Close() error {
 		c.reconnectMu.Lock()
 		c.closing = true
 		c.reconnectMu.Unlock()
+		c.demand.close()
 		c.cancel()
 		c.audioRxMutex.Lock()
 		c.onAudioRx = nil
 		c.audioRxMutex.Unlock()
-		c.signalMu.Lock()
-		if c.signalConn != nil {
-			_ = c.signalConn.Close()
-		}
-		c.signalMu.Unlock()
-		if pc, _ := c.current(); pc != nil {
-			c.closeErr = pc.Close()
-		}
+		c.closeErr = c.tearDownLink()
+		// Joins an on-demand bring-up or idle teardown still in progress.
 		c.tasks.Close()
-		c.tbMu.Lock()
-		if c.tbCancel != nil {
-			c.tbCancel()
-		}
-		tb := c.tb
-		c.tb = nil
-		c.tbMu.Unlock()
-		if tb != nil {
-			tb.close()
-		}
+		// A talkback sender set up by a bring-up that lost the race above.
+		c.closeTalkback()
 	})
 	return c.closeErr
+}
+
+// tearDownLink closes the connection in use, if any: the signaling socket, the
+// receive PeerConnection and the talkback backchannel (WHIP producer and
+// AAC-ELD route). It cancels and joins every goroutine of the link (signaling
+// and track readers, reconnect loop, watchdogs) before it returns.
+func (c *Client) tearDownLink() error {
+	c.pcMu.Lock()
+	l, pc := c.link, c.pc
+	c.link, c.pc = nil, nil
+	c.gen++ // callbacks of the closed connection are stale from here on
+	c.pcMu.Unlock()
+	if l != nil {
+		l.cancel()
+	}
+	c.signalMu.Lock()
+	if c.signalConn != nil {
+		_ = c.signalConn.Close()
+		c.signalConn = nil
+	}
+	c.signalMu.Unlock()
+	var err error
+	if pc != nil {
+		err = pc.Close() // ends the track readers' ReadRTP
+	}
+	if l != nil {
+		l.tasks.Close()
+	}
+	c.closeTalkback()
+	return err
+}
+
+// closeTalkback closes the cached talkback sender, if any.
+func (c *Client) closeTalkback() {
+	c.tbMu.Lock()
+	if c.tbCancel != nil {
+		c.tbCancel()
+		c.tbCancel = nil
+	}
+	tb := c.tb
+	c.tb = nil
+	c.tbMu.Unlock()
+	if tb != nil {
+		tb.close()
+	}
 }
 
 // scheduleReconnect replaces the receive PeerConnection until audio flows again.
 // Only the current generation can trigger it, and only one loop runs at a time,
 // so the several symptoms of one outage (state change, RTP EOF, socket close)
-// produce a single reconnect. It never gives up while the client is open.
-func (c *Client) scheduleReconnect(gen uint64, reason string) {
+// produce a single reconnect. It never gives up while the link is up: on an
+// always-connected client until Close, on an on-demand one until it goes idle.
+func (c *Client) scheduleReconnect(l *link, gen uint64, reason string) {
 	c.reconnectMu.Lock()
-	if c.closing || c.reconnecting || !c.isCurrent(gen) {
+	if c.closing || !l.up || l.reconnecting || l.ctx.Err() != nil || !c.isCurrent(gen) {
 		c.reconnectMu.Unlock()
 		return
 	}
-	c.reconnecting = true
+	l.reconnecting = true
 	c.reconnectMu.Unlock()
 
-	if err := c.tasks.Go(func(lifetime context.Context) {
+	if err := l.tasks.Go(func(lifetime context.Context) {
 		defer func() {
 			c.reconnectMu.Lock()
-			c.reconnecting = false
+			l.reconnecting = false
 			c.reconnectMu.Unlock()
 		}()
 
@@ -814,7 +934,7 @@ func (c *Client) scheduleReconnect(gen uint64, reason string) {
 				return
 			}
 			log.Printf("[WebRTC] Reconnect attempt %d (%s)", attempt, reason)
-			err := c.reconnectOnce(lifetime)
+			err := c.reconnectOnce(l, lifetime)
 			if err == nil {
 				log.Printf("[WebRTC] Reconnected on attempt %d: audio is flowing again", attempt)
 				c.warmTalkback(lifetime)
@@ -832,21 +952,21 @@ func (c *Client) scheduleReconnect(gen uint64, reason string) {
 		}
 	}); err != nil {
 		c.reconnectMu.Lock()
-		c.reconnecting = false
+		l.reconnecting = false
 		c.reconnectMu.Unlock()
 	}
 }
 
-// reconnectOnce builds a new PeerConnection, signals it, and succeeds only once
-// RTP actually arrives on it (an answered offer alone proves nothing).
-func (c *Client) reconnectOnce(lifetime context.Context) error {
-	pc, gen, err := c.newPeerConnection()
+// reconnectOnce builds a new PeerConnection in link l, signals it, and succeeds
+// only once RTP actually arrives on it (an answered offer alone proves nothing).
+func (c *Client) reconnectOnce(l *link, lifetime context.Context) error {
+	pc, gen, err := c.newPeerConnection(l)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(lifetime, 15*time.Second)
 	defer cancel()
-	if err := c.connect(ctx, pc, gen); err != nil {
+	if err := c.connect(ctx, l, pc, gen); err != nil {
 		return err
 	}
 	deadline := time.NewTimer(rxStallTimeout)
@@ -874,7 +994,7 @@ func (c *Client) isClosing() bool {
 // rxWatchdog reconnects when the current connection delivers no audio for
 // rxStallTimeout, whatever the cause (zombie session, go2rtc restart that left
 // ICE "connected", stream missing at startup, ...).
-func (c *Client) rxWatchdog(lifetime context.Context) {
+func (c *Client) rxWatchdog(l *link, lifetime context.Context) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
 	for {
@@ -890,7 +1010,7 @@ func (c *Client) rxWatchdog(lifetime context.Context) {
 			since = time.Unix(0, c.lastRTP.Load())
 		}
 		if idle := time.Since(since); idle > rxStallTimeout {
-			c.scheduleReconnect(gen, fmt.Sprintf("no audio for %v", idle.Round(time.Second)))
+			c.scheduleReconnect(l, gen, fmt.Sprintf("no audio for %v", idle.Round(time.Second)))
 		}
 	}
 }
@@ -910,7 +1030,7 @@ func (c *Client) rxWatchdog(lifetime context.Context) {
 // tbMu (talkbackHealthy), and then runs right after the set-up posted the route:
 // that is the check the grace period keeps from re-posting a route go2rtc is
 // still bringing up.
-func (c *Client) talkbackWatchdog(lifetime context.Context) {
+func (c *Client) talkbackWatchdog(l *link, lifetime context.Context) {
 	every := c.talkbackCheckEvery
 	if every <= 0 {
 		every = 3 * time.Second
@@ -924,17 +1044,17 @@ func (c *Client) talkbackWatchdog(lifetime context.Context) {
 		case <-t.C:
 		}
 		now := time.Now()
-		if !c.receiving(now) || !c.tbBackoff.ready(now) {
+		if !c.receiving(now) || !l.tbBackoff.ready(now) {
 			continue
 		}
 		if c.talkbackHealthy() {
-			c.tbBackoff.done(c.ensureTalkbackRoute(lifetime), now)
+			l.tbBackoff.done(c.ensureTalkbackRoute(lifetime), now)
 			continue
 		}
 		ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
 		_, err := c.ensureTalkback(ctx)
 		cancel()
-		if wait := c.tbBackoff.done(err, now); err != nil {
+		if wait := l.tbBackoff.done(err, now); err != nil {
 			log.Printf("[Talkback] re-warm failed: %v (next try in %v)", err, wait)
 		} else {
 			log.Printf("[Talkback] backchannel re-established")
@@ -1030,8 +1150,14 @@ func (c *Client) talkbackEnabled() bool {
 
 // ensureTalkback lazily establishes (and caches) the talkback sender. It retries
 // on each call until the WHIP producer + AAC-ELD route are up, so a transient
-// go2rtc hiccup at startup does not permanently disable the backchannel.
+// go2rtc hiccup at startup does not permanently disable the backchannel. It
+// sets nothing up while the client has no connection (an idle on-demand
+// client, or a closed one).
 func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error) {
+	l := c.currentLink()
+	if l == nil {
+		return nil, errLinkDown
+	}
 	c.tbMu.Lock()
 	defer c.tbMu.Unlock()
 	if c.tb != nil {
@@ -1072,6 +1198,13 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 		cancel()
 		return nil, err
 	}
+	if c.currentLink() != l || l.ctx.Err() != nil {
+		// Torn down meanwhile: the sender must not outlive its connection.
+		cancel()
+		close(tb.done) // run never started
+		tb.close()
+		return nil, errLinkDown
+	}
 	go tb.run(ctx)
 	c.tb = tb
 	c.tbCancel = cancel
@@ -1081,7 +1214,7 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 // readRemoteTrack reads incoming RTP packets, decodes them to float32 mono at the
 // model rate (16000Hz), and publishes them. It adapts to whichever codec go2rtc
 // negotiated on the return path (Opus wideband or legacy PCMU).
-func (c *Client) readRemoteTrack(track *webrtc.TrackRemote, gen uint64) {
+func (c *Client) readRemoteTrack(l *link, track *webrtc.TrackRemote, gen uint64) {
 	mime := track.Codec().MimeType
 	log.Printf("[WebRTC] readRemoteTrack started for track ID: %s, Mime: %s\n", track.ID(), mime)
 
@@ -1109,7 +1242,7 @@ func (c *Client) readRemoteTrack(track *webrtc.TrackRemote, gen uint64) {
 	packets := make(chan receivedPacket, 32)
 	done := make(chan struct{})
 	defer close(done)
-	if err := c.tasks.Go(func(ctx context.Context) {
+	if err := l.tasks.Go(func(ctx context.Context) {
 		var window packetWindow
 		epoch := c.captureEpoch.Load()
 		var timestamp uint32
@@ -1208,7 +1341,7 @@ func (c *Client) readRemoteTrack(track *webrtc.TrackRemote, gen uint64) {
 		if err != nil {
 			if c.isCurrent(gen) {
 				log.Printf("[WebRTC] readRemoteTrack error reading RTP: %v\n", err)
-				c.scheduleReconnect(gen, "remote RTP read failed")
+				c.scheduleReconnect(l, gen, "remote RTP read failed")
 			}
 			return
 		}
@@ -1233,7 +1366,7 @@ func (c *Client) readRemoteTrack(track *webrtc.TrackRemote, gen uint64) {
 			}
 			select {
 			case packets <- receivedPacket{packet, c.captureEpoch.Load()}:
-			case <-c.ctx.Done():
+			case <-l.ctx.Done():
 				return
 			}
 		}

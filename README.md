@@ -290,6 +290,47 @@ HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `tex
 
 Each service admits at most 32 concurrent commands. Model and per-node queues hold at most 32 pending jobs/turns. Text is limited to 4,000 bytes; audio and capture to 120 seconds; HTTP and WebSocket command messages to 8 MiB. Each WebSocket server admits at most 64 clients with 32 queued outbound events per client and a five-second write deadline. Slow consumers are disconnected. Talkback buffers at most 100 encoded frames and discards pending playback on cancellation.
 
+### `rtc_stream` nodes connected on demand
+
+By default an `rtc_stream` node is connected from start to shutdown: Gocalis
+holds the receive WebRTC connection and keeps the talkback backchannel warm,
+reconnecting forever. A device whose link is fragile (a HomeKit doorbell, whose
+session go2rtc keeps open for as long as anybody consumes its streams) can
+instead be connected only while it is used:
+
+```yaml
+nodes:
+  - node_id: front_door
+    type: rtc_stream
+    rtc_stream:
+      api_url: http://go2rtc:1984
+      stream_name: doorbell
+      talkback_stream: doorbell_raw_homekit
+      autowake: false            # default true: always connected
+      idle_timeout_seconds: 30   # default 30
+      ready_timeout_seconds: 20  # default 20
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `autowake` | `true` | `false`: the node holds no connection while idle (no receive WebRTC connection, no WHIP talkback producer, no route POSTs, no reconnect loop), so go2rtc has no consumer of its streams. |
+| `idle_timeout_seconds` | `30` | How long the node stays connected after the last `tts`, `play`, `ask` or intercom call on it ended. |
+| `ready_timeout_seconds` | `20` | How long a request waits for the node to connect before it fails. |
+
+Every turn on the node connects it first, whoever asks for it (WebSocket, MQTT,
+HTTP, the dashboard, `gocalis-say`, an intercom page, a broadcast to `all`, a
+wake turn): the node's audio must flow and the talkback route (posted once)
+must be up before the turn starts. Requests that come together share one
+connect. A node that cannot be connected in time fails the request with an
+error that says so (`node 'front_door': connect on demand: ...`), and nothing
+keeps retrying in the background. While a turn holds the node a lost connection
+is reconnected as on an always-connected node; an intercom call holds it for as
+long as the node is in the call. The idle timeout starts when the last turn
+ends, and then everything is closed. A node's wake word only hears while the
+node is connected. With `diagnostics.enabled`, the node's diagnostics show
+`on_demand_state` (`idle`, `connecting`, `ready`, `stopping`) and
+`on_demand_holds`.
+
 Shutdown cancels commands, closes event connections, joins command/wake/capture/reload work, and only then closes inference engines. An engine waits for any active native call before deleting its model. The review and rationale are in [docs/architecture-performance-review.md](docs/architecture-performance-review.md).
 
 ### Intercom

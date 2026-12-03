@@ -59,7 +59,19 @@ re-asserted`). Speech that sets the sender up had the same race through
 A route posted less than `routeSettleGrace` (12 s) ago is now trusted as it is:
 neither the watchdog nor `ensureRoute` before speech checks it, so speech in that
 window plays on the bridge that is coming up. After the grace period a route that
-is still missing is re-posted, once, and gets a new grace period.
+is still missing is re-posted, once, and gets a new grace period. A node
+connected on demand also waits, within the grace period and without posting, for
+go2rtc to attach the backchannel before its first words.
+
+## Connection on demand
+
+`rtc_stream.autowake: false` (see the README) keeps the doorbell disconnected
+while nothing uses it: no receive WebRTC connection, no WHIP producer, no route
+and no watchdogs, so go2rtc closes the HomeKit session instead of holding it
+around the clock. The cost is the connect at the start of each use: the HomeKit
+session start, the WebRTC handshake, the first RTP packet, the WHIP producer and
+the bridge attaching, bounded by `ready_timeout_seconds`. That time has not been
+measured on the physical doorbell yet.
 
 ## Opt-in diagnostics
 
@@ -75,7 +87,8 @@ diagnostics:
 that node. It reports packet counts, loss, reordering, rejected packets, queue
 overflows, decode errors, concealed samples, maximum packet arrival gap and
 receive processing time, talkback queue depth/high-water mark, pacing lateness,
-route/write failures, and silence ticks during active playback. Nanosecond timing
+route/write failures, and silence ticks during active playback. A node connected
+on demand adds `on_demand_state` and `on_demand_holds`. Nanosecond timing
 fields use the `_ns` suffix. Receive counters span the client lifetime; talkback
 counters reset with sender recreation. Silence ticks can include source starvation
 and the final drain race, so interpret them alongside recordings.
