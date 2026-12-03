@@ -46,3 +46,7 @@ models/*
 
 # Telegram login of the telegram_call plugin: whoever has it has the account.
 *.session
+
+# tools/wakeeval output
+wakeeval-corpus/
+wakeeval-*.jsonl

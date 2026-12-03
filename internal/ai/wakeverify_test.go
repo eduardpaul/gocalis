@@ -1,0 +1,115 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"gocalis/internal/config"
+)
+
+type fakeTranscriber struct {
+	text  string
+	err   error
+	delay time.Duration
+}
+
+func (f *fakeTranscriber) TranscribeSamples(ctx context.Context, _ []float32, _ int, _ JobOptions) (string, error) {
+	select {
+	case <-time.After(f.delay):
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return f.text, f.err
+}
+func (f *fakeTranscriber) TranscribeFile(context.Context, string, JobOptions) (string, error) {
+	return "", nil
+}
+func (f *fakeTranscriber) CreateStream() (TranscriptionStream, error) { return nil, nil }
+func (f *fakeTranscriber) Close()                                     {}
+
+func verifyConfig() config.WakeVerifyConfig {
+	return config.WakeVerifyConfig{
+		Enabled:          true,
+		Phrases:          map[string][]string{"ALFRED": {"alfred", "alfredo"}},
+		Confusables:      []string{"alfombra", "al frente"},
+		MinSimilarity:    0.75,
+		ConfusableMargin: 0.1,
+		TimeoutSeconds:   0.2,
+	}
+}
+
+func TestWakeVerifierJudgesTheTranscript(t *testing.T) {
+	v := NewWakeVerifier(&fakeTranscriber{}, verifyConfig(), "es", 10)
+	cases := []struct {
+		text     string
+		accepted bool
+		reason   string
+	}{
+		{"Alfred.", true, WakeMatch},
+		{"Alfredo, ¿qué hora es?", true, WakeMatch},
+		{"Alfre, enciende la luz", true, WakeMatch},
+		{"Pon la alfombra en el salón.", false, WakeConfusable},
+		{"Mira al frente", false, WakeConfusable},
+		{"¿Qué tiempo hace mañana?", false, WakeNoMatch},
+		{"", false, WakeEmpty},
+		{" ... ", false, WakeEmpty},
+	}
+	for _, c := range cases {
+		got := v.Judge("ALFRED", c.text)
+		if got.Accepted != c.accepted || got.Reason != c.reason {
+			t.Errorf("Judge(%q) = accepted %v (%s, sim %.2f, rival %q %.2f); want %v (%s)",
+				c.text, got.Accepted, got.Reason, got.Similarity, got.Rival, got.RivalSimilarity, c.accepted, c.reason)
+		}
+	}
+}
+
+func TestWakeVerifierFailsOpen(t *testing.T) {
+	cfg := verifyConfig()
+	broken := NewWakeVerifier(&fakeTranscriber{err: errors.New("queue full")}, cfg, "es", 10)
+	if got := broken.Verify(context.Background(), "ALFRED", nil); !got.Accepted || got.Reason != WakeFailOpen {
+		t.Errorf("a failing recognizer gave %+v; want accepted (fail open)", got)
+	}
+	slow := NewWakeVerifier(&fakeTranscriber{text: "nada", delay: time.Second}, cfg, "es", 10)
+	if got := slow.Verify(context.Background(), "ALFRED", nil); !got.Accepted || got.Reason != WakeFailOpen {
+		t.Errorf("a recognizer past the timeout gave %+v; want accepted (fail open)", got)
+	}
+	var none *WakeVerifier
+	if got := none.Verify(context.Background(), "ALFRED", nil); !got.Accepted {
+		t.Errorf("a disabled verifier refused: %+v", got)
+	}
+	cfg.AcceptEmpty = true
+	if got := NewWakeVerifier(&fakeTranscriber{}, cfg, "es", 10).Judge("ALFRED", ""); !got.Accepted {
+		t.Errorf("accept_empty refused an empty transcript: %+v", got)
+	}
+}
+
+func TestWakeVerifierDefaultsToTheKeywordItself(t *testing.T) {
+	cfg := verifyConfig()
+	cfg.Phrases = nil
+	v := NewWakeVerifier(&fakeTranscriber{}, cfg, "es", 10)
+	for _, keyword := range []string{"ALFRED", "▁A L F RE D", "alfred"} {
+		if got := v.Judge(keyword, "Alfred, ¿estás ahí?"); !got.Accepted {
+			t.Errorf("keyword %q not matched by its own text: %+v", keyword, got)
+		}
+	}
+	if got := DefaultWakePhrase("▁HE Y ▁A L F RE D"); got != "hey alfred" {
+		t.Errorf("DefaultWakePhrase = %q", got)
+	}
+	if got := DefaultWakePhrase("OK_ALFRED"); got != "ok alfred" {
+		t.Errorf("DefaultWakePhrase = %q", got)
+	}
+}
+
+func TestStripWakeReturnsTheCommand(t *testing.T) {
+	v := NewWakeVerifier(&fakeTranscriber{}, verifyConfig(), "es", 10)
+	got, ok := v.StripWake("ALFRED", "Alfredo, enciende la luz de la cocina.", "es")
+	if !ok || got != "enciende la luz de la cocina." {
+		t.Errorf("StripWake = %q, %v", got, ok)
+	}
+	var none *WakeVerifier
+	if got, ok := none.StripWake("ALFRED", "Alfred apaga todo", "es"); !ok || got != "apaga todo" {
+		t.Errorf("nil verifier StripWake = %q, %v", got, ok)
+	}
+}

@@ -157,6 +157,22 @@ nodes:
       # not pick up their own speaker (hardware echo cancellation); otherwise
       # anyone in the call can wake the assistant through that speaker.
       # wake_in_call: true
+      # Second opinion on the wake word (docs/wake-word.md): the ASR model
+      # transcribes the 1.5 s before each detection and the detection stands
+      # only if the text holds the wake phrase. Fails open: a slow or broken
+      # check accepts the detection.
+      verify:
+        enabled: true
+        # Spellings the ASR may write for each keyword (the @label of its line
+        # in keywords_file). Without an entry the keyword's own text is used.
+        # phrases:
+        #   ALFRED: ["alfred", "alfredo"]
+        # confusables: ["alfombra", "al frente"]
+      # "Alfred, enciende la luz" in one breath: skip the reply and pass on
+      # the command said after the wake word.
+      one_breath: true
+      # The turn's VAD hears a quiet speaker at the wake word's level.
+      vad_gain: true
       priority: 10
       wake_responses: []
       num_threads: 1
@@ -200,6 +216,12 @@ nodes:
       auto_ask: true
       auto_ask_capture_delay_seconds: 1.5
       priority: 10
+      verify:
+        enabled: true
+        # phrases:
+        #   ALFRED: ["alfred", "alfredo"]
+      one_breath: true
+      vad_gain: true
       wake_responses: 
         - "¿Qué desea?"
         - "¿Cómo puedo ayudar?"
