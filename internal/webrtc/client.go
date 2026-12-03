@@ -108,6 +108,10 @@ type Client struct {
 	tbCancel       context.CancelFunc
 	tbBackoff      routeBackoff // talkbackWatchdog only
 
+	// Test knobs; zero means the production value.
+	routeGrace         time.Duration // see routeSettleGrace
+	talkbackCheckEvery time.Duration // talkbackWatchdog's tick (3 s)
+
 	reconnectMu  sync.Mutex
 	reconnecting bool
 	closing      bool
@@ -190,7 +194,7 @@ func NewClientWithConfig(cfg Config) (*Client, error) {
 		return nil, err
 	}
 
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+	api := newAPI(m)
 
 	config := webrtc.Configuration{BundlePolicy: webrtc.BundlePolicyMaxBundle, ICEServers: iceServers(cfg.ICEServers)}
 
@@ -238,6 +242,18 @@ func NewClientWithConfig(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	return client, nil
+}
+
+// testSettingEngine, when set by a test, configures every PeerConnection the
+// package builds (e.g. loopback-only ICE against an in-process go2rtc fake).
+// Always nil in production.
+var testSettingEngine *webrtc.SettingEngine
+
+func newAPI(m *webrtc.MediaEngine) *webrtc.API {
+	if testSettingEngine != nil {
+		return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(*testSettingEngine))
+	}
+	return webrtc.NewAPI(webrtc.WithMediaEngine(m))
 }
 
 // rxStallTimeout: go2rtc streams the doorbell microphone continuously (silence
@@ -886,10 +902,20 @@ func (c *Client) rxWatchdog(lifetime context.Context) {
 //
 // Every route POST makes go2rtc open the doorbell's HomeKit backchannel, so the
 // watchdog leaves the route alone while the doorbell sends no audio (its HomeKit
-// session is down; a POST could not work and only loads the device) and backs
-// off after failures instead of re-posting every few seconds.
+// session is down; a POST could not work and only loads the device), while a
+// route it posted is still coming up (routeSettleGrace), and backs off after
+// failures instead of re-posting every few seconds.
+//
+// A tick that comes while ensureTalkback is setting a sender up waits for it on
+// tbMu (talkbackHealthy), and then runs right after the set-up posted the route:
+// that is the check the grace period keeps from re-posting a route go2rtc is
+// still bringing up.
 func (c *Client) talkbackWatchdog(lifetime context.Context) {
-	t := time.NewTicker(3 * time.Second)
+	every := c.talkbackCheckEvery
+	if every <= 0 {
+		every = 3 * time.Second
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
@@ -955,13 +981,14 @@ func (b *routeBackoff) done(err error, now time.Time) time.Duration {
 // ensureTalkbackRoute re-asserts the AAC-ELD bridge when go2rtc no longer lists
 // it attached to the doorbell's backchannel (it dies silently if posted while
 // the HomeKit session is still starting, and is left behind feeding nobody when
-// that session reconnects; see routeActive).
+// that session reconnects; see routeActive). A route posted less than
+// routeSettleGrace ago is not checked: go2rtc is still bringing it up.
 // It returns an error only when a re-assert was attempted and failed.
 func (c *Client) ensureTalkbackRoute(lifetime context.Context) error {
 	c.tbMu.Lock()
 	tb := c.tb
 	c.tbMu.Unlock()
-	if tb == nil {
+	if tb == nil || tb.routeSettling() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(lifetime, 5*time.Second)
@@ -1039,7 +1066,7 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 	setupCtx, cancelSetup := context.WithTimeout(parent, 20*time.Second)
 	stop := context.AfterFunc(ctx, cancelSetup)
 	defer stop()
-	tb, err := newTalkbackSender(setupCtx, c.apiBaseURL, in, c.talkbackStream, c.iceServers)
+	tb, err := newTalkbackSender(setupCtx, c.apiBaseURL, in, c.talkbackStream, c.iceServers, c.routeGrace)
 	cancelSetup()
 	if err != nil {
 		cancel()

@@ -345,7 +345,8 @@ output: for the doorbell, the single WHIP producer on `talkback_in` and the one
 Nothing in the intercom opens another `?dst=` route or a browser backchannel;
 go2rtc's `Stream.Play` stops every other bridge on that stream, so a second
 sender would cut Gocalis off. Gocalis re-posts its bridge only when go2rtc no
-longer lists it.
+longer lists it, and never within 12 seconds of posting it (go2rtc is still
+starting it then).
 
 **Priority.** A call takes its nodes over: the TTS, play or ask in progress is
 cut off (an ask ends with status `error`, `"interrupted by an intercom call"`,

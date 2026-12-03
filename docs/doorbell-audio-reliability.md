@@ -40,6 +40,27 @@ An HTTP route acknowledgement verifies control-plane success only. It cannot
 prove that an accessory is audibly playing. Downstream acoustic tail timing and
 full route-readiness verification remain physical acceptance work.
 
+## One route POST per talkback set-up
+
+A route POST (`/api/streams?dst=doorbell_raw_homekit&src=ffmpeg:talkback_in#audio=eld`)
+is not idempotent: go2rtc stops the running AAC-ELD bridge, starts a new ffmpeg
+and opens the doorbell's HomeKit backchannel again. go2rtc answers the POST at
+once, but attaches the backchannel to the new bridge only a few seconds later;
+until then the listing that `routeActive` reads shows the route as missing.
+
+Every talkback set-up used to post the route twice, about 65 ms apart, killing
+the bridge that was coming up. The second POST came from the talkback watchdog:
+its 3 s tick, when it falls during a set-up (WHIP producer, ICE, route POST),
+blocks on the sender lock the set-up holds, and runs the moment the set-up
+returns, finds the route "missing" and re-posts it (`AAC-ELD route was missing;
+re-asserted`). Speech that sets the sender up had the same race through
+`ensureRoute`, which checked the route right after the set-up posted it.
+
+A route posted less than `routeSettleGrace` (12 s) ago is now trusted as it is:
+neither the watchdog nor `ensureRoute` before speech checks it, so speech in that
+window plays on the bridge that is coming up. After the grace period a route that
+is still missing is re-posted, once, and gets a new grace period.
+
 ## Opt-in diagnostics
 
 Add this to the desired node in `config.yaml`:

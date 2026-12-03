@@ -26,6 +26,18 @@ import (
 // ample for speech; go2rtc re-encodes it to AAC-ELD downstream for the doorbell.
 const talkbackBitrate = 16000
 
+// routeSettleGrace is how long a route POST is trusted without being checked.
+// go2rtc answers the POST at once but only then starts the ffmpeg AAC-ELD bridge
+// and attaches the doorbell's HomeKit backchannel to it, which takes a few
+// seconds; until then routeActive reports the route missing. A check in that
+// window used to re-post it (logged as "AAC-ELD route was missing;
+// re-asserted" about 65 ms after the first POST), and since a POST restarts the
+// bridge (see assertRoute) it killed the one coming up and opened the doorbell's
+// backchannel once more. Within the grace period ensureRoute and the talkback
+// watchdog leave the route alone; after it a route that is still missing is
+// re-posted.
+const routeSettleGrace = 12 * time.Second
+
 // talkbackSender delivers outbound TTS to a HomeKit doorbell backchannel using
 // the proven pocwebrtc mechanism instead of sending Opus over the receive
 // PeerConnection (which HomeKit doorbells silently drop):
@@ -71,6 +83,8 @@ type talkbackSender struct {
 	firstAudioDelay int64
 	firstAudioSent  bool
 	inFlight        bool
+	routePosted     time.Time     // when the route was last posted successfully
+	routeGrace      time.Duration // overrides routeSettleGrace when > 0 (tests)
 	done            chan struct{}
 	closeOnce       sync.Once
 }
@@ -78,12 +92,12 @@ type talkbackSender struct {
 // newTalkbackSender establishes the WHIP producer connection to inStream and the
 // AAC-ELD route into dstStream. setupCtx bounds the handshake; the caller starts
 // run() with a long-lived context afterwards.
-func newTalkbackSender(setupCtx context.Context, apiBaseURL, inStream, dstStream string, servers []config.ICEServer) (*talkbackSender, error) {
+func newTalkbackSender(setupCtx context.Context, apiBaseURL, inStream, dstStream string, servers []config.ICEServer, routeGrace time.Duration) (*talkbackSender, error) {
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return nil, fmt.Errorf("talkback register codecs: %w", err)
 	}
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(m))
+	api := newAPI(m)
 	var configuredICE []webrtc.ICEServer
 	if servers != nil {
 		configuredICE = iceServers(servers)
@@ -131,6 +145,7 @@ func newTalkbackSender(setupCtx context.Context, apiBaseURL, inStream, dstStream
 		track:      track,
 		enc:        enc,
 		scratch:    make([]byte, 4000),
+		routeGrace: routeGrace,
 		done:       make(chan struct{}),
 	}
 	t.cond = sync.NewCond(&t.mu)
@@ -213,20 +228,39 @@ func (t *talkbackSender) assertRoute(ctx context.Context) error {
 		return err
 	}
 	err = postStreams(ctx, routeURL)
+	t.mu.Lock()
 	if err != nil {
-		t.mu.Lock()
 		t.routeFailures++
-		t.mu.Unlock()
+	} else {
+		t.routePosted = time.Now()
 	}
+	t.mu.Unlock()
 	return err
+}
+
+// routeSettling reports whether the route was posted less than the grace period
+// ago (see routeSettleGrace): go2rtc may still be bringing the bridge up, so
+// the route must not be judged, let alone re-posted, yet.
+func (t *talkbackSender) routeSettling() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	grace := t.routeGrace
+	if grace <= 0 {
+		grace = routeSettleGrace
+	}
+	return !t.routePosted.IsZero() && time.Since(t.routePosted) < grace
 }
 
 // ensureRoute makes sure the AAC-ELD bridge is live before speech is paced. go2rtc
 // tears down an idle ffmpeg bridge over time, but re-POSTing a live one would
 // restart it (see assertRoute), so the route is re-asserted only when go2rtc no
 // longer lists it attached to the doorbell's backchannel (see routeActive), or
-// when the listing cannot be read.
+// when the listing cannot be read. A route posted within the grace period is
+// trusted as it is: it is still coming up (see routeSettleGrace).
 func (t *talkbackSender) ensureRoute(ctx context.Context) error {
+	if t.routeSettling() {
+		return nil
+	}
 	if active, err := t.routeActive(ctx); err == nil && active {
 		return nil
 	} else if err != nil {

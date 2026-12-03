@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestTalkbackRouteActive(t *testing.T) {
@@ -84,6 +85,7 @@ func TestTalkbackEnsureRoute(t *testing.T) {
 	}
 	for _, c := range cases {
 		listing, listStatus, posts = c.listing, c.status, 0
+		tb.routePosted = time.Time{} // each case starts with a route posted long ago
 		if err := tb.ensureRoute(context.Background()); err != nil {
 			t.Fatalf("%s: ensureRoute: %v", c.name, err)
 		}
