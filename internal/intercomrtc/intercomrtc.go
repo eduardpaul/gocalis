@@ -84,7 +84,12 @@ var ErrTCPListen = errors.New("cannot listen on the ICE-TCP port")
 func New(opts Options) (*Transport, error) {
 	warnMissingIPs(opts.IPs)
 	var ln net.Listener
+	var se *webrtc.SettingEngine
 	if opts.TCPPort != 0 {
+		// pion gathers UDP candidates only unless TCP is asked for: without
+		// this the port listens but no answer offers it.
+		se = &webrtc.SettingEngine{}
+		se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6, webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6})
 		// With a single address to offer, the port is open on that address
 		// only, not on every interface of the host.
 		addr := &net.TCPAddr{Port: opts.TCPPort}
@@ -97,7 +102,7 @@ func New(opts Options) (*Transport, error) {
 		}
 		ln = l
 	}
-	t, err := newTransport(opts.ICEServers, nil, ln, opts.IPs)
+	t, err := newTransport(opts.ICEServers, se, ln, opts.IPs)
 	if err != nil && ln != nil {
 		_ = ln.Close()
 	}

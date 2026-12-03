@@ -406,3 +406,43 @@ func TestICEIPsLimitTheCandidates(t *testing.T) {
 		t.Fatal("a bad IP was accepted")
 	}
 }
+
+// TestNewOffersICETCP verifies the transport New builds (as gocalis runs it,
+// without network settings of its own) offers its ICE-TCP port: pion gathers
+// UDP candidates only unless TCP is asked for.
+func TestNewOffersICETCP(t *testing.T) {
+	var ip string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+			ip = n.IP.String()
+			break
+		}
+	}
+	if ip == "" {
+		t.Skip("no IPv4 address but loopback")
+	}
+	l, err := net.Listen("tcp4", ip+":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	transport, err := New(Options{ICEServers: []config.ICEServer{}, TCPPort: port, IPs: []string{ip}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	engine := intercom.NewEngine(brain.New(nil), config.IntercomConfig{}, func(intercom.Event) {}, nil)
+	t.Cleanup(engine.Shutdown)
+	se := &webrtc.SettingEngine{}
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeTCP4})
+	peer, answer, err := transport.Open(newAppOn(t, se).offer(t, false), engine.NewRemote(nil), Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+	if !strings.Contains(answer, " tcp ") || !strings.Contains(answer, "tcptype passive") || !strings.Contains(answer, " "+ip+" "+strconv.Itoa(port)+" typ host") {
+		t.Fatalf("the answer has no passive TCP candidate on %s:%d:\n%s", ip, port, answer)
+	}
+}
