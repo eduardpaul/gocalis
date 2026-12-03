@@ -251,3 +251,26 @@ func TestSecurityClientsAndIntercomTransport(t *testing.T) {
 		})
 	}
 }
+
+func TestICETCPPortAndIPs(t *testing.T) {
+	cfg, err := loadText(t, "intercom:\n  ice_tcp_port: 8556\n  ice_ips: [\"192.168.50.10\", \"fd00::1\"]\n"+minimalConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Intercom.ICETCPPort != 8556 || len(cfg.Intercom.ICEIPs) != 2 {
+		t.Fatalf("intercom = %+v", cfg.Intercom)
+	}
+	for name, text := range map[string]string{
+		"port too big": "intercom:\n  ice_tcp_port: 70000\n" + minimalConfig,
+		"negative":     "intercom:\n  ice_tcp_port: -1\n" + minimalConfig,
+		"bad ip":       "intercom:\n  ice_ips: [\"house\"]\n" + minimalConfig,
+		"unspecified":  "intercom:\n  ice_ips: [\"0.0.0.0\"]\n" + minimalConfig,
+		"multicast":    "intercom:\n  ice_ips: [\"224.0.0.1\"]\n" + minimalConfig,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadText(t, text); err == nil {
+				t.Fatal("invalid config accepted")
+			}
+		})
+	}
+}

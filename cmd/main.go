@@ -180,9 +180,17 @@ func main() {
 		webServer.SetIntercomViewers(cfg.Intercom.Viewers)
 		webServer.SetAuth(auth)
 		webServer.SetIntercomResume(time.Duration(cfg.Intercom.GetResumeSeconds() * float64(time.Second)))
-		if rtc, err := intercomrtc.New(cfg.Intercom.ICEServers); err != nil {
+		// An ICE-TCP port that cannot be listened on (taken by something else)
+		// stops gocalis, rather than leaving apps away from home without calls.
+		if rtc, err := intercomrtc.New(intercomrtc.Options{ICEServers: cfg.Intercom.ICEServers, TCPPort: cfg.Intercom.ICETCPPort, IPs: cfg.Intercom.ICEIPs}); errors.Is(err, intercomrtc.ErrTCPListen) {
+			log.Fatalf("Failed to start the WebRTC intercom transport: %v", err)
+		} else if err != nil {
 			log.Printf("[WebServer] WebRTC intercom transport unavailable: %v\n", err)
 		} else {
+			defer rtc.Close()
+			if cfg.Intercom.ICETCPPort != 0 {
+				log.Printf("[WebServer] WebRTC intercom media also over TCP on port %d\n", cfg.Intercom.ICETCPPort)
+			}
 			webServer.SetIntercomRTC(func(offer string, remote *intercom.Remote, hooks webserver.RTCHooks) (webserver.RTCPeer, string, error) {
 				peer, answer, err := rtc.Open(offer, remote, intercomrtc.Hooks(hooks))
 				if err != nil {

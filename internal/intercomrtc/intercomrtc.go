@@ -11,7 +11,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,15 +61,94 @@ type Hooks struct {
 type Transport struct {
 	api    *webrtc.API
 	config webrtc.Configuration
+	tcpMux io.Closer // the ICE-TCP mux; nil without ICE-TCP
 }
 
-// New creates the transport. iceServers nil means a public STUN server; an
-// empty list, none (host candidates only).
-func New(iceServers []config.ICEServer) (*Transport, error) {
-	return newTransport(iceServers, nil)
+// Options configure the transport.
+type Options struct {
+	// ICEServers nil means a public STUN server; an empty list, none (host
+	// candidates only).
+	ICEServers []config.ICEServer
+	// TCPPort, when not 0, also takes media over TCP on that port (ICE-TCP,
+	// passive candidates), shared by every call.
+	TCPPort int
+	// IPs, when not empty, are the only addresses offered as candidates.
+	IPs []string
 }
 
-func newTransport(iceServers []config.ICEServer, se *webrtc.SettingEngine) (*Transport, error) {
+// ErrTCPListen is the error of New when the ICE-TCP port cannot be listened on.
+var ErrTCPListen = errors.New("cannot listen on the ICE-TCP port")
+
+// New creates the transport. It fails with ErrTCPListen when the ICE-TCP port
+// cannot be listened on.
+func New(opts Options) (*Transport, error) {
+	warnMissingIPs(opts.IPs)
+	var ln net.Listener
+	if opts.TCPPort != 0 {
+		// With a single address to offer, the port is open on that address
+		// only, not on every interface of the host.
+		addr := &net.TCPAddr{Port: opts.TCPPort}
+		if len(opts.IPs) == 1 {
+			addr.IP = net.ParseIP(opts.IPs[0])
+		}
+		l, err := net.ListenTCP("tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w %d: %v", ErrTCPListen, opts.TCPPort, err)
+		}
+		ln = l
+	}
+	t, err := newTransport(opts.ICEServers, nil, ln, opts.IPs)
+	if err != nil && ln != nil {
+		_ = ln.Close()
+	}
+	return t, err
+}
+
+// warnMissingIPs logs the configured candidate addresses that no interface of
+// the host has: a call cannot connect on those.
+func warnMissingIPs(ips []string) {
+	if len(ips) == 0 {
+		return
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return
+	}
+	for _, s := range ips {
+		ip := net.ParseIP(s)
+		if !slices.ContainsFunc(addrs, func(a net.Addr) bool {
+			n, ok := a.(*net.IPNet)
+			return ok && n.IP.Equal(ip)
+		}) {
+			log.Printf("[IntercomRTC] intercom.ice_ips: no interface has %s; calls will not offer it\n", s)
+		}
+	}
+}
+
+// newTransport builds the transport on se (nil: pion's defaults). ln, when not
+// nil, takes the media of every call over TCP; ips, when not empty, are the
+// only candidate addresses.
+func newTransport(iceServers []config.ICEServer, se *webrtc.SettingEngine, ln net.Listener, ips []string) (*Transport, error) {
+	t := &Transport{}
+	if se == nil {
+		se = &webrtc.SettingEngine{}
+	}
+	if ln != nil {
+		mux := webrtc.NewICETCPMux(nil, ln, 8)
+		se.SetICETCPMux(mux)
+		t.tcpMux = mux
+	}
+	if len(ips) > 0 {
+		allowed := make([]net.IP, 0, len(ips))
+		for _, s := range ips {
+			ip := net.ParseIP(s)
+			if ip == nil {
+				return nil, fmt.Errorf("%q is not an IP address", s)
+			}
+			allowed = append(allowed, ip)
+		}
+		se.SetIPFilter(func(ip net.IP) bool { return slices.ContainsFunc(allowed, ip.Equal) })
+	}
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterCodec(webrtc.RTPCodecParameters{RTPCodecCapability: opusCodec, PayloadType: 111}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
@@ -75,10 +157,7 @@ func newTransport(iceServers []config.ICEServer, se *webrtc.SettingEngine) (*Tra
 	if err := webrtc.RegisterDefaultInterceptors(m, registry); err != nil {
 		return nil, err
 	}
-	opts := []func(*webrtc.API){webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(registry)}
-	if se != nil {
-		opts = append(opts, webrtc.WithSettingEngine(*se))
-	}
+	opts := []func(*webrtc.API){webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(registry), webrtc.WithSettingEngine(*se)}
 	servers := []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
 	if iceServers != nil {
 		servers = make([]webrtc.ICEServer, len(iceServers))
@@ -86,10 +165,18 @@ func newTransport(iceServers []config.ICEServer, se *webrtc.SettingEngine) (*Tra
 			servers[i] = webrtc.ICEServer{URLs: s.URLs, Username: s.Username, Credential: s.Credential}
 		}
 	}
-	return &Transport{
-		api:    webrtc.NewAPI(opts...),
-		config: webrtc.Configuration{ICEServers: servers, BundlePolicy: webrtc.BundlePolicyMaxBundle},
-	}, nil
+	t.api = webrtc.NewAPI(opts...)
+	t.config = webrtc.Configuration{ICEServers: servers, BundlePolicy: webrtc.BundlePolicyMaxBundle}
+	return t, nil
+}
+
+// Close stops taking media over TCP. Connections opened with the transport
+// should be closed first.
+func (t *Transport) Close() error {
+	if t.tcpMux != nil {
+		return t.tcpMux.Close()
+	}
+	return nil
 }
 
 // Peer is the WebRTC connection of one remote.

@@ -484,6 +484,29 @@ window) gets a number (`maria-3`), so an app should use the id it is given
 WebRTC transport (default: a public STUN server; `[]`: none, enough on a LAN
 or VPN).
 
+**Apps away from home (ICE-TCP).** An app that reaches the house only through
+a tunnel that carries TCP (not UDP) cannot use the call's UDP media. With
+`intercom.ice_tcp_port` set, gocalis also takes WebRTC media over TCP on that
+one port, shared by every call (ICE-TCP, `tcptype passive` candidates next to
+the UDP ones). Phones on the LAN keep using UDP, which ICE prefers; TCP is the
+way in for the others, at the cost of a short stall when a packet is lost.
+`intercom.ice_ips` limits the host candidates (UDP and TCP) to the given
+addresses, instead of every address of the host, Docker bridges included, so
+the app does not have to guess which one is the house's; with a single
+address, the ICE-TCP port listens on that address only. The public address a
+STUN server finds is still offered unless `ice_servers: []`. gocalis warns at
+start about a listed address the host does not have.
+
+```yaml
+intercom:
+  ice_tcp_port: 8556          # 8555 is go2rtc's
+  ice_ips: ["192.168.50.10"]  # gocalis's LAN address
+```
+
+gocalis does not start when the port cannot be listened on. With host
+networking the port opens on the host: allow it from the LAN and the VPN
+subnet, and do not forward it on the router.
+
 **One source of doorbell audio.** Every call plays through the node's normal
 output: for the doorbell, the single WHIP producer on `talkback_in` and the one
 `ffmpeg:talkback_in#audio=eld` bridge into `doorbell_raw_homekit` that TTS uses.

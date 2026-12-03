@@ -90,6 +90,13 @@ models:
 #   # a public STUN server; []: none (host candidates, enough on a LAN or VPN).
 #   ice_servers:
 #     - urls: ["stun:stun.l.google.com:19302"]
+#   # Also take that WebRTC media over TCP on this one port (ICE-TCP), for apps
+#   # whose tunnel carries TCP only. 0 or omitted: UDP only.
+#   ice_tcp_port: 8556
+#   # Only offer these host addresses as candidates (instead of every address
+#   # of the host, Docker bridges included). With one, the ICE-TCP port
+#   # listens on it only. Use ice_servers: [] to drop the STUN public address.
+#   ice_ips: ["192.168.50.10"]
 
 # Plugins: optional parts of gocalis, switched on here. Each has an id (how API
 # requests address it, and the id of the node it adds), a type (the plugin

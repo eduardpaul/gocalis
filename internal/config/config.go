@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -86,6 +87,19 @@ type IntercomConfig struct {
 	// calls with (/api/intercom/rtc). Nil: a public STUN server; an explicit
 	// empty list: none (host candidates only, enough on a LAN or a VPN).
 	ICEServers []ICEServer `yaml:"ice_servers"`
+
+	// ICETCPPort, when set, makes that WebRTC transport take media over TCP
+	// on this one port as well (ICE-TCP, passive), for apps that can only
+	// reach gocalis over TCP (through a tunnel that carries TCP only). Every
+	// call shares the port. 0 (the default): UDP only.
+	ICETCPPort int `yaml:"ice_tcp_port"`
+
+	// ICEIPs, when set, are the only addresses of the host that WebRTC
+	// transport offers as its host candidates (UDP and TCP), instead of every
+	// one (Docker bridges included). With a single address, the ICE-TCP port
+	// listens on that address only. Empty: every address. The public address
+	// a STUN server finds is still offered unless ice_servers is [].
+	ICEIPs []string `yaml:"ice_ips"`
 }
 
 // GetResumeSeconds returns how long a dropped remote keeps its place in a
@@ -608,6 +622,15 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if c.Intercom.ResumeSeconds != nil && !validNumber(*c.Intercom.ResumeSeconds, 0, 300) {
 		return fmt.Errorf("intercom.resume_seconds must be in [0,300]")
+	}
+	if c.Intercom.ICETCPPort < 0 || c.Intercom.ICETCPPort > 65535 {
+		return fmt.Errorf("intercom.ice_tcp_port must be in [1,65535], or 0 for none")
+	}
+	for _, s := range c.Intercom.ICEIPs {
+		ip := net.ParseIP(s)
+		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+			return fmt.Errorf("intercom.ice_ips: %q is not an address of the host", s)
+		}
 	}
 	return c.validateClients(ids, pluginIDs)
 }

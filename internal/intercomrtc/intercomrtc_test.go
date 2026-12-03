@@ -2,6 +2,9 @@ package intercomrtc
 
 import (
 	"math"
+	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -36,13 +39,16 @@ type app struct {
 	got   []string
 }
 
-func newApp(t *testing.T) *app {
+func newApp(t *testing.T) *app { return newAppOn(t, loopback()) }
+
+// newAppOn is newApp with its own network settings.
+func newAppOn(t *testing.T, se *webrtc.SettingEngine) *app {
 	t.Helper()
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		t.Fatal(err)
 	}
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(*loopback()))
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(*se))
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +183,7 @@ func TestAppJoinsACallOverWebRTC(t *testing.T) {
 	engine := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(intercom.Event) {}, nil)
 	t.Cleanup(engine.Shutdown)
 
-	transport, err := newTransport([]config.ICEServer{}, loopback())
+	transport, err := newTransport([]config.ICEServer{}, loopback(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,11 +273,136 @@ func TestAppJoinsACallOverWebRTC(t *testing.T) {
 }
 
 func TestOpenRefusesAnOfferWithoutOpus(t *testing.T) {
-	transport, err := newTransport([]config.ICEServer{}, loopback())
+	transport, err := newTransport([]config.ICEServer{}, loopback(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := transport.Open("v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n", nil, Hooks{}); err == nil {
 		t.Fatal("an offer without Opus was accepted")
+	}
+}
+
+// tcpOnly is loopback() limited to TCP: no UDP candidate at all, as for an app
+// whose tunnel carries TCP only.
+func tcpOnly() *webrtc.SettingEngine {
+	se := loopback()
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeTCP4})
+	return se
+}
+
+// TestCallOverICETCPOnly verifies an app that can only use TCP gets the call's
+// audio through the transport's ICE-TCP port.
+func TestCallOverICETCPOnly(t *testing.T) {
+	b := brain.New(nil)
+	door := node.NewPhysicalNode("door", "local")
+	t.Cleanup(door.Close)
+	b.RegisterNode("door", &brain.NodeHandle{Node: door, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "door", Type: "local"}})
+	engine := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(intercom.Event) {}, nil)
+	t.Cleanup(engine.Shutdown)
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := newTransport([]config.ICEServer{}, tcpOnly(), ln, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	remote := engine.NewNamedRemote("app", nil)
+	if err := engine.ConnectRemote(remote, "door", false, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	connected := make(chan struct{}, 1)
+	a := newAppOn(t, tcpOnly())
+	peer, answer, err := transport.Open(a.offer(t, false), remote, Hooks{
+		Connected: func() {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+	port := ln.Addr().(*net.TCPAddr).Port
+	if !strings.Contains(answer, " tcp ") || !strings.Contains(answer, "tcptype passive") || !strings.Contains(answer, " "+strconv.Itoa(port)+" typ host") {
+		t.Fatalf("the answer has no passive TCP candidate on port %d:\n%s", port, answer)
+	}
+	a.answer(t, answer)
+	select {
+	case <-connected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no connection over TCP")
+	}
+	pair, err := a.pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
+	if err != nil || pair == nil || pair.Remote.Protocol != webrtc.ICEProtocolTCP || pair.Remote.Port != uint16(port) {
+		t.Fatalf("selected pair = %v, %v", pair, err)
+	}
+	waitFor(t, "the app to hear the door over TCP", func() bool {
+		samples := make([]float32, 320)
+		for i, v := range sine(0.4) {
+			samples[i] = float32(v)
+		}
+		b.ForwardRawAudio("door", samples)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return loud(a.heard)
+	})
+}
+
+// TestICEIPsLimitTheCandidates verifies only the configured addresses are
+// offered, over UDP and TCP, and that the others of the host are left out.
+func TestICEIPsLimitTheCandidates(t *testing.T) {
+	var others []string
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+				others = append(others, n.IP.String())
+			}
+		}
+	}
+	if len(others) == 0 {
+		t.Skip("no address but loopback: nothing to leave out")
+	}
+	se := &webrtc.SettingEngine{}
+	se.SetIncludeLoopbackCandidate(true)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeTCP4})
+	ln, err := net.Listen("tcp4", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := newTransport([]config.ICEServer{}, se, ln, []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	b := brain.New(nil)
+	engine := intercom.NewEngine(b, config.IntercomConfig{}, func(intercom.Event) {}, nil)
+	t.Cleanup(engine.Shutdown)
+	peer, answer, err := transport.Open(newApp(t).offer(t, false), engine.NewRemote(nil), Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+	protocols := map[string]bool{}
+	for _, line := range strings.Split(answer, "\n") {
+		if !strings.HasPrefix(line, "a=candidate:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		protocols[strings.ToLower(fields[2])] = true
+		if fields[4] != "127.0.0.1" {
+			t.Fatalf("a candidate outside ice_ips (others: %v): %s", others, line)
+		}
+	}
+	if !protocols["udp"] || !protocols["tcp"] {
+		t.Fatalf("want UDP and TCP candidates on 127.0.0.1:\n%s", answer)
+	}
+	if _, err := newTransport(nil, nil, nil, []string{"not-an-ip"}); err == nil {
+		t.Fatal("a bad IP was accepted")
 	}
 }
