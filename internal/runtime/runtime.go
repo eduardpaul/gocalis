@@ -225,6 +225,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		if err != nil {
 			return
 		}
+		// Switched off at runtime (the "wake" command): nothing happens.
+		if !handle.WakeOn() {
+			finish()
+			log.Printf("[Node:%s] Wake word '%s' ignored: the wake word is off\n", nodeCfg.NodeID, keyword)
+			return
+		}
 		// The wake word starts a turn on an idle node, or, where the node opted
 		// in (kws.wake_in_call), on a node that is in an intercom call.
 		state := pNode.GetState()

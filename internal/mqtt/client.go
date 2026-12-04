@@ -38,7 +38,9 @@ type Config struct {
 // (an app): <prefix>/status, "online" or "offline" (the broker publishes
 // "offline" when gocalis goes away without saying so), and
 // <prefix>/state/intercom, the calls in progress ({"calls": [...]}), republished
-// whenever an intercom event changes them.
+// whenever an intercom event changes them, and <prefix>/state/wake, whether
+// each node's wake word is on ({"living_room": true}), on connect and on every
+// "wake" command.
 type Client struct {
 	tasks     *taskgroup.Group
 	closeOnce sync.Once
@@ -82,7 +84,7 @@ func NewClient(ctx context.Context, cfg Config, executor *protocol.Executor) (*C
 			c.markState()
 			_ = c.tasks.Go(func(ctx context.Context) {
 				topics := map[string]byte{}
-				for _, action := range []string{"tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin"} {
+				for _, action := range []string{"tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "wake"} {
 					topics[c.cmdTopic(action)] = c.cfg.QoS
 				}
 				token := client.SubscribeMultiple(topics, c.onMessage)
@@ -133,7 +135,7 @@ func (c *Client) Publish(event protocol.Response) {
 		return
 	}
 
-	if strings.HasPrefix(event.Event, "intercom_") {
+	if strings.HasPrefix(event.Event, "intercom_") || event.Event == "wake_state" {
 		c.markState()
 	}
 	topic := c.eventTopic(event.Event)
@@ -205,6 +207,24 @@ func (c *Client) publishStates(ctx context.Context) {
 		}
 		if err := token.Error(); err != nil {
 			log.Printf("[MQTT] publish intercom state: %v", err)
+		}
+		if c.executor != nil && c.executor.Brain != nil {
+			wake := map[string]bool{}
+			for _, n := range c.executor.Brain.ListNodes() {
+				if n.Wake != nil {
+					wake[n.NodeID] = *n.Wake
+				}
+			}
+			data, _ := json.Marshal(wake)
+			token := c.client.Publish(c.stateTopic("wake"), c.cfg.QoS, true, data)
+			select {
+			case <-ctx.Done():
+				return
+			case <-token.Done():
+			}
+			if err := token.Error(); err != nil {
+				log.Printf("[MQTT] publish wake state: %v", err)
+			}
 		}
 	}
 }

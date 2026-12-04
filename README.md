@@ -231,6 +231,19 @@ Publish JSON payloads to:
       "node_id": "front_door"
     }
     ```
+*   `gocalis/cmd/wake`: switches a node's wake word off or on while gocalis
+    runs (`node_id` `all`: every node that has one). Off, a detection is
+    ignored: no reply, no chime, no event. It is not kept: gocalis starts with
+    each node's `kws.enabled`, so whoever schedules it (quiet hours: the house's
+    automation) sends it again when `gocalis/status` turns `online`. Answered by
+    `gocalis/event/wake_state` per node (`{"node_id": "living_room", "enabled":
+    false}`) or `error`; also in `GET /api/nodes` (`wake`).
+    ```json
+    {
+      "node_id": "living_room",
+      "enabled": false
+    }
+    ```
 *   `gocalis/cmd/plugin`
     ```json
     {
@@ -280,6 +293,9 @@ Events are published to `gocalis/event/<event_type>`, for example:
     {"calls": [{"call_id": "call-7", "node_ids": ["front_door"], "remote_ids": ["maria"],
                 "ringing": false, "started_at": 1764766800, "remaining_seconds": 284.2}]}
     ```
+*   `gocalis/state/wake`: whether each node's wake word is on (nodes that have
+    one), retained and republished on connect and on every `wake` command:
+    `{"living_room": true}`.
 
 MQTT commands are not subject to `security.clients`: whoever can publish to
 `gocalis/cmd/...` can run them. Limit an app's broker user with ACLs (for

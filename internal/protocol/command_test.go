@@ -279,3 +279,54 @@ func TestExecutorTranscribesInlineAudio(t *testing.T) {
 		t.Fatal("asr with both audio_file and audio_base64 was accepted")
 	}
 }
+
+func TestExecutorSwitchesTheWakeWord(t *testing.T) {
+	b := brain.New(nil)
+	room := &brain.NodeHandle{Node: node.NewPhysicalNode("living_room", "local"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "living_room", KWS: config.KWSConfig{Enabled: true}}}
+	kitchen := &brain.NodeHandle{Node: node.NewPhysicalNode("kitchen", "local"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "kitchen", KWS: config.KWSConfig{Enabled: true}}}
+	door := &brain.NodeHandle{Node: node.NewPhysicalNode("front_door", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}}
+	for _, h := range []*brain.NodeHandle{room, kitchen, door} {
+		b.RegisterNode(h.Node.NodeID, h)
+	}
+	out := &recorder{}
+	e := &Executor{Brain: b, Publisher: out}
+	ctx := context.Background()
+	off, on := false, true
+
+	if !room.WakeOn() || door.WakeOn() {
+		t.Fatal("at start: the configured wake words are on, a node without one is off")
+	}
+	e.Execute(ctx, Request{Action: "wake", NodeID: "living_room", Enabled: &off})
+	if ev := out.last(t); ev.Event != "wake_state" || ev.NodeID != "living_room" || ev.Enabled == nil || *ev.Enabled {
+		t.Fatalf("unexpected event: %+v", ev)
+	}
+	if room.WakeOn() || !kitchen.WakeOn() {
+		t.Fatal("only the living room is off")
+	}
+	for _, n := range b.ListNodes() {
+		want := map[string]*bool{"living_room": &off, "kitchen": &on, "front_door": nil}[n.NodeID]
+		if (want == nil) != (n.Wake == nil) || (want != nil && *want != *n.Wake) {
+			t.Fatalf("ListNodes: %s wake %v", n.NodeID, n.Wake)
+		}
+	}
+
+	// all: every node that has a wake word, one event each
+	before := len(out.events)
+	e.Execute(ctx, Request{Action: "wake", NodeID: "all", Enabled: &on})
+	if got := len(out.events) - before; got != 2 || !room.WakeOn() || !kitchen.WakeOn() {
+		t.Fatalf("all: %d events, living_room %v, kitchen %v", got, room.WakeOn(), kitchen.WakeOn())
+	}
+
+	// refused: a node without a wake word, an unknown node, no enabled
+	e.Execute(ctx, Request{Action: "wake", NodeID: "front_door", Enabled: &on})
+	if ev := out.last(t); ev.Event != "error" || !strings.Contains(ev.Message, "no wake word") || door.WakeOn() {
+		t.Fatalf("front_door: %+v", ev)
+	}
+	e.Execute(ctx, Request{Action: "wake", NodeID: "garage", Enabled: &off})
+	if ev := out.last(t); ev.Event != "error" || !strings.Contains(ev.Message, "unknown node") {
+		t.Fatalf("garage: %+v", ev)
+	}
+	if err := (Request{Action: "wake", NodeID: "living_room"}).Validate(); err == nil {
+		t.Fatal("wake without enabled was accepted")
+	}
+}

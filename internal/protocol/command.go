@@ -159,6 +159,8 @@ func (e *Executor) Execute(ctx context.Context, req Request) {
 		e.executeIntercomStop(req)
 	case "plugin":
 		e.executePlugin(ctx, req)
+	case "wake":
+		e.executeWake(req)
 	default:
 		e.publishError(req.NodeID, fmt.Sprintf("unknown action: %s", req.Action))
 	}
@@ -297,6 +299,42 @@ func (e *Executor) executeASR(ctx context.Context, req Request) {
 		Status:    "success",
 		Text:      text,
 	})
+}
+
+// executeWake switches the wake word of a node (or of every node that has one,
+// node_id "all") on or off, and says so in a "wake_state" event per node.
+func (e *Executor) executeWake(req Request) {
+	if e.Brain == nil {
+		e.publishError(req.NodeID, "no nodes")
+		return
+	}
+	var ids []string
+	if req.NodeID == "all" {
+		for _, n := range e.Brain.ListNodes() {
+			if n.Wake != nil {
+				ids = append(ids, n.NodeID)
+			}
+		}
+	} else {
+		h := e.Brain.GetNodeHandle(req.NodeID)
+		if h == nil {
+			e.publishError(req.NodeID, fmt.Sprintf("unknown node %q", req.NodeID))
+			return
+		}
+		if !h.Config.KWS.Enabled {
+			e.publishError(req.NodeID, "the node has no wake word (kws.enabled is false)")
+			return
+		}
+		ids = []string{req.NodeID}
+	}
+	on := *req.Enabled
+	for _, id := range ids {
+		if h := e.Brain.GetNodeHandle(id); h != nil {
+			h.SetWake(on)
+			log.Printf("[Executor] Wake word on %s: %v\n", id, on)
+			e.Publisher.Publish(Response{Event: "wake_state", NodeID: id, Status: "success", Enabled: &on})
+		}
+	}
 }
 
 func (e *Executor) executeSpeakerID(ctx context.Context, req Request) {
@@ -546,6 +584,10 @@ func (r Request) Validate() error {
 	case "intercom_leave", "intercom_stop":
 		if r.NodeID == "" {
 			return fmt.Errorf("%s requires node_id", r.Action)
+		}
+	case "wake":
+		if r.NodeID == "" || r.Enabled == nil {
+			return fmt.Errorf("wake requires node_id and enabled")
 		}
 	case "plugin":
 		if r.Plugin == "" || r.Command == "" {

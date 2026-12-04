@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gocalis/internal/ai"
 	"gocalis/internal/audio"
@@ -31,7 +32,18 @@ type NodeHandle struct {
 	// so a lower-priority speak waits for an in-progress higher-priority ask
 	// instead of cutting into it. Assigned by RegisterNode.
 	queue *nodeQueue
+	// wakeOff: the wake word was switched off at runtime (the "wake" command).
+	// Not kept across restarts: the node starts with its configuration's.
+	wakeOff atomic.Bool
 }
+
+// WakeOn says whether the node's wake word is on: configured (kws.enabled)
+// and not switched off.
+func (h *NodeHandle) WakeOn() bool { return h.Config.KWS.Enabled && !h.wakeOff.Load() }
+
+// SetWake switches the node's wake word on or off. Off, its detections are
+// ignored: no reply, no chime, no event.
+func (h *NodeHandle) SetWake(on bool) { h.wakeOff.Store(!on) }
 
 // NodeInfo is a read-only snapshot of a registered node for dashboards/APIs.
 type NodeInfo struct {
@@ -40,8 +52,10 @@ type NodeInfo struct {
 	State  string `json:"state"`
 	// Answer is "auto" for a node that is always there (a speaker, a doorbell)
 	// and "call" for one somebody has to answer before anything plays on it.
-	Answer      string `json:"answer"`
-	Diagnostics any    `json:"diagnostics,omitempty"`
+	Answer string `json:"answer"`
+	// Wake: whether its wake word is on; absent on a node without one.
+	Wake        *bool `json:"wake,omitempty"`
+	Diagnostics any   `json:"diagnostics,omitempty"`
 }
 
 // Brain is the central orchestrator for all audio streams / physical devices.
@@ -125,11 +139,17 @@ func (b *Brain) ListNodes() []NodeInfo {
 		if provider, ok := h.Audio.(interface{ Diagnostics() any }); ok && h.Config.Diagnostics.Enabled {
 			diagnostics = provider.Diagnostics()
 		}
+		var wake *bool
+		if h.Config.KWS.Enabled {
+			on := h.WakeOn()
+			wake = &on
+		}
 		infos = append(infos, NodeInfo{
 			NodeID:      h.Node.NodeID,
 			Type:        h.Node.Type,
 			State:       string(h.Node.GetState()),
 			Answer:      h.answer(),
+			Wake:        wake,
 			Diagnostics: diagnostics,
 		})
 	}
