@@ -1,6 +1,10 @@
 package audio
 
-import "math"
+import (
+	"math"
+	"sort"
+	"sync"
+)
 
 // VADLevelDBFS is where the voice activity detector should hear the loudest
 // moment of the wake word. Silero misses speech far below full scale; a
@@ -42,6 +46,24 @@ func VADGain(samples []float32) float64 {
 	return math.Min(MaxVADGain, math.Max(1, math.Pow(10, VADLevelDBFS/20)/loudest))
 }
 
+// NoiseFloorRMS is the RMS level of the quietest tenth of the 32 ms frames
+// of samples: the room between words. A trailing partial frame is ignored.
+func NoiseFloorRMS(samples []float32) float64 {
+	var levels []float64
+	for start := 0; start+vadFrame <= len(samples); start += vadFrame {
+		total := 0.0
+		for _, v := range samples[start : start+vadFrame] {
+			total += float64(v) * float64(v)
+		}
+		levels = append(levels, math.Sqrt(total/vadFrame))
+	}
+	if len(levels) == 0 {
+		return 0
+	}
+	sort.Float64s(levels)
+	return levels[len(levels)/10]
+}
+
 // Amplify writes src raised by gain into dst (grown as needed), clipped to
 // [-1, 1] rather than wrapped, and returns it.
 func Amplify(dst, src []float32, gain float64) []float32 {
@@ -63,11 +85,14 @@ func Amplify(dst, src []float32, gain float64) []float32 {
 }
 
 // Ring keeps the most recent samples of a stream, for audio from before an
-// event (the wake word's pre-roll). It is not safe for concurrent use.
+// event (the wake word's pre-roll), and counts what was written so that what
+// came after the event can be taken too. It is safe for concurrent use.
 type Ring struct {
-	buf  []float32
-	next int
-	full bool
+	mu    sync.Mutex
+	buf   []float32
+	next  int
+	full  bool
+	total int64
 }
 
 // NewRing keeps the last n samples.
@@ -80,6 +105,9 @@ func NewRing(n int) *Ring {
 
 // Write appends samples, overwriting the oldest.
 func (r *Ring) Write(samples []float32) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.total += int64(len(samples))
 	if len(samples) >= len(r.buf) {
 		copy(r.buf, samples[len(samples)-len(r.buf):])
 		r.next, r.full = 0, true
@@ -96,9 +124,34 @@ func (r *Ring) Write(samples []float32) {
 	}
 }
 
+// Total is how many samples were written since the ring was made or reset.
+func (r *Ring) Total() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.total
+}
+
 // Last returns a copy of the most recent n samples (fewer if fewer were
 // written), oldest first.
 func (r *Ring) Last(n int) []float32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last(n)
+}
+
+// Since returns a copy of the samples written after Total was mark, as many
+// of them as the ring still holds. A mark does not survive a Reset.
+func (r *Ring) Since(mark int64) []float32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.total - mark
+	if mark < 0 || n <= 0 || n > r.total {
+		return nil
+	}
+	return r.last(int(min(n, int64(len(r.buf)))))
+}
+
+func (r *Ring) last(n int) []float32 {
 	size := r.next
 	if r.full {
 		size = len(r.buf)
@@ -118,4 +171,8 @@ func (r *Ring) Last(n int) []float32 {
 }
 
 // Reset forgets everything written.
-func (r *Ring) Reset() { r.next, r.full = 0, false }
+func (r *Ring) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.next, r.full, r.total = 0, false, 0
+}

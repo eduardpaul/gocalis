@@ -147,16 +147,16 @@ func (s *Session) Fed() int {
 	return s.fed
 }
 
-// SpeechAfter is how many of the samples fed since capture started, from
-// offset on, the VAD called speech.
-func (s *Session) SpeechAfter(offset int) int {
+// SpeechBetween is how many of the samples fed since capture started, from
+// sample from up to sample to, the VAD called speech.
+func (s *Session) SpeechBetween(from, to int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	total := 0
 	for _, run := range s.speechRuns {
-		start := max(run[0], offset)
-		if run[1] > start {
-			total += run[1] - start
+		start, end := max(run[0], from), min(run[1], to)
+		if end > start {
+			total += end - start
 		}
 	}
 	return total

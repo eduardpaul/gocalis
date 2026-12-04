@@ -30,13 +30,14 @@ func (f *fakeTranscriber) CreateStream() (TranscriptionStream, error) { return n
 func (f *fakeTranscriber) Close()                                     {}
 
 func verifyConfig() config.WakeVerifyConfig {
+	margin := 0.1
 	return config.WakeVerifyConfig{
 		Enabled:          true,
 		Phrases:          map[string][]string{"ALFRED": {"alfred", "alfredo"}},
 		Confusables:      []string{"alfombra", "al frente"},
 		RejectEmpty:      true,
 		MinSimilarity:    0.75,
-		ConfusableMargin: 0.1,
+		ConfusableMargin: &margin,
 		TimeoutSeconds:   0.2,
 	}
 }
@@ -104,14 +105,48 @@ func TestWakeVerifierDefaultsToTheKeywordItself(t *testing.T) {
 }
 
 func TestStripWakeReturnsTheCommand(t *testing.T) {
-	v := NewWakeVerifier(&fakeTranscriber{}, verifyConfig(), "es", 10)
-	got, ok := v.StripWake("ALFRED", "Alfredo, enciende la luz de la cocina.", "es")
+	got, ok := StripWake(verifyConfig(), "ALFRED", "Alfredo, enciende la luz de la cocina.", "es")
 	if !ok || got != "enciende la luz de la cocina." {
 		t.Errorf("StripWake = %q, %v", got, ok)
 	}
+	// With the check disabled the configured phrases still say where the
+	// wake word ends.
+	off := verifyConfig()
+	off.Enabled = false
+	off.Phrases = map[string][]string{"HEY_ALFRED": {"hey alfred", "alfred"}}
+	if got, ok := StripWake(off, "HEY_ALFRED", "Alfredo, enciende la luz.", "es"); !ok || got != "enciende la luz." {
+		t.Errorf("StripWake with the check off = %q, %v", got, ok)
+	}
+	if got, ok := StripWake(config.WakeVerifyConfig{}, "ALFRED", "Alfred apaga todo", "es"); !ok || got != "apaga todo" {
+		t.Errorf("StripWake with no settings = %q, %v", got, ok)
+	}
+}
+
+func TestNilWakeVerifierAccepts(t *testing.T) {
 	var none *WakeVerifier
-	if got, ok := none.StripWake("ALFRED", "Alfred apaga todo", "es"); !ok || got != "apaga todo" {
-		t.Errorf("nil verifier StripWake = %q, %v", got, ok)
+	if v := none.Judge("ALFRED", "pon la alfombra"); !v.Accepted || v.Reason != WakeFailOpen {
+		t.Errorf("nil Judge = %+v", v)
+	}
+	if v := none.Verify(context.Background(), "ALFRED", nil); !v.Accepted {
+		t.Errorf("nil Verify = %+v", v)
+	}
+	_ = none.Config()
+}
+
+func TestConfusableMarginZeroIsKept(t *testing.T) {
+	cfg := verifyConfig()
+	zero := 0.0
+	cfg.ConfusableMargin = &zero
+	if err := cfg.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Margin() != 0 {
+		t.Errorf("confusable_margin 0 became %v", cfg.Margin())
+	}
+	unset := verifyConfig()
+	unset.ConfusableMargin = nil
+	if err := unset.Normalize(); err != nil || unset.Margin() != 0.1 {
+		t.Errorf("unset confusable_margin = %v (%v)", unset.Margin(), err)
 	}
 }
 
@@ -129,7 +164,7 @@ func TestWakeVerifierFindsPhrasesHoweverTheKeywordIsNamed(t *testing.T) {
 			t.Errorf("Judge(%q) refused: %+v", text, got)
 		}
 	}
-	if got, ok := v.StripWake("HEY_ALFRED", "Ey, Alfred, enciende la luz.", "es"); !ok || got != "enciende la luz." {
+	if got, ok := StripWake(cfg, "HEY_ALFRED", "Ey, Alfred, enciende la luz.", "es"); !ok || got != "enciende la luz." {
 		t.Errorf("StripWake = %q, %v", got, ok)
 	}
 }

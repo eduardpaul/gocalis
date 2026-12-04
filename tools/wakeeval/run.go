@@ -528,7 +528,7 @@ func (w *worker) run(s *stream) result {
 		// keep what follows the wake phrase.
 		end, _ := endpoint(w.turnFlags(x, at, plain), at, true)
 		full := w.transcribe(append(append([]float32(nil), pre...), x[at:end]...))
-		r.NewCommand, _ = w.verifier.StripWake(w.cfg.keyword, full, "es")
+		r.NewCommand, _ = ai.StripWake(w.cfg.verify, w.cfg.keyword, full, "es")
 		// Cut at the detection (no pre-roll).
 		r.CutCommand = w.transcribe(x[at:end])
 		// Old: capture opens after the chime and the capture delay.

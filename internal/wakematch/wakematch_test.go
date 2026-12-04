@@ -60,6 +60,11 @@ func TestStripKeepsTheCommandAfterThePhrase(t *testing.T) {
 		{"Alfredo ¿qué hora es?", "¿qué hora es?"},
 		{"eh, Alfred apaga la tele", "apaga la tele"},
 		{"Alfred.", ""},
+		{"Alfred… enciende la luz", "enciende la luz"},
+		{"Alfred — ¡apaga la tele!", "¡apaga la tele!"},
+		// The wake word is said first: a closer match later is the command's.
+		{"Alfre, llama a Alfredo.", "llama a Alfredo."},
+		{"Alfre, dile a Alfred que baje", "dile a Alfred que baje"},
 	}
 	for _, c := range cases {
 		got, ok := Strip(c.text, []string{"alfred"}, "es", 0.7)

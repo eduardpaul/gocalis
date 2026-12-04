@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"gocalis/internal/ai"
@@ -49,11 +50,22 @@ func rejudge(path string, cfg evalConfig) error {
 	if err := sc.Err(); err != nil {
 		return err
 	}
-	if len(cfg.thresholds) == 0 {
-		for th := range thresholds {
-			cfg.thresholds = append(cfg.thresholds, parseTh(th))
+	// Report the thresholds asked for that the run measured; when it
+	// measured none of them (the -thresholds default against a run made
+	// with others), the run's own.
+	var keep []float64
+	for _, th := range cfg.thresholds {
+		if thresholds[thName(th)] {
+			keep = append(keep, th)
 		}
 	}
+	if len(keep) == 0 {
+		for th := range thresholds {
+			keep = append(keep, parseTh(th))
+		}
+		sort.Float64s(keep)
+	}
+	cfg.thresholds = keep
 	report(cfg, all)
 	return nil
 }

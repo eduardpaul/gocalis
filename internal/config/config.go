@@ -453,7 +453,7 @@ type WakeVerifyConfig struct {
 
 	// ConfusableMargin is how much better than the wake phrase a confusable
 	// must match to refuse the detection. Default 0.1.
-	ConfusableMargin float64 `yaml:"confusable_margin"`
+	ConfusableMargin *float64 `yaml:"confusable_margin"`
 
 	// PreRollSeconds is how much audio before the detection is transcribed.
 	// It must hold the whole wake phrase. Default 1.5. The recognizer's time
@@ -536,6 +536,18 @@ func (n *NodeConfig) GetPostSpeechSilenceSeconds(defaultVal float64) float64 {
 	return defaultVal
 }
 
+// defaultConfusableMargin is kws.verify.confusable_margin when unset.
+const defaultConfusableMargin = 0.1
+
+// Margin is how much better than the wake phrase a confusable must match to
+// refuse a detection (confusable_margin, 0.1 when unset).
+func (v WakeVerifyConfig) Margin() float64 {
+	if v.ConfusableMargin == nil {
+		return defaultConfusableMargin
+	}
+	return *v.ConfusableMargin
+}
+
 // Normalize fills in defaults and bounds the verifier's settings.
 func (v *WakeVerifyConfig) Normalize() error {
 	defaults := []struct {
@@ -544,7 +556,6 @@ func (v *WakeVerifyConfig) Normalize() error {
 		name        string
 	}{
 		{&v.MinSimilarity, 0.75, 0.01, 1, "min_similarity"},
-		{&v.ConfusableMargin, 0.1, 0, 1, "confusable_margin"},
 		{&v.PreRollSeconds, 1.5, 0.5, 5, "pre_roll_seconds"},
 		{&v.PostRollSeconds, 0.4, 0.05, 3, "post_roll_seconds"},
 		{&v.TimeoutSeconds, 3, 0.1, 30, "timeout_seconds"},
@@ -556,6 +567,14 @@ func (v *WakeVerifyConfig) Normalize() error {
 		if !validNumber(*d.value, d.lo, d.hi) {
 			return fmt.Errorf("%s must be in [%g,%g]", d.name, d.lo, d.hi)
 		}
+	}
+	// 0 is a margin, not "unset": unset is a missing key.
+	if v.ConfusableMargin == nil {
+		m := defaultConfusableMargin
+		v.ConfusableMargin = &m
+	}
+	if !validNumber(*v.ConfusableMargin, 0, 1) {
+		return fmt.Errorf("confusable_margin must be in [0,1]")
 	}
 	for keyword, phrases := range v.Phrases {
 		if len(phrases) == 0 {

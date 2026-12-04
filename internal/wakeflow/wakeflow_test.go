@@ -34,6 +34,16 @@ func TestSpeechFollows(t *testing.T) {
 	if !SpeechFollows(cmd) {
 		t.Error("a command said straight after the wake word was missed")
 	}
+
+	// Speech after the window is someone who waited for the reply, even when
+	// the decision is taken late (the check ran first).
+	waited := session.New("c", "n")
+	waited.StartContinuation()
+	feed(waited, 1200*time.Millisecond, false)
+	feed(waited, 1000*time.Millisecond, true)
+	if SpeechFollows(waited) {
+		t.Error("speech 1.2 s after the wake word was taken for one breath")
+	}
 }
 
 func TestWaitFed(t *testing.T) {
@@ -72,11 +82,30 @@ func TestGain(t *testing.T) {
 	if g.Get() != 1 {
 		t.Error("Set(1) did not clear the gain")
 	}
+	// A quiet wake word (about -56 dBFS) in a quiet room (about -80 dBFS).
 	quiet := make([]float32, 32000)
 	for i := range quiet {
-		quiet[i] = 0.001 * float32(i%7-3)
+		quiet[i] = 0.0001 * float32(i%2*2-1)
+		if i >= 16000 {
+			quiet[i] = 0.001 * float32(i%7-3)
+		}
 	}
 	if WakeGain(quiet) <= 1 {
-		t.Error("a quiet wake word got no gain")
+		t.Error("a quiet wake word in a quiet room got no gain")
+	}
+}
+
+func TestWakeGainLeavesALoudRoomAlone(t *testing.T) {
+	// A quiet wake word (-50 dBFS peaks) over a television at -45 dBFS: the
+	// gain would raise the television to speech level.
+	x := make([]float32, 24000)
+	for i := range x {
+		x[i] = 0.0056 * float32(i%2*2-1) // about -45 dBFS
+		if i >= 16000 {
+			x[i] += 0.003 * float32(i%3-1)
+		}
+	}
+	if g := WakeGain(x); g > 1.01 {
+		t.Errorf("WakeGain = %.2f over a loud background, want none", g)
 	}
 }

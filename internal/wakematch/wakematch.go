@@ -44,35 +44,58 @@ func Words(text string) []string {
 // Best returns the phrase of phrases that the text holds best, and where. An
 // empty text or no phrases match nothing (Similarity 0).
 func Best(text string, phrases []string, lang string) Match {
+	return search(text, phrases, lang, 0)
+}
+
+// First returns the earliest place in the text that holds one of phrases at
+// least minSimilarity well (the best match starting there), or, when none
+// does, the best match anywhere. A wake word is said first: a closer match
+// later in the text ("Alfre, llama a Alfredo") is part of the command.
+func First(text string, phrases []string, lang string, minSimilarity float64) Match {
+	return search(text, phrases, lang, minSimilarity)
+}
+
+// search is Best when minSimilarity is 0, and First otherwise.
+func search(text string, phrases []string, lang string, minSimilarity float64) Match {
 	words := Words(text)
 	keys := make([]string, len(words))
 	for i, w := range words {
 		keys[i] = Key(w, lang)
 	}
-	var best Match
+	type target struct {
+		phrase, key string
+		maxRun      int
+	}
+	var targets []target
 	for _, phrase := range phrases {
 		pw := Words(phrase)
-		if len(pw) == 0 {
-			continue
-		}
-		target := ""
+		key := ""
 		for _, w := range pw {
-			target += Key(w, lang)
+			key += Key(w, lang)
 		}
-		if target == "" {
-			continue
+		if key != "" {
+			targets = append(targets, target{phrase, key, len(pw) + 1})
 		}
-		maxRun := len(pw) + 1
-		for i := range keys {
+	}
+	var best Match
+	for i := range keys {
+		var here Match // the best match starting at word i
+		for _, t := range targets {
 			span := ""
-			for k := 1; k <= maxRun && i+k <= len(keys); k++ {
+			for k := 1; k <= t.maxRun && i+k <= len(keys); k++ {
 				span += keys[i+k-1]
-				sim := Similarity(span, target)
-				// Prefer the higher similarity; on a tie the shorter, earlier run.
-				if sim > best.Similarity {
-					best = Match{Phrase: phrase, Similarity: sim, Start: i, End: i + k}
+				// Prefer the higher similarity; on a tie the earlier phrase and
+				// the shorter run.
+				if sim := Similarity(span, t.key); sim > here.Similarity {
+					here = Match{Phrase: t.phrase, Similarity: sim, Start: i, End: i + k}
 				}
 			}
+		}
+		if minSimilarity > 0 && here.Similarity >= minSimilarity {
+			return here
+		}
+		if here.Similarity > best.Similarity {
+			best = here
 		}
 	}
 	return best
@@ -83,13 +106,16 @@ func Best(text string, phrases []string, lang string) Match {
 // phrase are dropped too: they were said before the wake word, to someone
 // else. Without a match the text is returned unchanged.
 func Strip(text string, phrases []string, lang string, minSimilarity float64) (string, bool) {
-	m := Best(text, phrases, lang)
+	m := First(text, phrases, lang, minSimilarity)
 	if !m.Found() || m.Similarity < minSimilarity {
 		return strings.TrimSpace(text), false
 	}
 	// Keep the recognizer's own spelling and punctuation for the command by
-	// cutting the original text after the End-th word.
-	return strings.TrimLeft(afterWords(text, m.End), " ,.;:!?-"), true
+	// cutting the original text after the End-th word, and drop what separated
+	// it from the wake phrase (",", "…", "—"), but not an opening "¿" or "¡".
+	return strings.TrimLeftFunc(afterWords(text, m.End), func(r rune) bool {
+		return !isWordRune(r) && r != '¿' && r != '¡'
+	}), true
 }
 
 // afterWords returns the part of text after its first n words, as Words

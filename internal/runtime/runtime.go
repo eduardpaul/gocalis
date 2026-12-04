@@ -28,6 +28,7 @@ import (
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
+	"gocalis/internal/wakematch"
 	"gocalis/internal/webrtc"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/sherpa_onnx"
@@ -172,10 +173,18 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	if prerollSeconds <= 0 {
 		prerollSeconds = 1.5
 	}
+	postrollSeconds := nodeCfg.KWS.Verify.PostRollSeconds
+	if postrollSeconds <= 0 {
+		postrollSeconds = 0.4
+	}
 	// preroll holds the audio the wake word detector last heard: the wake
-	// word itself when it fires. Only the audio path touches it.
-	preroll := audio.NewRing(wakeflow.SecondsToSamples(prerollSeconds))
+	// word itself when it fires. In an intercom call, where there is no follow
+	// capture, it also keeps what comes after the detection for the check.
+	preroll := audio.NewRing(wakeflow.SecondsToSamples(prerollSeconds + postrollSeconds))
 	var vadGain wakeflow.Gain
+	// continuing is set while an ask takes over a one-breath capture: the
+	// state changes it makes do not reset the VAD in the middle of the command.
+	var continuing atomic.Bool
 
 	// Initialize the audio transport (WebRTC/go2rtc or local audio device).
 	var audioNode audionode.AudioNode
@@ -235,6 +244,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		// arrives. follow is a capture from the detection on, for the second
 		// opinion's look past the detection and for a command said in one breath.
 		pre := preroll.Last(wakeflow.SecondsToSamples(prerollSeconds))
+		mark := preroll.Total() // the chunk that fired is written after this
 		var follow *session.Session
 		if !inCall && (verifier != nil || oneBreath) {
 			follow = session.New(fmt.Sprintf("wake-%s-%d", nodeCfg.NodeID, time.Now().UnixNano()), nodeCfg.NodeID)
@@ -266,11 +276,17 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 
 			if verifier != nil {
-				window := pre
+				post := wakeflow.SecondsToSamples(postrollSeconds)
+				var after []float32
 				if follow != nil {
-					wakeflow.WaitFed(wakeCtx, follow, wakeflow.SecondsToSamples(verifier.Config().PostRollSeconds))
-					window = append(append(make([]float32, 0, len(pre)+follow.Fed()), pre...), follow.Snapshot()...)
+					wakeflow.WaitFed(wakeCtx, follow, post)
+					after = follow.Snapshot()
+				} else {
+					// In a call: the audio path keeps writing the ring until the turn.
+					wakeflow.WaitFor(wakeCtx, post, func() int { return int(preroll.Total() - mark) })
+					after = preroll.Since(mark)
 				}
+				window := append(append(make([]float32, 0, len(pre)+len(after)), pre...), after...)
 				verdict := verifier.Verify(wakeCtx, keyword, window)
 				if verdict.Err != nil {
 					log.Printf("[Node:%s] Wake check failed, accepting the detection: %v\n", nodeCfg.NodeID, verdict.Err)
@@ -323,13 +339,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			if nodeCfg.KWS.AutoAsk {
 				func() {
 					log.Printf("[Node:%s] AutoAsk: playing wake reply then listening for the next speech...\n", nodeCfg.NodeID)
-					var continuation *session.Session
-					if followed {
-						log.Printf("[Node:%s] AutoAsk: a command follows the wake word; listening on without a reply.\n", nodeCfg.NodeID)
-						continuation, follow = follow, nil // the ask removes it
-					}
-					result := r.ask.Run(wakeCtx, ask.Config{
-						Continuation:        continuation,
+					askCfg := ask.Config{
 						Preroll:             pre,
 						ContextID:           "autoask-" + nodeCfg.NodeID,
 						NodeID:              nodeCfg.NodeID,
@@ -339,7 +349,34 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 						CaptureDelaySeconds: nodeCfg.GetAutoAskCaptureDelaySeconds(1.5),
 						Priority:            nodeCfg.KWS.Priority,
 						InCall:              inCall,
-					})
+					}
+					var result ask.Result
+					command := ""
+					if followed {
+						log.Printf("[Node:%s] AutoAsk: a command follows the wake word; listening on without a reply.\n", nodeCfg.NodeID)
+						oneBreathCfg := askCfg
+						oneBreathCfg.Continuation, follow = follow, nil // the ask removes it
+						continuing.Store(true)
+						result = r.ask.Run(wakeCtx, oneBreathCfg)
+						continuing.Store(false)
+						if result.Status == "success" {
+							// The turn heard the wake word too: the command is what follows it.
+							var found bool
+							command, found = ai.StripWake(nodeCfg.KWS.Verify, keyword, result.Transcription, r.global.Models.ASR.Language)
+							if !found {
+								log.Printf("[Node:%s] AutoAsk: wake phrase not found in %q; passing it whole.\n", nodeCfg.NodeID, result.Transcription)
+							}
+							if len(wakematch.Words(command)) == 0 {
+								// What followed the wake word was not a command (a cough,
+								// a noise): answer as if they had paused.
+								log.Printf("[Node:%s] AutoAsk: nothing said after the wake word (%q); replying and listening.\n", nodeCfg.NodeID, result.Transcription)
+								followed = false
+							}
+						}
+					}
+					if !followed {
+						result = r.ask.Run(wakeCtx, askCfg)
+					}
 
 					event := protocol.Response{
 						Event:     "wake",
@@ -354,11 +391,6 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 					}
 
 					if followed && result.Status == "success" {
-						// The turn heard the wake word too: the command is what follows it.
-						command, found := verifier.StripWake(keyword, result.Transcription, r.global.Models.ASR.Language)
-						if !found {
-							log.Printf("[Node:%s] AutoAsk: wake phrase not found in %q; passing it whole.\n", nodeCfg.NodeID, result.Transcription)
-						}
 						event.Text = command
 					}
 
@@ -422,9 +454,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// feedSessions runs the VAD on a chunk and hands it, with the VAD's verdict,
 	// to the turns capturing on this node.
 	var gainBuf []float32
-	feedSessions := func(samples []float32) {
+	feedSessions := func(samples []float32, state node.NodeState) {
 		heard := samples
-		if gain := vadGain.Get(); gain != 1 {
+		// The gain is for the speaker the turn listens to: not for the reply,
+		// the chime or the capture delay, when the node hears itself.
+		listening := state == node.StateListening || state == node.StateIntercom
+		if gain := vadGain.Get(); gain != 1 && listening {
 			// Only the VAD's copy is raised; the turns keep the audio as it came.
 			gainBuf = audio.Amplify(gainBuf, samples, gain)
 			heard = gainBuf
@@ -442,7 +477,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		}
 		state := pNode.GetState()
 		if state != previousState {
-			vadGate.Reset()
+			// A one-breath turn moves the node to LISTENING while the command
+			// is still being said: the VAD must not start over in its middle.
+			if !(continuing.Load() && (state == node.StateListening || state == node.StateProcessing)) {
+				vadGate.Reset()
+			}
 			if previousState == node.StateIntercom {
 				intercomGuardUntil = time.Now().Add(intercomTail)
 			}
@@ -483,6 +522,10 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				wakeStream.AcceptAudio(samples)
 				preroll.Write(samples)
 			} else {
+				if nodeCfg.KWS.WakeInCall && wakePending.Load() && !listening {
+					// The wake word's check hears what came after the detection.
+					preroll.Write(samples)
+				}
 				wakeActive = false
 			}
 			if listening {
@@ -490,7 +533,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 					// The VAD last ran before the call, or for an earlier ask.
 					vadGate.Reset()
 				}
-				feedSessions(samples)
+				feedSessions(samples, state)
 			}
 			askInCall = listening
 			return
@@ -529,7 +572,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			wakeActive = false
 		}
 
-		feedSessions(samples)
+		feedSessions(samples, state)
 	})
 
 	// Connect to the transport.

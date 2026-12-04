@@ -360,7 +360,8 @@ Three per-node options under `kws:`, after Home Assistant's Voice Support app
   carries on after the wake word, the turn skips the reply and passes on the
   command said after the wake phrase. Needs `auto_ask`.
 - `vad_gain: true` — the turn's VAD hears a quiet or distant speaker at the
-  wake word's own level (up to x16), so the command's start and end are found.
+  wake word's own level (up to x16, never raising the room's background above
+  -55 dBFS). Off in the sample `config.yaml`: no measurable effect so far.
 
 `tools/wakeeval` measures all three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.

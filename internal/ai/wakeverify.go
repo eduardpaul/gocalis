@@ -67,21 +67,33 @@ func NewWakeVerifier(asr Transcriber, cfg config.WakeVerifyConfig, lang string, 
 	return &WakeVerifier{asr: asr, cfg: cfg, lang: lang, priority: priority}
 }
 
-// Config returns the verifier's settings.
-func (v *WakeVerifier) Config() config.WakeVerifyConfig { return v.cfg }
+// Config returns the verifier's settings (the zero value for a nil one).
+func (v *WakeVerifier) Config() config.WakeVerifyConfig {
+	if v == nil {
+		return config.WakeVerifyConfig{}
+	}
+	return v.cfg
+}
 
 // Phrases are the ways the recognizer may write keyword.
 func (v *WakeVerifier) Phrases(keyword string) []string {
-	if v != nil {
-		if p, ok := v.cfg.Phrases[keyword]; ok {
+	if v == nil {
+		return WakePhrases(config.WakeVerifyConfig{}, keyword)
+	}
+	return WakePhrases(v.cfg, keyword)
+}
+
+// WakePhrases are the ways cfg says the recognizer may write keyword: its
+// phrases entry, or the keyword's own words.
+func WakePhrases(cfg config.WakeVerifyConfig, keyword string) []string {
+	if p, ok := cfg.Phrases[keyword]; ok {
+		return p
+	}
+	// "HEY_ALFRED", "hey alfred" and "▁HE Y ▁A L F RE D" are one keyword.
+	want := DefaultWakePhrase(keyword)
+	for k, p := range cfg.Phrases {
+		if DefaultWakePhrase(k) == want {
 			return p
-		}
-		// "HEY_ALFRED", "hey alfred" and "▁HE Y ▁A L F RE D" are one keyword.
-		want := DefaultWakePhrase(keyword)
-		for k, p := range v.cfg.Phrases {
-			if DefaultWakePhrase(k) == want {
-				return p
-			}
 		}
 	}
 	return []string{DefaultWakePhrase(keyword)}
@@ -116,9 +128,13 @@ func (v *WakeVerifier) Verify(ctx context.Context, keyword string, samples []flo
 	return verdict
 }
 
-// Judge decides from the recognizer's text alone.
+// Judge decides from the recognizer's text alone. A nil verifier accepts.
 func (v *WakeVerifier) Judge(keyword, transcript string) WakeVerdict {
 	verdict := WakeVerdict{Transcript: strings.TrimSpace(transcript)}
+	if v == nil {
+		verdict.Accepted, verdict.Reason = true, WakeFailOpen
+		return verdict
+	}
 	if len(wakematch.Words(transcript)) == 0 {
 		verdict.Reason = WakeEmpty
 		verdict.Accepted = !v.cfg.RejectEmpty
@@ -129,7 +145,7 @@ func (v *WakeVerifier) Judge(keyword, transcript string) WakeVerdict {
 	if len(v.cfg.Confusables) > 0 {
 		rival := wakematch.Best(transcript, v.cfg.Confusables, v.lang)
 		verdict.Rival, verdict.RivalSimilarity = rival.Phrase, rival.Similarity
-		if rival.Similarity > wake.Similarity+v.cfg.ConfusableMargin {
+		if rival.Similarity > wake.Similarity+v.cfg.Margin() {
 			verdict.Reason = WakeConfusable
 			return verdict
 		}
@@ -143,13 +159,13 @@ func (v *WakeVerifier) Judge(keyword, transcript string) WakeVerdict {
 }
 
 // StripWake returns what transcript says after keyword's wake phrase (the
-// command said in one breath with it), and whether the phrase was found.
-// minSimilarity is how well it must match; a nil verifier uses 0.75.
-func (v *WakeVerifier) StripWake(keyword, transcript, lang string) (string, bool) {
-	min := 0.75
-	if v != nil {
-		min = v.cfg.MinSimilarity
-		lang = v.lang
+// command said in one breath with it), and whether the phrase was found, by
+// cfg's phrases and min_similarity (0.75 when unset), whether or not the
+// check itself is enabled.
+func StripWake(cfg config.WakeVerifyConfig, keyword, transcript, lang string) (string, bool) {
+	min := cfg.MinSimilarity
+	if min <= 0 {
+		min = 0.75
 	}
-	return wakematch.Strip(transcript, v.Phrases(keyword), lang, min)
+	return wakematch.Strip(transcript, WakePhrases(cfg, keyword), lang, min)
 }

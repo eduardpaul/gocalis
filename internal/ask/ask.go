@@ -105,16 +105,18 @@ func NewEngine(b *brain.Brain, asr ai.Transcriber, speakerID ai.SpeakerIdentifie
 func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	startedAt := time.Now()
 	timings := make(map[string]time.Duration)
-	if err := cfg.Validate(); err != nil {
-		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
-	}
 	if cfg.Continuation != nil {
+		// The ask owns the continuation from here on, whatever happens.
 		cont := cfg.Continuation
 		defer func() {
 			cont.ToDone()
 			e.Brain.Sessions().Remove(cont)
 		}()
-	} else if cfg.InCall {
+	}
+	if err := cfg.Validate(); err != nil {
+		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
+	}
+	if cfg.Continuation == nil && cfg.InCall {
 		if line := e.Brain.CallLine(cfg.NodeID); line != nil {
 			return e.runInCall(ctx, cfg, line)
 		}
@@ -284,7 +286,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	captured := sess.StopCapture()
 	timings["capture"] = time.Since(captureAt)
 	if continuing && len(captured) > 0 {
-		captured = append(append(make([]float32, 0, len(cfg.Preroll)+len(captured)), cfg.Preroll...), captured...)
+		captured = withPreroll(cfg.Preroll, captured)
 	}
 	if ctx.Err() != nil {
 		if !turn.HungUp() || len(captured) == 0 {
@@ -675,4 +677,18 @@ func waitForEndpoint(ctx context.Context, sess *session.Session, onsetTimeout, s
 		case <-ticker.C:
 		}
 	}
+}
+
+// withPreroll is the audio before a continuation's capture followed by the
+// capture, no longer than the recognizer takes: a capture already at its
+// limit keeps less of the pre-roll, or none.
+func withPreroll(preroll, captured []float32) []float32 {
+	room := 16000*ai.MaxAudioSeconds - len(captured)
+	if room <= 0 {
+		return captured
+	}
+	if len(preroll) > room {
+		preroll = preroll[len(preroll)-room:]
+	}
+	return append(append(make([]float32, 0, len(preroll)+len(captured)), preroll...), captured...)
 }

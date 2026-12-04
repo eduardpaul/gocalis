@@ -19,7 +19,7 @@ kws:
     # timeout_seconds: 3
     # reject_empty: false
   one_breath: true
-  vad_gain: true
+  vad_gain: false   # no measured effect; see "VAD gain" below
 ```
 
 ## What happens on a detection
@@ -95,14 +95,20 @@ least 0.1 s of speech between 0.3 s and 1.0 s after the detection (the wake
 word's own tail is over by 0.3 s), the turn skips the reply, the chime and the
 capture delay and listens on until the speaker pauses. The ASR transcribes the
 pre-roll and the capture together, and the command is the text after the wake
-phrase. Home Assistant measured why the cut should not simply be the
+phrase: after its first good enough match, so "Alfred, llama a Alfredo" keeps
+"llama a Alfredo". Speech that starts later than 1.0 s counts as someone who
+waited for the reply, even when the check made the decision late. If nothing
+is left after the wake phrase (a cough after "Hey Alfred"), the node replies
+and listens as if they had paused. Home Assistant measured why the cut should not simply be the
 detection: the spotter fires as the pause after the wake word ends, so a
 command said straight after it lost its first word 16% of the time. Here the
 ASR hears the whole utterance and the cut is made in the text.
 
 Otherwise (silence after the wake word) the turn runs as before. Needs
 `auto_ask`. A wake word said during an intercom call (`wake_in_call`) always
-takes the usual turn.
+takes the usual turn; its check still hears the `post_roll_seconds` after the
+detection. The wake phrase is cut from the command by `verify.phrases` and
+`verify.min_similarity` even when `verify.enabled` is false.
 
 ### VAD gain (`kws.vad_gain`)
 
@@ -111,7 +117,14 @@ loudest 32 ms of the wake word (in the last 1.2 s of the pre-roll) is at
 -30 dBFS: at least x1, at most x16. Silero misses speech far below full
 scale, and a device without automatic gain control delivers a speaker across
 the room there. Only the VAD's copy is raised: the ASR hears the audio as it
-came. The gain is dropped when the turn ends.
+came. The gain is dropped when the turn ends, applies only while the turn
+listens (not to the reply, the chime or the capture delay, when the node
+hears itself), and is held down so the room's background (the quietest 10% of
+the pre-roll) stays below -55 dBFS: a quiet wake word next to a television
+does not raise the television to speech.
+
+Off in `config.yaml`: it made no measurable difference on the synthesized
+corpus (see Measurements).
 
 Home Assistant's other two endpointing rules are already in gocalis: sherpa's
 Silero wrapper starts speech at a probability of 0.5 and ends it below 0.35

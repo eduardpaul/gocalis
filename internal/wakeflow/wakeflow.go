@@ -47,19 +47,27 @@ func Samples(d time.Duration) int { return int(d.Seconds() * sampleRate) }
 func SecondsToSamples(s float64) int { return int(s * sampleRate) }
 
 // SpeechFollows reports whether follow, capturing since the detection, has
-// heard a command start right after the wake word.
+// heard a command start right after the wake word: speech between FollowSkip
+// and FollowWindow after it. Speech later than that is someone who waited for
+// the reply, however late the decision is taken.
 func SpeechFollows(follow *session.Session) bool {
-	return follow.SpeechAfter(Samples(FollowSkip)) >= Samples(FollowMinSpeech)
+	return follow.SpeechBetween(Samples(FollowSkip), Samples(FollowWindow)) >= Samples(FollowMinSpeech)
 }
 
 // WaitFed blocks until follow has been fed n samples, ctx ends, or audio has
 // stopped arriving (the wall clock has run 1 s past n samples' worth). It
 // reports whether the samples arrived.
 func WaitFed(ctx context.Context, follow *session.Session, n int) bool {
+	return WaitFor(ctx, n, follow.Fed)
+}
+
+// WaitFor is WaitFed for any count of samples heard: it blocks until heard()
+// reaches n, ctx ends, or the wall clock has run 1 s past n samples' worth.
+func WaitFor(ctx context.Context, n int, heard func() int) bool {
 	deadline := time.Now().Add(time.Duration(float64(n)/sampleRate*float64(time.Second)) + time.Second)
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
-	for follow.Fed() < n {
+	for heard() < n {
 		if time.Now().After(deadline) {
 			return false
 		}
@@ -72,13 +80,25 @@ func WaitFed(ctx context.Context, follow *session.Session, n int) bool {
 	return true
 }
 
+// NoiseCeilingDBFS is as loud as the gain may make the room's background
+// (the quietest frames of the pre-roll): a television or a hum raised to
+// speech level would keep a turn from ever hearing silence.
+const NoiseCeilingDBFS = -55.0
+
 // WakeGain is the gain for the VAD during a turn the wake word started,
-// judged from the pre-roll that ends at the detection.
+// judged from the pre-roll that ends at the detection: the wake word's level
+// (its last GainSeconds), held down so the background stays below
+// NoiseCeilingDBFS.
 func WakeGain(preroll []float32) float64 {
-	if n := SecondsToSamples(GainSeconds); len(preroll) > n {
-		preroll = preroll[len(preroll)-n:]
+	wake := preroll
+	if n := SecondsToSamples(GainSeconds); len(wake) > n {
+		wake = wake[len(wake)-n:]
 	}
-	return audio.VADGain(preroll)
+	g := audio.VADGain(wake)
+	if floor := audio.NoiseFloorRMS(preroll); floor > 0 {
+		g = math.Min(g, math.Max(1, math.Pow(10, NoiseCeilingDBFS/20)/floor))
+	}
+	return g
 }
 
 // Gain is the gain the VAD hears a node's audio at, safe for concurrent use:

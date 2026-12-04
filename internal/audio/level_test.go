@@ -83,3 +83,40 @@ func equal(a, b []float32) bool {
 	}
 	return true
 }
+
+func TestRingSinceIsWhatCameAfterAMark(t *testing.T) {
+	r := NewRing(4)
+	r.Write([]float32{1, 2, 3})
+	mark := r.Total()
+	if got := r.Since(mark); len(got) != 0 {
+		t.Fatalf("Since(now) = %v", got)
+	}
+	r.Write([]float32{4, 5})
+	if got := r.Since(mark); !equal(got, []float32{4, 5}) {
+		t.Fatalf("Since = %v", got)
+	}
+	r.Write([]float32{6, 7, 8, 9})
+	if got := r.Since(mark); !equal(got, []float32{6, 7, 8, 9}) {
+		t.Fatalf("Since beyond capacity = %v, want the newest the ring holds", got)
+	}
+	r.Reset()
+	if r.Total() != 0 {
+		t.Fatal("Reset kept the count")
+	}
+}
+
+func TestNoiseFloorRMSIsTheQuietFrames(t *testing.T) {
+	x := make([]float32, 512*20)
+	for i := range x {
+		x[i] = 0.001
+		if i >= 512*10 {
+			x[i] = 0.5 // ten loud frames: the speech
+		}
+	}
+	if got := NoiseFloorRMS(x); got < 0.0009 || got > 0.0011 {
+		t.Errorf("NoiseFloorRMS = %v, want the quiet frames' 0.001", got)
+	}
+	if NoiseFloorRMS(x[:100]) != 0 {
+		t.Error("no full frame should give 0")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"gocalis/internal/ai"
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
@@ -77,3 +78,34 @@ func TestContinuationListensOnWithoutAPrompt(t *testing.T) {
 type errorPromptNotExpected struct{}
 
 func (errorPromptNotExpected) Error() string { return "the prompt must not be synthesized" }
+
+// A continuation handed to an ask that is refused is still removed: it must
+// not keep the node "listening" for good.
+func TestContinuationIsRemovedWhenTheAskIsRefused(t *testing.T) {
+	b := brain.New(testTTS{})
+	e := NewEngine(b, &testASR{}, nil, config.SpeakerIDConfig{})
+	follow := session.New("wake", "test")
+	follow.StartContinuation()
+	b.Sessions().Add(follow)
+	result := e.Run(context.Background(), Config{NodeID: "test", Continuation: follow, CaptureDelaySeconds: -1})
+	if result.Status != "error" {
+		t.Fatalf("result = %+v, want a refused ask", result)
+	}
+	if b.Sessions().ActiveCount("test") != 0 {
+		t.Error("the refused ask left the continuation in the registry")
+	}
+}
+
+func TestWithPrerollStaysWithinTheRecognizersLimit(t *testing.T) {
+	limit := 16000 * ai.MaxAudioSeconds
+	pre := []float32{1, 2, 3}
+	if got := withPreroll(pre, make([]float32, 10)); len(got) != 13 || got[0] != 1 {
+		t.Errorf("short capture: %d samples, first %v", len(got), got[0])
+	}
+	if got := withPreroll(pre, make([]float32, limit-2)); len(got) != limit || got[0] != 2 {
+		t.Errorf("near the limit: %d samples, first %v; want %d, the newest pre-roll", len(got), got[0], limit)
+	}
+	if got := withPreroll(pre, make([]float32, limit)); len(got) != limit {
+		t.Errorf("at the limit: %d samples", len(got))
+	}
+}
