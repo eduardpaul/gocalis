@@ -11,6 +11,10 @@ word's level.
 
 ### Several spellings per wake word in `keywords.txt`
 
+**Done:** [`keywords.txt`](../keywords.txt) holds the five spellings below that
+fired (L0, L1, L2, L3 and "alfred" alone), and both nodes use it: 44.9% of
+wake words caught. Still to do: confirm on the household's recordings.
+
 The spotter (`sherpa-onnx-kws-zipformer-gigaspeech-3.3M`) is an English model.
 A Spanish speaker's "Hey Alfred" is not the English one, and the measurements in
 [wake-word.md](wake-word.md) show the spotter is the weakest stage: it misses a
