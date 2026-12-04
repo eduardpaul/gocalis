@@ -280,6 +280,9 @@ func buildStreams(cfg evalConfig, clips []clip) []stream {
 		}
 		for _, c := range byKind["wake"] {
 			cmds := cmdByVoice[c.Voice]
+			if len(cmds) == 0 {
+				continue // a corpus generated without this voice's commands
+			}
 			cmd := cmds[rng.Intn(len(cmds))]
 			// The command comes 2 s after the wake word: after the reply.
 			x, m := place([][]float32{c.samples, cmd.samples}, []float64{1.0, 2.0, 2.5})

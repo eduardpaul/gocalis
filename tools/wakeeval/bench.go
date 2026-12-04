@@ -26,6 +26,9 @@ func bench(corpus, asrDir string, threads int) error {
 			break
 		}
 	}
+	if len(speechAudio) < rate {
+		return fmt.Errorf("%s has less than 1 s of speech clips to time the recognizer on", corpus)
+	}
 	asr, err := ai.NewTranscriber(config.ASRConfig{Engine: "moonshine", Language: "es",
 		Encoder: asrDir + "/encoder_model.ort", Decoder: asrDir + "/decoder_model_merged.ort", Tokens: asrDir + "/tokens.txt"}, threads)
 	if err != nil {
