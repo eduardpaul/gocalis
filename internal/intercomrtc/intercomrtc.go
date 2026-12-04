@@ -388,10 +388,32 @@ func (p *Peer) Send(msg []byte) {
 // call, or the peer closed.
 func (p *Peer) Drained() <-chan struct{} { return p.drained }
 
-// Close ends the connection.
+// Close ends the connection, once what was sent on the data channel has been
+// delivered (at most flushTimeout).
 func (p *Peer) Close() {
 	p.closeOnce.Do(func() {
 		p.cancel()
+		p.flush()
 		_ = p.pc.Close()
 	})
+}
+
+// flushTimeout bounds how long Close waits for the data channel to deliver
+// what was sent on it.
+const flushTimeout = time.Second
+
+// flush waits until the remote has acknowledged everything sent on the data
+// channel (the last event of a call is sent just before the connection
+// closes, and closing drops what is still queued), or flushTimeout passes.
+func (p *Peer) flush() {
+	p.dcMu.Lock()
+	dc := p.dc
+	p.dcMu.Unlock()
+	if dc == nil {
+		return
+	}
+	deadline := time.Now().Add(flushTimeout)
+	for dc.ReadyState() == webrtc.DataChannelStateOpen && dc.BufferedAmount() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 }

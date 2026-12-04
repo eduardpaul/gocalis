@@ -3,6 +3,7 @@ package intercomrtc
 import (
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -445,4 +446,36 @@ func TestNewOffersICETCP(t *testing.T) {
 	if !strings.Contains(answer, " tcp ") || !strings.Contains(answer, "tcptype passive") || !strings.Contains(answer, " "+ip+" "+strconv.Itoa(port)+" typ host") {
 		t.Fatalf("the answer has no passive TCP candidate on %s:%d:\n%s", ip, port, answer)
 	}
+}
+
+// TestCloseDeliversWhatWasSent verifies a message sent on the data channel
+// right before the peer closes reaches the app: the last event of a call
+// (intercom_ended) is sent just before its connection closes.
+func TestCloseDeliversWhatWasSent(t *testing.T) {
+	transport, err := newTransport([]config.ICEServer{}, loopback(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := intercom.NewEngine(brain.New(nil), config.IntercomConfig{}, func(intercom.Event) {}, nil)
+	t.Cleanup(engine.Shutdown)
+	opened := make(chan struct{})
+	a := newApp(t)
+	peer, answer, err := transport.Open(a.offer(t, false), engine.NewRemote(nil), Hooks{ChannelOpen: func() { close(opened) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.answer(t, answer)
+	select {
+	case <-opened:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the data channel did not open")
+	}
+	last := `{"event":"intercom_ended","reason":"stopped"}`
+	peer.Send([]byte(last))
+	peer.Close()
+	waitFor(t, "the last message", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return slices.Contains(a.got, last)
+	})
 }
