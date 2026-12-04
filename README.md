@@ -353,12 +353,17 @@ Three per-node options under `kws:`, after Home Assistant's Voice Support app
 ([details and measurements](docs/wake-word.md)):
 
 - `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
-  detection, and the detection stands only if the text holds the wake phrase
-  (compared by sound, so "Ey, Alfred" or "Alfredo" count for "Hey Alfred"). A refusal
-  raises `wake_rejected`. Any failure or timeout accepts the detection.
-- `one_breath: true` — "Hey Alfred, enciende la luz" without a pause: when speech
-  carries on after the wake word, the turn skips the reply and passes on the
-  command said after the wake phrase. Needs `auto_ask`.
+  detection and the 0.4 s after it (`pre_roll_seconds`, `post_roll_seconds`),
+  and the detection stands only if the text holds the wake phrase (compared by
+  sound, so "Ey, Ambrosio" or "ambrosio" count for "Hey Ambrosio"). A refusal
+  raises `wake_rejected`. Any failure or timeout accepts the detection. Every
+  entry of `verify.phrases` and `verify.confusables` must have a word to match:
+  the configuration refuses `""`, punctuation alone or a lone silent letter.
+- `one_breath: true` — "Hey Ambrosio, enciende la luz" without a pause: when
+  speech carries on after the wake word, the turn skips the reply and passes on
+  the command said after the wake phrase. Needs `auto_ask`. The `wake` event's
+  `text` is then the command alone, while its `recording` (`auto_ask_record`)
+  holds everything from the pre-roll on: the wake word and what came before it.
 - `vad_gain: true` — the turn's VAD hears a quiet or distant speaker at the
   wake word's own level (up to x16, never raising the room's background above
   -55 dBFS). Off in the sample `config.yaml`: no measurable effect so far.
@@ -577,7 +582,7 @@ a call does not put a node out of the assistant's reach.
   Saying it starts the node's usual wake turn inside the call, as an ask with
   `call_mode: "node"`: the node is set aside, hears the listening chime, says
   its command, and is back in the call while the command is transcribed. The
-  `wake` event then carries `in_call: true`, so a flow can tell "Alfred, cuelga"
+  `wake` event then carries `in_call: true`, so a flow can tell "Ambrosio, cuelga"
   said in a call (and answer it with `intercom_stop` or `intercom_leave`) from
   an ordinary command. The others still hear the wake word itself: the node is
   set aside once it has been recognised.

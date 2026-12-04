@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"gocalis/internal/wakematch"
 )
 
 // Config holds the main application configuration.
@@ -584,6 +586,34 @@ func (v *WakeVerifyConfig) Normalize() error {
 	return nil
 }
 
+// CheckPhrases rejects a wake phrase or confusable that has nothing to match
+// in lang: no words ("", "¡!"), or only letters the language does not sound
+// ("h" in Spanish). The matcher would skip it, so a keyword whose phrases
+// are all such would refuse every wake word without saying why.
+func (v WakeVerifyConfig) CheckPhrases(lang string) error {
+	sounds := func(phrase string) bool {
+		for _, w := range wakematch.Words(phrase) {
+			if wakematch.Key(w, lang) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for keyword, phrases := range v.Phrases {
+		for _, p := range phrases {
+			if !sounds(p) {
+				return fmt.Errorf("phrases for %q: %q has no word to match", keyword, p)
+			}
+		}
+	}
+	for _, p := range v.Confusables {
+		if !sounds(p) {
+			return fmt.Errorf("confusables: %q has no word to match", p)
+		}
+	}
+	return nil
+}
+
 func (c *Config) normalizeAndValidate() error {
 	if c.GlobalNumThreads == 0 {
 		c.GlobalNumThreads = 4
@@ -707,6 +737,9 @@ func (c *Config) normalizeAndValidate() error {
 			return fmt.Errorf("node %s: invalid ask duration", n.NodeID)
 		}
 		if err := n.KWS.Verify.Normalize(); err != nil {
+			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
+		}
+		if err := n.KWS.Verify.CheckPhrases(c.Models.ASR.Language); err != nil {
 			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
 		}
 		for _, text := range n.KWS.WakeResponses {

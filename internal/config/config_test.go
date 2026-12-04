@@ -274,3 +274,24 @@ func TestICETCPPortAndIPs(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeVerifyPhrasesMustHaveWords(t *testing.T) {
+	node := func(verify string) string {
+		return minimalConfig + "    kws:\n      verify:\n        enabled: true\n" + verify
+	}
+	if _, err := loadText(t, node("        phrases:\n          AMBROSIO: [\"hey ambrosio\", \"ella en procio\"]\n        confusables: [\"ambrosía\"]\n")); err != nil {
+		t.Fatalf("valid phrases refused: %v", err)
+	}
+	for name, verify := range map[string]string{
+		"empty phrase":       "        phrases:\n          AMBROSIO: [\"\"]\n",
+		"punctuation only":   "        phrases:\n          AMBROSIO: [\"hey ambrosio\", \"¡!\"]\n",
+		"silent letter only": "        phrases:\n          AMBROSIO: [\"h\"]\n",
+		"empty confusable":   "        confusables: [\" \"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadText(t, node(verify)); err == nil {
+				t.Fatal("a phrase with no word to match was accepted")
+			}
+		})
+	}
+}
