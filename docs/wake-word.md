@@ -138,7 +138,13 @@ go run ./tools/wakeeval gen -tts ./models/sherpa-onnx-supertonic-3-tts-int8-2026
 go run ./tools/wakeeval run -corpus ./wakeeval-corpus -out wakeeval-results.jsonl
 go run ./tools/wakeeval run -rejudge wakeeval-results.jsonl -min-similarity 0.7 -confusables "alfombra,al frente"
 go run ./tools/wakeeval bench -corpus ./wakeeval-corpus
+go run ./tools/wakeeval probe -corpus ./wakeeval-corpus -keywords spellings.txt -thresholds 0.25,0.15 [-agc] [-asr-spotter]
 ```
+
+`probe` runs the spotter alone, fast, to compare keywords file spellings
+(one a line, the first being the baseline), thresholds, an automatic gain in
+front of the spotter, and the recognizer used as the spotter instead
+([roadmap](roadmap.md)).
 
 `gen` speaks every phrase of `tools/wakeeval/corpus.go` in each of the 10
 Supertonic voices. `run` places them in four rooms, from a close talker in a

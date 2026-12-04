@@ -25,7 +25,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|bench [flags]")
+		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|probe|bench [flags]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -109,8 +109,48 @@ func main() {
 		if err := evaluate(ecfg); err != nil {
 			log.Fatal(err)
 		}
+	case "probe":
+		fs := flag.NewFlagSet("probe", flag.ExitOnError)
+		corpus := fs.String("corpus", "./wakeeval-corpus", "corpus directory")
+		kws := fs.String("kws", "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01", "KWS model directory")
+		asr := fs.String("asr", "./models/sherpa-onnx-moonshine-base-es-quantized-2026-02-27", "Moonshine model directory")
+		vad := fs.String("vad", "./models/silero_vad.onnx", "Silero VAD model")
+		lines := fs.String("keywords", "", "keywords file to try, one spelling a line; the first is the baseline (default: the -keyword line alone)")
+		keyword := fs.String("keyword", "▁HE Y ▁A L F RE D @HEY_ALFRED", "the baseline keywords file line, without -keywords")
+		thresholds := fs.String("thresholds", "0.25", "spotter thresholds")
+		agcOn := fs.Bool("agc", false, "put an automatic gain in front of the spotter")
+		asrSpotter := fs.Bool("asr-spotter", false, "also try the recognizer as the spotter (slow: runs it on all speech)")
+		phrases := fs.String("phrases", "hey alfred,alfred", "accepted spellings of the wake word, for -asr-spotter")
+		workers := fs.Int("workers", runtime.NumCPU(), "parallel workers")
+		limit := fs.Int("limit", 0, "evaluate an even subset of this many streams")
+		_ = fs.Parse(os.Args[2:])
+		pc := probeConfig{corpus: *corpus, kwsDir: *kws, asrDir: *asr, vadPath: *vad, agc: *agcOn,
+			asrSpotter: *asrSpotter, phrases: split(*phrases), workers: *workers, limit: *limit}
+		if *lines != "" {
+			data, err := os.ReadFile(*lines)
+			if err != nil {
+				log.Fatal(err)
+			}
+			for _, l := range strings.Split(string(data), "\n") {
+				if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+					pc.lines = append(pc.lines, l)
+				}
+			}
+		} else {
+			pc.lines = []string{*keyword}
+		}
+		for _, s := range split(*thresholds) {
+			th, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				log.Fatal(err)
+			}
+			pc.thresholds = append(pc.thresholds, th)
+		}
+		if err := probe(pc); err != nil {
+			log.Fatal(err)
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|bench [flags]")
+		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|probe|bench [flags]")
 		os.Exit(2)
 	}
 }

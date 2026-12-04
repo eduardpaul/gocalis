@@ -30,10 +30,47 @@ boost and threshold, under one label:
 ▁HE Y ▁A L F R E D :2.0 #0.20 @HEY_ALFRED
 ```
 
-Generate candidate spellings from how Spanish speakers say the word, then pick
-them with `tools/wakeeval` (its `-keyword` flag takes a keywords file line). Because the
-second opinion now refuses what the spotter wrongly fires on, the spotter can
-be made more eager than before.
+`wakeeval probe` runs the spotter alone over the corpus with a keywords file
+of spellings, each labelled so it reports which one fired. First results
+(threshold 0.25, 3100 streams, synthesized voices):
+
+| spotter | wake words caught | near misses fired | other speech fired |
+|---|---|---|---|
+| `▁HE Y ▁A L F RE D` alone (today) | 21.9% | 0% | 0% |
+| + `▁HE ▁A L F RE D`, `▁A ▁A L F RE D` and 6 more | 32.9% | 0% | 0% |
+| + `▁A L F RE D` ("alfred" alone) | 44.9% | 1.8% | 0% |
+| the same, with an automatic gain in front (`-agc`) | 56.5% | 2.4% | 0% |
+
+The near misses "alfred" alone fires on ("Mira al frente", "El alférez") are
+ones the recognizer's check refuses, except "Al freír el huevo". A boost of
+`:2.0` on every line added nothing. The gain helped quiet and faint speakers
+(faint 29% -> 79%) and cost a little in noise (39% -> 37%); it belongs where a
+node's audio has no AGC of its own. The spellings were picked on the same
+synthesized voices they were measured on: confirm them on the household's
+recordings before relying on the numbers.
+
+### Or: the recognizer as the spotter
+
+`wakeeval probe -asr-spotter` drops the English spotter: every time the VAD
+hears speech, Moonshine transcribes its first 2.5 s and `wakematch` looks for
+the wake phrase. On a fifth of the corpus it caught 55.3% of wake words
+against the spotter's 21.2% on the same streams (noisy 62% vs 12%, far 26% vs
+0%), with no false fires on 450 negatives. The costs: the recognizer runs on
+all speech in the room, not only after a detection (about 0.6 s of 4 threads
+per utterance, so a television keeps it busy), and the answer comes when the
+utterance pauses or 2.5 s into it, plus the recognizer's time, instead of as
+the wake word ends. A hybrid keeps the spotter, with its spellings, for the
+fast path and runs the recognizer on utterances the spotter did not fire on,
+within a CPU budget per node.
+
+### Or: a wake word model trained for "Hey Alfred"
+
+openWakeWord and microWakeWord train a small model for one wake word from
+synthesized speech, and community tools train them in Spanish. It would need
+its own inference in Go (openWakeWord is three ONNX models: mel spectrogram,
+speech embedding, classifier), training data from voices other than the
+Supertonic ones `wakeeval` measures with, and real recordings to check it.
+The most work of the three, and the only one that is a model of this wake word.
 
 ### Recordings of the household as the test set
 
