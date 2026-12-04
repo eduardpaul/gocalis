@@ -4,7 +4,7 @@ This project implements a Go-based local Speech/AI Service proxy utilizing the *
 
 It exposes four main speech modules decoupled behind clear interfaces:
 - **TTS (Text-to-Speech)**: High-quality **VITS** or **Supertonic 3** voice models, backed by an **internal sequential worker queue** to prevent CPU thrashing.
-- **ASR (Automatic Speech Recognition)**: Quantized **Whisper Tiny** or **Moonshine** speech-to-text models.
+- **ASR (Automatic Speech Recognition)**: Quantized **Whisper Tiny**, **Moonshine** or **NeMo FastConformer transducer** speech-to-text models.
 - **Wake Word (Keyword Spotting)**: Streaming **Sherpa-ONNX KWS** keyword spotter, configured per node via `config.yaml`.
 - **Speaker ID (Speaker Identification/Verification)**: Local speaker biometric fingerprinting using **WeSpeaker CAM++** embedding models.
 
@@ -337,7 +337,7 @@ cp -r web/dist/. internal/webserver/dist/
 
 ## Configuration and command contracts
 
-Configuration rejects unknown YAML fields, duplicate node IDs and invalid durations, rates and URLs. ASR explicitly selects `models.asr.engine: whisper` or `moonshine`; Moonshine uses a merged decoder. Whisper uses `models.asr.language` (default `es`). TTS selects `supertonic` with `model_dir`, or `vits` with `model`, `tokens` and `data_dir`. There is no filename-based engine detection.
+Configuration rejects unknown YAML fields, duplicate node IDs and invalid durations, rates and URLs. ASR explicitly selects `models.asr.engine: whisper`, `moonshine` or `nemo_transducer`; Moonshine uses a merged decoder. Whisper uses `models.asr.language` (default `es`). `nemo_transducer` runs a NeMo FastConformer transducer (for Spanish, `sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8` from sherpa-onnx's `asr-models` release) and needs `encoder`, `decoder`, `joiner` and `tokens`; the model is single-language, so it ignores `models.asr.language`, which the wake word check still uses. On a Raspberry Pi 5 it decodes a 2–3 s Spanish command in about 0.15 s, against 3–4 s for Moonshine base-es, with the same or better accuracy. Its text has capitals and punctuation, which the wake word check ignores. TTS selects `supertonic` with `model_dir`, or `vits` with `model`, `tokens` and `data_dir`. There is no filename-based engine detection.
 
 The speaker challenge key is `challenge_init_prompt`. Local capture is mono 16 kHz. Unused `channels`, `chunk_size`, `rtsp_url` and `codec` configuration keys have been removed. `auto_ask_capture_delay_seconds: 0` disables the delay; use `1.5` for the supplied half-duplex doorbell configuration, or `-1` to select the runtime default.
 

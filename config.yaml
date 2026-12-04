@@ -29,6 +29,14 @@ models:
     encoder: "./models/sherpa-onnx-moonshine-base-es-quantized-2026-02-27/encoder_model.ort"
     decoder: "./models/sherpa-onnx-moonshine-base-es-quantized-2026-02-27/decoder_model_merged.ort"
     tokens: "./models/sherpa-onnx-moonshine-base-es-quantized-2026-02-27/tokens.txt"
+    # NeMo FastConformer transducer (Spanish): ~0.15 s for a 2-3 s command
+    # on a Raspberry Pi 5, against 3-4 s for Moonshine base-es. It needs a
+    # joiner and ignores language (one language per model).
+    # engine: "nemo_transducer"
+    # encoder: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/encoder.int8.onnx"
+    # decoder: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/decoder.int8.onnx"
+    # joiner: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/joiner.int8.onnx"
+    # tokens: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/tokens.txt"
   speaker_id:
     model: "./models/wespeaker_en_voxceleb_CAM++.onnx"
     embeddings_dir: "./models/known_speakers/"

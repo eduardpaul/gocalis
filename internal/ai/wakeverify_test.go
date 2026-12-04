@@ -122,6 +122,29 @@ func TestStripWakeReturnsTheCommand(t *testing.T) {
 	}
 }
 
+// The NeMo transducer writes capitals and punctuation ("Hey Ambrosio apaga la
+// televisión."); the check and the command it passes on work as they do for
+// Moonshine's punctuated text.
+func TestWakeVerifierReadsCapitalizedPunctuatedTranscripts(t *testing.T) {
+	cfg := config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"AMBROSIO": {"hey ambrosio", "ambrosio"}}, Confusables: []string{"ambrosía"}}
+	v := NewWakeVerifier(&fakeTranscriber{}, cfg, "es", 10)
+	if got := v.Judge("AMBROSIO", "Hey Ambrosio."); !got.Accepted || got.Reason != WakeMatch {
+		t.Errorf("Judge(Hey Ambrosio.) = %+v", got)
+	}
+	if got := v.Judge("AMBROSIO", "¿Me pasas la Ambrosía?"); got.Accepted {
+		t.Errorf("Judge(¿Me pasas la Ambrosía?) = %+v", got)
+	}
+	for text, want := range map[string]string{
+		"Hey Ambrosio apaga la televisión.":   "apaga la televisión.",
+		"Hey, Ambrosio. ¿Qué hora es?":        "¿Qué hora es?",
+		"AMBROSIO, enciende la luz del baño.": "enciende la luz del baño.",
+	} {
+		if got, ok := StripWake(cfg, "AMBROSIO", text, "es"); !ok || got != want {
+			t.Errorf("StripWake(%q) = %q, %v; want %q", text, got, ok, want)
+		}
+	}
+}
+
 func TestNilWakeVerifierAccepts(t *testing.T) {
 	var none *WakeVerifier
 	if v := none.Judge("ALFRED", "pon la alfombra"); !v.Accepted || v.Reason != WakeFailOpen {

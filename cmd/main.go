@@ -119,7 +119,7 @@ func main() {
 	}
 	defer ttsEngine.Close()
 
-	// 2. Initialize ASR Transcriber (Whisper or Moonshine from config)
+	// 2. Initialize ASR Transcriber (Whisper, Moonshine or NeMo transducer, from config)
 	log.Println("Loading ASR Engine...")
 	asrEngine, err := ai.NewTranscriber(cfg.Models.ASR, threadsPerModel)
 	if err != nil {
