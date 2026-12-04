@@ -404,9 +404,77 @@ type KWSConfig struct {
 	// the assistant through that speaker.
 	WakeInCall bool `yaml:"wake_in_call"`
 
+	// Verify is the wake word's second opinion: the recognizer transcribes the
+	// audio around each detection and the detection stands only if the text
+	// holds the wake phrase. Off unless enabled.
+	Verify WakeVerifyConfig `yaml:"verify"`
+
+	// OneBreath lets a command follow the wake word without a pause ("Hey
+	// Alfred, enciende la luz"). When speech carries on after the detection, the
+	// AutoAsk turn skips its reply and chime and keeps listening from the
+	// wake word on; the command is what the recognizer wrote after the wake
+	// phrase. Needs auto_ask.
+	OneBreath bool `yaml:"one_breath"`
+
+	// VADGain raises what the voice activity detector hears during a turn the
+	// wake word started, to the wake word's own level (its loudest 32 ms
+	// brought to -30 dBFS, at most 16x; never lowered). A quiet or distant
+	// speaker on a device without automatic gain control is otherwise heard
+	// too late or not at all. Only the detector's copy is raised: what the
+	// recognizer hears is unchanged.
+	VADGain bool `yaml:"vad_gain"`
+
 	Priority      int      `yaml:"priority"`
 	WakeResponses []string `yaml:"wake_responses"`
 	NumThreads    int      `yaml:"num_threads"`
+}
+
+// WakeVerifyConfig configures the recognizer's second opinion on the wake
+// word (kws.verify).
+type WakeVerifyConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	// Phrases maps a keyword, as the spotter reports it (the @label of its
+	// keywords file line, or its text), to the ways the recognizer may write
+	// it. A keyword not listed is matched as its own lower-cased text. List
+	// every spelling a speaker's accent or the recognizer produces: a phrase
+	// missing here is a real wake word refused.
+	Phrases map[string][]string `yaml:"phrases"`
+
+	// Confusables are phrases that must not count as the wake word. The
+	// detection is refused when one of them matches the text clearly better
+	// than the wake phrase does. Leave out anything your own way of saying
+	// the wake word may be written as.
+	Confusables []string `yaml:"confusables"`
+
+	// MinSimilarity is how closely (0..1, phonetic edit distance) the text
+	// must hold a wake phrase. Default 0.75.
+	MinSimilarity float64 `yaml:"min_similarity"`
+
+	// ConfusableMargin is how much better than the wake phrase a confusable
+	// must match to refuse the detection. Default 0.1.
+	ConfusableMargin *float64 `yaml:"confusable_margin"`
+
+	// PreRollSeconds is how much audio before the detection is transcribed.
+	// It must hold the whole wake phrase. Default 1.5. The recognizer's time
+	// grows with the window (Moonshine base: ~0.25 s a call plus ~0.4 s per
+	// second of speech on 4 threads of a small x86 VM).
+	PreRollSeconds float64 `yaml:"pre_roll_seconds"`
+
+	// PostRollSeconds is how much audio after the detection is transcribed
+	// with it: the spotter can fire before the last sound is over. Default 0.4.
+	PostRollSeconds float64 `yaml:"post_roll_seconds"`
+
+	// TimeoutSeconds bounds the check. A check that does not finish in time,
+	// or fails, accepts the detection: a device that no longer answers its
+	// name is worse than one that sometimes answers the television.
+	// Default 3.
+	TimeoutSeconds float64 `yaml:"timeout_seconds"`
+
+	// RejectEmpty refuses a detection when the recognizer wrote nothing at
+	// all. Off by default: on the evaluation corpus Moonshine wrote nothing
+	// for 11% of real "Hey Alfred"s said alone, and for 0.3% of other speech.
+	RejectEmpty bool `yaml:"reject_empty"`
 }
 
 // LoadConfig reads and parses a YAML configuration file.
@@ -466,6 +534,54 @@ func (n *NodeConfig) GetPostSpeechSilenceSeconds(defaultVal float64) float64 {
 		return n.KWS.PostSpeechSilenceSeconds
 	}
 	return defaultVal
+}
+
+// defaultConfusableMargin is kws.verify.confusable_margin when unset.
+const defaultConfusableMargin = 0.1
+
+// Margin is how much better than the wake phrase a confusable must match to
+// refuse a detection (confusable_margin, 0.1 when unset).
+func (v WakeVerifyConfig) Margin() float64 {
+	if v.ConfusableMargin == nil {
+		return defaultConfusableMargin
+	}
+	return *v.ConfusableMargin
+}
+
+// Normalize fills in defaults and bounds the verifier's settings.
+func (v *WakeVerifyConfig) Normalize() error {
+	defaults := []struct {
+		value       *float64
+		def, lo, hi float64
+		name        string
+	}{
+		{&v.MinSimilarity, 0.75, 0.01, 1, "min_similarity"},
+		{&v.PreRollSeconds, 1.5, 0.5, 5, "pre_roll_seconds"},
+		{&v.PostRollSeconds, 0.4, 0.05, 3, "post_roll_seconds"},
+		{&v.TimeoutSeconds, 3, 0.1, 30, "timeout_seconds"},
+	}
+	for _, d := range defaults {
+		if *d.value == 0 {
+			*d.value = d.def
+		}
+		if !validNumber(*d.value, d.lo, d.hi) {
+			return fmt.Errorf("%s must be in [%g,%g]", d.name, d.lo, d.hi)
+		}
+	}
+	// 0 is a margin, not "unset": unset is a missing key.
+	if v.ConfusableMargin == nil {
+		m := defaultConfusableMargin
+		v.ConfusableMargin = &m
+	}
+	if !validNumber(*v.ConfusableMargin, 0, 1) {
+		return fmt.Errorf("confusable_margin must be in [0,1]")
+	}
+	for keyword, phrases := range v.Phrases {
+		if len(phrases) == 0 {
+			return fmt.Errorf("phrases for %q are empty", keyword)
+		}
+	}
+	return nil
 }
 
 func (c *Config) normalizeAndValidate() error {
@@ -589,6 +705,9 @@ func (c *Config) normalizeAndValidate() error {
 		}
 		if !validNumber(n.KWS.AutoAskTimeoutSeconds, 0, 120) || !validNumber(n.KWS.PostSpeechSilenceSeconds, 0, 20) || !validNumber(n.KWS.AutoAskCaptureDelaySeconds, -1, 20) {
 			return fmt.Errorf("node %s: invalid ask duration", n.NodeID)
+		}
+		if err := n.KWS.Verify.Normalize(); err != nil {
+			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
 		}
 		for _, text := range n.KWS.WakeResponses {
 			if len(text) > 4000 {

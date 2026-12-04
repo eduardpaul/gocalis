@@ -1,0 +1,111 @@
+package ask
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"gocalis/internal/ai"
+	"gocalis/internal/audionode"
+	"gocalis/internal/brain"
+	"gocalis/internal/config"
+	"gocalis/internal/node"
+	"gocalis/internal/session"
+)
+
+// A command said in one breath with the wake word: the ask takes over the
+// capture the wake word started, plays no prompt and no listening chime, and
+// transcribes the pre-roll followed by everything captured.
+func TestContinuationListensOnWithoutAPrompt(t *testing.T) {
+	b := brain.New(testTTS{err: errorPromptNotExpected{}})
+	asr := &testASR{}
+	p := node.NewPhysicalNode("test", "local")
+	defer p.Close()
+	stub := &audionode.Stub{}
+	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	defer b.UnregisterNode("test")
+	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
+
+	follow := session.New("wake", "test")
+	follow.StartContinuation()
+	b.Sessions().Add(follow)
+	// What the node heard between the detection and the ask taking over.
+	b.Sessions().FeedPCM("test", []float32{0.4, 0.5}, true)
+
+	done := make(chan Result, 1)
+	go func() {
+		done <- e.Run(context.Background(), Config{
+			NodeID:                   "test",
+			TTSText:                  "¿Qué desea?",
+			Continuation:             follow,
+			Preroll:                  []float32{0.1, 0.2, 0.3},
+			CaptureDelaySeconds:      1.5,
+			PostSpeechSilenceSeconds: 0.1,
+		})
+	}()
+	time.Sleep(20 * time.Millisecond)
+	b.Sessions().FeedPCM("test", []float32{0.6}, true) // the command goes on
+
+	var result Result
+	select {
+	case result = <-done:
+	case <-time.After(time.Second):
+		t.Fatal("the ask waited for a prompt or the capture delay")
+	}
+	if result.Status != "success" {
+		t.Fatalf("result = %+v", result)
+	}
+	want := []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6}
+	if len(asr.samples) != len(want) {
+		t.Fatalf("transcribed %v, want the pre-roll then the capture %v", asr.samples, want)
+	}
+	for i := range want {
+		if asr.samples[i] != want[i] {
+			t.Fatalf("transcribed %v, want %v", asr.samples, want)
+		}
+	}
+	if n := len(stub.Played); n != 1 {
+		t.Errorf("played %d clips, want only the stop chime", n)
+	}
+	if b.Sessions().ActiveCount("test") != 0 {
+		t.Error("the continuation was not removed")
+	}
+	if p.GetState() != node.StateIdle {
+		t.Errorf("terminal state = %s", p.GetState())
+	}
+}
+
+type errorPromptNotExpected struct{}
+
+func (errorPromptNotExpected) Error() string { return "the prompt must not be synthesized" }
+
+// A continuation handed to an ask that is refused is still removed: it must
+// not keep the node "listening" for good.
+func TestContinuationIsRemovedWhenTheAskIsRefused(t *testing.T) {
+	b := brain.New(testTTS{})
+	e := NewEngine(b, &testASR{}, nil, config.SpeakerIDConfig{})
+	follow := session.New("wake", "test")
+	follow.StartContinuation()
+	b.Sessions().Add(follow)
+	result := e.Run(context.Background(), Config{NodeID: "test", Continuation: follow, CaptureDelaySeconds: -1})
+	if result.Status != "error" {
+		t.Fatalf("result = %+v, want a refused ask", result)
+	}
+	if b.Sessions().ActiveCount("test") != 0 {
+		t.Error("the refused ask left the continuation in the registry")
+	}
+}
+
+func TestWithPrerollStaysWithinTheRecognizersLimit(t *testing.T) {
+	limit := 16000 * ai.MaxAudioSeconds
+	pre := []float32{1, 2, 3}
+	if got := withPreroll(pre, make([]float32, 10)); len(got) != 13 || got[0] != 1 {
+		t.Errorf("short capture: %d samples, first %v", len(got), got[0])
+	}
+	if got := withPreroll(pre, make([]float32, limit-2)); len(got) != limit || got[0] != 2 {
+		t.Errorf("near the limit: %d samples, first %v; want %d, the newest pre-roll", len(got), got[0], limit)
+	}
+	if got := withPreroll(pre, make([]float32, limit)); len(got) != limit {
+		t.Errorf("at the limit: %d samples", len(got))
+	}
+}

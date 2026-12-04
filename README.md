@@ -149,6 +149,16 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
       "keyword": "hola"
     }
     ```
+*   **Wake word refused** (with `kws.verify`: the ASR did not hear the wake word in the audio the spotter fired on; no turn starts):
+    ```json
+    {
+      "event": "wake_rejected",
+      "node_id": "front_door",
+      "keyword": "HEY_ALFRED",
+      "reason": "no_match",
+      "text": "pon la alfombra en el pasillo"
+    }
+    ```
 *   **Speaker identified**:
     ```json
     {
@@ -336,6 +346,25 @@ Speaker profile WAVs under `models.speaker_id.embeddings_dir` reload after a 500
 HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `text`, `node_id`, `context_id`, `barge_in`, `require_speaker_id`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `priority`, and `output_format`. The response's audio is the captured response, not the spoken prompt. Detached `/api/execute` commands return HTTP 202 after admission; invalid requests return 400 and overload/shutdown returns 503.
 
 Each service admits at most 32 concurrent commands. Model and per-node queues hold at most 32 pending jobs/turns. Text is limited to 4,000 bytes; audio and capture to 120 seconds; HTTP and WebSocket command messages to 8 MiB. Each WebSocket server admits at most 64 clients with 32 queued outbound events per client and a five-second write deadline. Slow consumers are disconnected. Talkback buffers at most 100 encoded frames and discards pending playback on cancellation.
+
+### Wake word: second opinion, one breath, VAD gain
+
+Three per-node options under `kws:`, after Home Assistant's Voice Support app
+([details and measurements](docs/wake-word.md)):
+
+- `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
+  detection, and the detection stands only if the text holds the wake phrase
+  (compared by sound, so "Ey, Alfred" or "Alfredo" count for "Hey Alfred"). A refusal
+  raises `wake_rejected`. Any failure or timeout accepts the detection.
+- `one_breath: true` — "Hey Alfred, enciende la luz" without a pause: when speech
+  carries on after the wake word, the turn skips the reply and passes on the
+  command said after the wake phrase. Needs `auto_ask`.
+- `vad_gain: true` — the turn's VAD hears a quiet or distant speaker at the
+  wake word's own level (up to x16, never raising the room's background above
+  -55 dBFS). Off in the sample `config.yaml`: no measurable effect so far.
+
+`tools/wakeeval` measures all three on synthesized Spanish speech, and
+[docs/roadmap.md](docs/roadmap.md) lists what comes next.
 
 ### `rtc_stream` nodes connected on demand
 

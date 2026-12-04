@@ -43,6 +43,7 @@ WORKDIR /app
 COPY --from=builder /out/gocalis /usr/local/bin/gocalis
 COPY --from=builder /out/lib/ /opt/gocalis/lib/
 COPY config.yaml /app/config.yaml
+COPY keywords.txt /app/keywords.txt
 ENV LD_LIBRARY_PATH=/opt/gocalis/lib
 EXPOSE 8080 9090
 ENTRYPOINT ["gocalis"]

@@ -125,3 +125,35 @@ func TestBargeInCapturesTriggerAndDoesNotSignalTwice(t *testing.T) {
 		t.Fatalf("captured = %v", got)
 	}
 }
+
+func TestContinuationKeepsEverythingAndCountsSpeech(t *testing.T) {
+	s := New("wake", "n1")
+	s.StartContinuation()
+	chunk := make([]float32, 320)
+	s.FeedPCM(chunk, false) // the pause after the wake word is kept, not trimmed
+	s.FeedPCM(chunk, true)
+	s.FeedPCM(chunk, true)
+	s.FeedPCM(chunk, false)
+	s.FeedPCM(chunk, true)
+	if got := s.Fed(); got != 5*320 {
+		t.Fatalf("Fed = %d", got)
+	}
+	if got := len(s.Snapshot()); got != 5*320 {
+		t.Fatalf("Snapshot holds %d samples, want all %d", got, 5*320)
+	}
+	if got := s.SpeechBetween(0, s.Fed()); got != 3*320 {
+		t.Errorf("SpeechBetween(all) = %d", got)
+	}
+	if got := s.SpeechBetween(320+160, s.Fed()); got != 160+320+320 {
+		t.Errorf("SpeechBetween(mid-run, end) = %d", got)
+	}
+	if got := s.SpeechBetween(320+160, 4*320); got != 160+320 {
+		t.Errorf("SpeechBetween(mid-run, before the last run) = %d", got)
+	}
+	if started, last := s.SpeechActivity(); started.IsZero() || last.IsZero() {
+		t.Error("a continuation starts with speech under way")
+	}
+	if got := len(s.StopCapture()); got != 5*320 {
+		t.Errorf("StopCapture returned %d samples", got)
+	}
+}

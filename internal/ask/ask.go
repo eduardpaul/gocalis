@@ -49,6 +49,16 @@ type Config struct {
 	// ask plays its prompt and listens. Without it an ask for a node in a call
 	// fails, as the call owns the node.
 	InCall bool
+
+	// Continuation, when set, is a capture already under way: the wake word
+	// was followed by a command in one breath, and Continuation has been
+	// capturing since the detection. The ask takes it over: no prompt, no
+	// chime and no capture delay, it listens on until the speaker pauses, and
+	// transcribes Preroll (the audio before the detection, holding the wake
+	// word) followed by everything Continuation captured. The ask removes
+	// Continuation from the brain's sessions when it ends. Not with InCall.
+	Continuation *session.Session
+	Preroll      []float32
 }
 
 // Result is the outcome of an ask session.
@@ -95,10 +105,18 @@ func NewEngine(b *brain.Brain, asr ai.Transcriber, speakerID ai.SpeakerIdentifie
 func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	startedAt := time.Now()
 	timings := make(map[string]time.Duration)
+	if cfg.Continuation != nil {
+		// The ask owns the continuation from here on, whatever happens.
+		cont := cfg.Continuation
+		defer func() {
+			cont.ToDone()
+			e.Brain.Sessions().Remove(cont)
+		}()
+	}
 	if err := cfg.Validate(); err != nil {
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
 	}
-	if cfg.InCall {
+	if cfg.Continuation == nil && cfg.InCall {
 		if line := e.Brain.CallLine(cfg.NodeID); line != nil {
 			return e.runInCall(ctx, cfg, line)
 		}
@@ -144,13 +162,20 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	defer handle.Node.SetState(node.StateIdle)
 	handle.Node.SetState(node.StateProcessing)
 
-	sess, closeSession := e.openSession(cfg)
-	defer closeSession()
+	var sess *session.Session
+	if cfg.Continuation != nil {
+		sess = cfg.Continuation
+	} else {
+		var closeSession func()
+		sess, closeSession = e.openSession(cfg)
+		defer closeSession()
+	}
+	continuing := cfg.Continuation != nil
 
 	// Phase 1: Speak the prompt, allowing barge-in to cancel playback.
 	barged := false
 	startChimeSpoken := false
-	if strings.TrimSpace(cfg.TTSText) != "" {
+	if strings.TrimSpace(cfg.TTSText) != "" && !continuing {
 		promptCtx, cancelPrompt := context.WithCancel(ctx)
 		defer cancelPrompt()
 		synthesisAt := time.Now()
@@ -230,7 +255,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	// when there was no prompt. After the chime, let its tail (and any lingering
 	// prompt tail) clear in half-duplex before capture so the mic does not
 	// re-capture our own audio as speech.
-	if !barged {
+	if !barged && !continuing {
 		if !startChimeSpoken {
 			handle.Node.SetState(node.StateSpeaking)
 			e.playChime(ctx, turn, chimeStart)
@@ -245,7 +270,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 
 	// Phase 2: Capture user response until VAD timeout or post-speech silence.
 	sess.ToListening()
-	if !barged {
+	if !barged && !continuing {
 		if reset, ok := handle.Audio.(interface{ ResetCapture() }); ok {
 			reset.ResetCapture()
 		}
@@ -260,6 +285,9 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 
 	captured := sess.StopCapture()
 	timings["capture"] = time.Since(captureAt)
+	if continuing && len(captured) > 0 {
+		captured = withPreroll(cfg.Preroll, captured)
+	}
 	if ctx.Err() != nil {
 		if !turn.HungUp() || len(captured) == 0 {
 			return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: ctx.Err().Error()}
@@ -649,4 +677,18 @@ func waitForEndpoint(ctx context.Context, sess *session.Session, onsetTimeout, s
 		case <-ticker.C:
 		}
 	}
+}
+
+// withPreroll is the audio before a continuation's capture followed by the
+// capture, no longer than the recognizer takes: a capture already at its
+// limit keeps less of the pre-roll, or none.
+func withPreroll(preroll, captured []float32) []float32 {
+	room := 16000*ai.MaxAudioSeconds - len(captured)
+	if room <= 0 {
+		return captured
+	}
+	if len(preroll) > room {
+		preroll = preroll[len(preroll)-room:]
+	}
+	return append(append(make([]float32, 0, len(preroll)+len(captured)), preroll...), captured...)
 }

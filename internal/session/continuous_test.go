@@ -29,7 +29,7 @@ func TestPreRollIsBounded(t *testing.T) {
 	s.StartCapture()
 	s.FeedPCM(make([]float32, 16000), false)
 	s.FeedPCM([]float32{1}, true)
-	if len(s.StopCapture()) != 4001 {
+	if len(s.StopCapture()) != capturePreRoll+1 {
 		t.Fatal("unbounded pre-roll")
 	}
 }

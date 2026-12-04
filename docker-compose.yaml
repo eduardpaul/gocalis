@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./config.yaml:/app/config.yaml:ro
+      - ./keywords.txt:/app/keywords.txt:ro
       - ./models:/app/models
     # Host networking also carries WebRTC's negotiated UDP media ports.
     network_mode: host

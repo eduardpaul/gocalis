@@ -24,6 +24,12 @@ const (
 	StateDone State = "DONE"
 )
 
+// capturePreRoll is how much audio before the VAD first calls it speech a
+// capture keeps. Silero needs 0.25 s of speech, plus its window, before it
+// says so, so a shorter pre-roll cuts a soft first syllable ("apaga" heard as
+// "paga").
+const capturePreRoll = 16000 / 2
+
 // Session owns the per-turn state for one interaction: an explicit lifecycle
 // FSM, an isolated capture buffer, and barge-in signaling. It is safe for
 // concurrent use.
@@ -38,6 +44,11 @@ type Session struct {
 	preRoll       []float32
 	speechStarted time.Time
 	lastSpeech    time.Time
+
+	// fed counts the samples fed since capture started, and speechRuns the
+	// stretches of them the VAD called speech ([start, end) in samples).
+	fed        int
+	speechRuns [][2]int
 
 	barged     bool
 	bargeArmed bool
@@ -100,6 +111,55 @@ func (s *Session) StartCapture() {
 	s.preRoll = nil
 	s.speechStarted = time.Time{}
 	s.lastSpeech = time.Time{}
+	s.fed = 0
+	s.speechRuns = nil
+}
+
+// StartContinuation begins capturing as though speech were already under
+// way: the turn picks up where the wake word left off, so everything fed from
+// now on is kept (nothing is held back as pre-roll) and the end of the turn
+// is the first long enough silence from now on.
+func (s *Session) StartContinuation() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	s.captureActive = true
+	s.captured = nil
+	s.preRoll = nil
+	s.speechStarted = now
+	s.lastSpeech = now
+	s.fed = 0
+	s.speechRuns = nil
+}
+
+// Snapshot returns a copy of what has been captured so far, without stopping
+// the capture.
+func (s *Session) Snapshot() []float32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]float32(nil), s.captured...)
+}
+
+// Fed is how many samples have been fed since capture started.
+func (s *Session) Fed() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fed
+}
+
+// SpeechBetween is how many of the samples fed since capture started, from
+// sample from up to sample to, the VAD called speech.
+func (s *Session) SpeechBetween(from, to int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := 0
+	for _, run := range s.speechRuns {
+		start, end := max(run[0], from), min(run[1], to)
+		if end > start {
+			total += end - start
+		}
+	}
+	return total
 }
 
 // StopCapture stops accumulating samples and returns what was captured.
@@ -146,6 +206,14 @@ func (s *Session) FeedPCM(samples []float32, speech bool) {
 
 	if s.captureActive {
 		if speech {
+			if n := len(s.speechRuns); n > 0 && s.speechRuns[n-1][1] == s.fed {
+				s.speechRuns[n-1][1] += len(samples)
+			} else {
+				s.speechRuns = append(s.speechRuns, [2]int{s.fed, s.fed + len(samples)})
+			}
+		}
+		s.fed += len(samples)
+		if speech {
 			if s.speechStarted.IsZero() {
 				s.speechStarted = time.Now()
 				s.captured = append(s.captured, s.preRoll...)
@@ -155,8 +223,8 @@ func (s *Session) FeedPCM(samples []float32, speech bool) {
 		}
 		if s.speechStarted.IsZero() {
 			s.preRoll = append(s.preRoll, samples...)
-			if len(s.preRoll) > 16000/4 {
-				s.preRoll = append([]float32(nil), s.preRoll[len(s.preRoll)-16000/4:]...)
+			if len(s.preRoll) > capturePreRoll {
+				s.preRoll = append([]float32(nil), s.preRoll[len(s.preRoll)-capturePreRoll:]...)
 			}
 			return
 		}
