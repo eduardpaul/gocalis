@@ -190,7 +190,9 @@ Publish JSON payloads to:
     such as a Telegram voice note; at most 120 s and 8 MiB). With
     `audio_base64`, `node_id` needs not be a node: it and `context_id` come back
     in the answer (`asr_completed`, or `error`), so a caller can match it. Use a
-    low `priority` (below the wake nodes') so it never delays a spoken command.
+    low `priority` (below the wake nodes'): the recording is transcribed in
+    pieces of at most 8 s, cut at pauses, one job each, so a spoken command
+    waits for one piece at most.
     ```json
     {
       "node_id": "living_room",

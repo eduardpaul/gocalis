@@ -240,6 +240,11 @@ func (e *Executor) executePlay(ctx context.Context, req Request) {
 	})
 }
 
+// inlineASRPieceSeconds is the longest piece of an inline recording (asr with
+// audio_base64) transcribed as one job. The ASR has one worker: a wake word's
+// check or a spoken command waits behind a piece, not the whole recording.
+const inlineASRPieceSeconds = 8
+
 func (e *Executor) executeASR(ctx context.Context, req Request) {
 	fail := func(message string) {
 		log.Printf("[Executor] Error (node: %s): %s\n", req.NodeID, message)
@@ -257,11 +262,21 @@ func (e *Executor) executeASR(ctx context.Context, req Request) {
 			fail("ASR: " + err.Error())
 			return
 		}
-		log.Printf("[Executor] ASR for %.1f s of audio (node: %s)\n", float64(len(samples))/float64(rate), req.NodeID)
-		if text, err = e.ASREngine.TranscribeSamples(ctx, samples, rate, ai.JobOptions{Priority: req.Priority}); err != nil {
-			fail("ASR transcription failed: " + err.Error())
-			return
+		// one job per piece: a spoken command waits for one piece at most, not the whole recording
+		pieces := audio.SplitAtPauses(samples, rate, inlineASRPieceSeconds)
+		log.Printf("[Executor] ASR for %.1f s of audio in %d piece(s) (node: %s)\n", float64(len(samples))/float64(rate), len(pieces), req.NodeID)
+		var texts []string
+		for _, piece := range pieces {
+			t, err := e.ASREngine.TranscribeSamples(ctx, piece, rate, ai.JobOptions{Priority: req.Priority})
+			if err != nil {
+				fail("ASR transcription failed: " + err.Error())
+				return
+			}
+			if t = strings.TrimSpace(t); t != "" {
+				texts = append(texts, t)
+			}
 		}
+		text = strings.Join(texts, " ")
 	} else {
 		audioFile, err := e.resolveAudioFile(req.AudioFile)
 		if err != nil {

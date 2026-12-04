@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"gocalis/internal/ai"
+	"gocalis/internal/audio"
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
@@ -211,16 +212,18 @@ func TestExecutorRunsPluginCommands(t *testing.T) {
 	e.Plugins.Wait()
 }
 
-// fakeASR records what it is asked to transcribe.
+// fakeASR records what it is asked to transcribe; each job is a word of its own.
 type fakeASR struct {
 	samples int
 	rate    int
 	prio    int
+	jobs    int
 }
 
 func (f *fakeASR) TranscribeSamples(_ context.Context, samples []float32, rate int, opts ai.JobOptions) (string, error) {
-	f.samples, f.rate, f.prio = len(samples), rate, opts.Priority
-	return "apaga la calefacción", nil
+	f.samples, f.rate, f.prio = f.samples+len(samples), rate, opts.Priority
+	f.jobs++
+	return []string{"apaga la calefacción", " y enciende ", "", "la luz"}[(f.jobs-1)%4], nil
 }
 func (f *fakeASR) TranscribeFile(context.Context, string, ai.JobOptions) (string, error) {
 	return "", fmt.Errorf("no files here")
@@ -261,6 +264,14 @@ func TestExecutorTranscribesInlineAudio(t *testing.T) {
 	}
 
 	// one source, not both nor none
+	// 20 s of WAV: three jobs (at most 8 s each) at the request's priority, their words joined
+	asr.samples, asr.jobs = 0, 0
+	long := make([]int16, 20*16000)
+	e.Execute(ctx, Request{Action: "asr", NodeID: "telegram_voice", ContextID: "v-4", Priority: -1, AudioBase64: base64.StdEncoding.EncodeToString(audio.EncodeWAVPCM16(long, 16000))})
+	if ev := out.last(t); ev.Text != "apaga la calefacción y enciende" || asr.jobs != 3 || asr.samples != len(long) {
+		t.Fatalf("got %q from %d jobs over %d samples", ev.Text, asr.jobs, asr.samples)
+	}
+
 	if err := (Request{Action: "asr", NodeID: "x"}).Validate(); err == nil {
 		t.Fatal("asr without audio was accepted")
 	}

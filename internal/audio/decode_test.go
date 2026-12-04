@@ -68,3 +68,36 @@ func TestDecodeAudioLimits(t *testing.T) {
 		t.Fatal("a broken Ogg was accepted")
 	}
 }
+
+func TestSplitAtPauses(t *testing.T) {
+	const rate = 1000 // 20 samples a frame
+	tone := func(n int) []float32 {
+		s := make([]float32, n)
+		for i := range s {
+			s[i] = 0.5
+		}
+		return s
+	}
+	// 3 s of sound, a 100 ms pause at 3.0–3.1 s, then 7 s more: 10.1 s in all
+	rec := append(append(tone(3000), make([]float32, 100)...), tone(7000)...)
+	pieces := SplitAtPauses(rec, rate, 4)
+	if len(pieces) < 3 {
+		t.Fatalf("%d pieces", len(pieces))
+	}
+	if n := len(pieces[0]); n < 3000 || n > 3100 {
+		t.Fatalf("first cut at %d, not in the pause (3000–3100)", n)
+	}
+	total := 0
+	for i, p := range pieces {
+		if len(p) > 4*rate {
+			t.Fatalf("piece %d: %d samples, longer than 4 s", i, len(p))
+		}
+		total += len(p)
+	}
+	if total != len(rec) {
+		t.Fatalf("pieces hold %d samples, the recording %d", total, len(rec))
+	}
+	if got := SplitAtPauses(rec[:4000], rate, 4); len(got) != 1 || len(got[0]) != 4000 {
+		t.Fatal("4 s at a 4 s limit was cut")
+	}
+}
