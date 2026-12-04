@@ -63,6 +63,30 @@ the wake word ends. A hybrid keeps the spotter, with its spellings, for the
 fast path and runs the recognizer on utterances the spotter did not fire on,
 within a CPU budget per node.
 
+### Tried: a Spanish keyword spotter
+
+[`jguerrisi/sherpa-onnx-kws-zipformer-es-3M-2026-08-08`](https://huggingface.co/jguerrisi/sherpa-onnx-kws-zipformer-es-3M-2026-08-08)
+is the same recipe as the English spotter (icefall Zipformer transducer,
+3.3M parameters) trained on 300 h of Spanish audiobooks (Multilingual
+LibriSpeech, CC BY 4.0), by one author, for distress phrases ("ayuda",
+"policía"). It loads unchanged in gocalis. Measured with `wakeeval probe`
+(threshold 0.15):
+
+| room | English, today | English, best spellings | Spanish, `▁al f re d` |
+|---|---|---|---|
+| clean | 44.7% | 81.8% | 85.9% |
+| noisy | 15.3% | 38.8% | 3.5% |
+| far | 0.6% | 1.8% | 1.8% |
+| quiet | 35.9% | 73.5% | 72.4% |
+| faint | 12.9% | 28.8% | 42.9% |
+| all | 21.9% | 44.9% (1.8% of near misses) | 41.3% (no near misses) |
+
+It never heard "hey alfred" as a phrase in any spelling ("ey", "hei", "oye"
+…), only "alfred"; it falls apart in noise, needs 2.5 times the English
+spotter's CPU, and its card's evidence is one 9-minute clip. Not adopted. As
+a second spotter beside the English one it might add the quiet and faint
+rooms; that union is not measured.
+
 ### Or: a wake word model trained for "Hey Alfred"
 
 openWakeWord and microWakeWord train a small model for one wake word from

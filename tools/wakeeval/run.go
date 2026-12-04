@@ -312,13 +312,21 @@ type worker struct {
 
 func newWorker(cfg evalConfig, kwFile string) (*worker, error) {
 	w := &worker{cfg: cfg, spotters: map[string]ai.WakeDetector{}}
+	model := map[string]string{}
+	for _, part := range []string{"encoder", "decoder", "joiner"} {
+		p, err := kwsFile(cfg.kwsDir, part)
+		if err != nil {
+			return nil, err
+		}
+		model[part] = p
+	}
 	for _, th := range cfg.thresholds {
 		d, err := ai.NewSherpaONNXWakeDetector(config.KWSConfig{
 			Enabled:      true,
-			Encoder:      cfg.kwsDir + "/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-			Decoder:      cfg.kwsDir + "/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-			Joiner:       cfg.kwsDir + "/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-			Tokens:       cfg.kwsDir + "/tokens.txt",
+			Encoder:      model["encoder"],
+			Decoder:      model["decoder"],
+			Joiner:       model["joiner"],
+			Tokens:       filepath.Join(cfg.kwsDir, "tokens.txt"),
 			KeywordsFile: kwFile,
 			Threshold:    float32(th),
 		}, 1)

@@ -91,15 +91,38 @@ func writeKeywords(lines []string, name string) (string, error) {
 	return p, os.WriteFile(p, []byte(b.String()), 0o644)
 }
 
+// kwsFile is the dir's one <part>-*.onnx model file, its int8 one when it
+// has both.
+func kwsFile(dir, part string) (string, error) {
+	for _, pat := range []string{part + "-*.int8.onnx", part + "-*.onnx"} {
+		m, _ := filepath.Glob(filepath.Join(dir, pat))
+		if len(m) == 1 {
+			return m[0], nil
+		}
+		if len(m) > 1 {
+			return "", fmt.Errorf("%s: more than one %s: %v", dir, pat, m)
+		}
+	}
+	return "", fmt.Errorf("%s: no %s-*.onnx", dir, part)
+}
+
 func newProbeWorker(cfg probeConfig, baseFile, allFile string) (*probeWorker, error) {
 	w := &probeWorker{cfg: cfg, base: map[string]ai.WakeDetector{}, all: map[string]ai.WakeDetector{}}
+	model := map[string]string{}
+	for _, part := range []string{"encoder", "decoder", "joiner"} {
+		p, err := kwsFile(cfg.kwsDir, part)
+		if err != nil {
+			return nil, err
+		}
+		model[part] = p
+	}
 	spotter := func(file string, th float64) (ai.WakeDetector, error) {
 		return ai.NewSherpaONNXWakeDetector(config.KWSConfig{
 			Enabled:      true,
-			Encoder:      cfg.kwsDir + "/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-			Decoder:      cfg.kwsDir + "/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-			Joiner:       cfg.kwsDir + "/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-			Tokens:       cfg.kwsDir + "/tokens.txt",
+			Encoder:      model["encoder"],
+			Decoder:      model["decoder"],
+			Joiner:       model["joiner"],
+			Tokens:       filepath.Join(cfg.kwsDir, "tokens.txt"),
 			KeywordsFile: file,
 			Threshold:    float32(th),
 		}, 1)
