@@ -11,8 +11,8 @@ kws:
   verify:
     enabled: true
     phrases:
-      HEY_ALFRED: ["hey alfred", "alfred"]   # keyword (its @label) -> how the ASR writes it
-    # confusables: ["al frente", "alfombra"]
+      AMBROSIO: ["hey ambrosio", "ambrosio", "ella en procio"]   # keyword (its @label) -> how the ASR writes it
+    confusables: ["ambrosía"]
     # min_similarity: 0.75
     # pre_roll_seconds: 1.5
     # post_roll_seconds: 0.4
@@ -175,6 +175,10 @@ a stub transport, audio in real time) when `GOCALIS_WAKE_MODELS` and
 `GOCALIS_WAKE_CORPUS` are set.
 
 ## Measurements
+
+The wake word is now "Ambrosio" (or "Hey Ambrosio"): see the
+[roadmap](roadmap.md) for why. The measurements below were made with "Hey
+Alfred"; the flow they measure is the same.
 
 `tools/wakeeval` on 10 Supertonic Spanish voices saying "Hey Alfred" alone, "Hey
 Alfred, <one of 15 commands>" without a pause, 25 near misses ("Hey, Alfonso",

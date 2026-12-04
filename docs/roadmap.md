@@ -100,7 +100,10 @@ speech embedding, classifier), training data from voices other than the
 Supertonic ones `wakeeval` measures with, and real recordings to check it.
 The most work of the three, and the only one that is a model of this wake word.
 
-### Or: a wake word the spotter hears better ("Ambrosio")
+### Done: a wake word the spotter hears better ("Ambrosio")
+
+In use: `keywords.txt` and `config.yaml`. "Hey Alfred"'s spellings are kept in
+`docs/wake-names/keywords-alfred.txt` to switch back.
 
 Measured with `tools/wakeeval` (synthetic voices, threshold 0.25), against
 the 5 spellings of "Hey Alfred" in use now:
@@ -116,8 +119,8 @@ against Alfred's 45.9%. Teodoro, Bernardo, Godofredo, Bautista, Leopoldo and
 Policarpo did no better than Alfred. The spellings came from decoding what the
 English spotter hears ("A M B RO SE"); it needs 18 of them, plus, under
 `kws.verify`, the phrase "ella en procio" (how the recognizer writes "Hey
-Ambrosio") and the confusable "ambrosía". Untried on real voices: record the
-household saying it before switching.
+Ambrosio") and the confusable "ambrosía". Untried on real voices: check it
+on household recordings (below).
 
 ### Recordings of the household as the test set
 
