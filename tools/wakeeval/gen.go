@@ -25,7 +25,9 @@ type clip struct {
 	samples []float32 // decoded at run time
 }
 
-func generate(ttsDir, out, wake string, voices int) error {
+// generate writes the corpus: near replaces the built-in near misses, and
+// only, when not empty, keeps just those clip kinds.
+func generate(ttsDir, out, wake string, voices int, near []string, only map[string]bool) error {
 	cfg := sherpa.OfflineTtsConfig{}
 	cfg.Model.Supertonic.DurationPredictor = ttsDir + "/duration_predictor.int8.onnx"
 	cfg.Model.Supertonic.TextEncoder = ttsDir + "/text_encoder.int8.onnx"
@@ -50,6 +52,9 @@ func generate(ttsDir, out, wake string, voices int) error {
 
 	var clips []clip
 	add := func(kind, text, command string) {
+		if len(only) > 0 && !only[kind] {
+			return
+		}
 		for v := 0; v < voices; v++ {
 			clips = append(clips, clip{Kind: kind, Text: text, Voice: v, Command: command})
 		}
@@ -61,7 +66,7 @@ func generate(ttsDir, out, wake string, voices int) error {
 		add("wake_cmd", wake+", "+c+".", c)
 		add("cmd", capitalize(c)+".", c)
 	}
-	for _, t := range nearMisses {
+	for _, t := range near {
 		add("near_miss", t, "")
 	}
 	for _, t := range speech {

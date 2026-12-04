@@ -154,7 +154,7 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     {
       "event": "wake_rejected",
       "node_id": "front_door",
-      "keyword": "HEY_ALFRED",
+      "keyword": "AMBROSIO",
       "reason": "no_match",
       "text": "pon la alfombra en el pasillo"
     }

@@ -147,9 +147,10 @@ nodes:
       decoder: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
       joiner: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
       tokens: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt"
-      # Several spellings of "Hey Alfred" as a Spanish speaker says it, one
-      # label (docs/roadmap.md). "Alfred" alone fires on a few near misses
-      # ("Mira al frente"); verify refuses them.
+      # The wake word is "Ambrosio" or "Hey Ambrosio": 18 spellings of what the
+      # English spotter hears, one label (docs/roadmap.md). They fire on a few
+      # near misses ("la ambrosía", "tengo hambre"); verify refuses them, so
+      # keep it on. "Hey Alfred"'s spellings: docs/wake-names/keywords-alfred.txt.
       keywords_file: "./keywords.txt"
       threshold: 0.25
       auto_ask: true
@@ -167,14 +168,14 @@ nodes:
       verify:
         enabled: true
         # Spellings the ASR may write for each keyword (its @label in
-        # keywords_file, e.g. "▁HE Y ▁A L F RE D @HEY_ALFRED"; "HEY_ALFRED",
-        # "HEY ALFRED" and the bare tokens all name the same keyword). Without
-        # an entry the keyword's own text is used. Moonshine-es often drops the
-        # unstressed "hey", so "alfred" alone counts too.
+        # keywords_file). Without an entry the keyword's own text is used.
+        # Moonshine-es writes "Hey Ambrosio" as "ella en procio" in the check
+        # window; without that spelling a quarter of the wake words are refused.
         phrases:
-          HEY_ALFRED: ["hey alfred", "alfred"]
-        # confusables: ["al frente", "alfombra"]
-      # "Alfred, enciende la luz" in one breath: skip the reply and pass on
+          AMBROSIO: ["hey ambrosio", "ambrosio", "ella en procio"]
+        # Refused when the ASR hears this rather than the wake word.
+        confusables: ["ambrosía"]
+      # "Ambrosio, enciende la luz" in one breath: skip the reply and pass on
       # the command said after the wake word.
       one_breath: true
       # The turn's VAD hears a quiet speaker at the wake word's level. Off:
@@ -218,9 +219,10 @@ nodes:
       decoder: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
       joiner: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
       tokens: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/tokens.txt"
-      # Several spellings of "Hey Alfred" as a Spanish speaker says it, one
-      # label (docs/roadmap.md). "Alfred" alone fires on a few near misses
-      # ("Mira al frente"); verify refuses them.
+      # The wake word is "Ambrosio" or "Hey Ambrosio": 18 spellings of what the
+      # English spotter hears, one label (docs/roadmap.md). They fire on a few
+      # near misses ("la ambrosía", "tengo hambre"); verify refuses them, so
+      # keep it on. "Hey Alfred"'s spellings: docs/wake-names/keywords-alfred.txt.
       keywords_file: "./keywords.txt"
       threshold: 0.25
       auto_ask: true
@@ -229,7 +231,8 @@ nodes:
       verify:
         enabled: true
         phrases:
-          HEY_ALFRED: ["hey alfred", "alfred"]
+          AMBROSIO: ["hey ambrosio", "ambrosio", "ella en procio"]
+        confusables: ["ambrosía"]
       one_breath: true
       vad_gain: false
       wake_responses: 

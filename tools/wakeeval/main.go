@@ -25,7 +25,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|probe|bench [flags]")
+		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|probe|asr|bench [flags]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -35,8 +35,37 @@ func main() {
 		out := fs.String("out", "./wakeeval-corpus", "corpus directory to write")
 		voices := fs.Int("voices", 10, "how many of the TTS voices to use")
 		wake := fs.String("wake", "Hey Alfred", "the wake word, as the TTS should say it")
+		nearFile := fs.String("near-misses", "", "file of near misses for this wake word, one sentence a line (default: Alfred's)")
+		kinds := fs.String("kinds", "", "only these clip kinds (wake,wake_cmd,cmd,near_miss,speech; default: all)")
 		_ = fs.Parse(os.Args[2:])
-		if err := generate(*tts, *out, *wake, *voices); err != nil {
+		near := nearMisses
+		if *nearFile != "" {
+			data, err := os.ReadFile(*nearFile)
+			if err != nil {
+				log.Fatal(err)
+			}
+			near = nil
+			for _, l := range strings.Split(string(data), "\n") {
+				if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+					near = append(near, l)
+				}
+			}
+		}
+		only := map[string]bool{}
+		for _, k := range split(*kinds) {
+			only[k] = true
+		}
+		if err := generate(*tts, *out, *wake, *voices, near, only); err != nil {
+			log.Fatal(err)
+		}
+	case "asr":
+		fs := flag.NewFlagSet("asr", flag.ExitOnError)
+		corpus := fs.String("corpus", "./wakeeval-corpus", "corpus directory")
+		asr := fs.String("asr", "./models/sherpa-onnx-moonshine-base-es-quantized-2026-02-27", "Moonshine model directory")
+		phrases := fs.String("phrases", "hey alfred,alfred", "accepted spellings of the wake word; the last word of the first is the name")
+		workers := fs.Int("workers", runtime.NumCPU(), "parallel workers")
+		_ = fs.Parse(os.Args[2:])
+		if err := asrCheck(*corpus, *asr, split(*phrases), *workers); err != nil {
 			log.Fatal(err)
 		}
 	case "bench":
@@ -150,7 +179,7 @@ func main() {
 			log.Fatal(err)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|probe|bench [flags]")
+		fmt.Fprintln(os.Stderr, "usage: wakeeval gen|run|probe|asr|bench [flags]")
 		os.Exit(2)
 	}
 }

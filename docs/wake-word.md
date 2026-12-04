@@ -11,8 +11,8 @@ kws:
   verify:
     enabled: true
     phrases:
-      HEY_ALFRED: ["hey alfred", "alfred"]   # keyword (its @label) -> how the ASR writes it
-    # confusables: ["al frente", "alfombra"]
+      AMBROSIO: ["hey ambrosio", "ambrosio", "ella en procio"]   # keyword (its @label) -> how the ASR writes it
+    confusables: ["ambrosía"]
     # min_similarity: 0.75
     # pre_roll_seconds: 1.5
     # post_roll_seconds: 0.4
@@ -152,7 +152,12 @@ go run ./tools/wakeeval run -corpus ./wakeeval-corpus -out wakeeval-results.json
 go run ./tools/wakeeval run -rejudge wakeeval-results.jsonl -min-similarity 0.7 -confusables "alfombra,al frente"
 go run ./tools/wakeeval bench -corpus ./wakeeval-corpus
 go run ./tools/wakeeval probe -corpus ./wakeeval-corpus -keywords spellings.txt -thresholds 0.25,0.15 [-agc] [-asr-spotter]
+go run ./tools/wakeeval asr -corpus ./wakeeval-corpus -phrases "hey alfred,alfred"
 ```
+
+`gen -wake "Hey Ambrosio" -near-misses near.txt -kinds wake,wake_cmd,near_miss`
+builds a corpus for another wake word (its own near misses, one a line), and
+`asr` reports how often the recognizer writes each wake clip as the wake phrase.
 
 `probe` runs the spotter alone, fast, to compare keywords file spellings
 (one a line, the first being the baseline), thresholds, an automatic gain in
@@ -170,6 +175,10 @@ a stub transport, audio in real time) when `GOCALIS_WAKE_MODELS` and
 `GOCALIS_WAKE_CORPUS` are set.
 
 ## Measurements
+
+The wake word is now "Ambrosio" (or "Hey Ambrosio"): see the
+[roadmap](roadmap.md) for why. The measurements below were made with "Hey
+Alfred"; the flow they measure is the same.
 
 `tools/wakeeval` on 10 Supertonic Spanish voices saying "Hey Alfred" alone, "Hey
 Alfred, <one of 15 commands>" without a pause, 25 near misses ("Hey, Alfonso",
