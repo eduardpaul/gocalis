@@ -1,0 +1,299 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gocalis/internal/ai"
+	"gocalis/internal/ask"
+	"gocalis/internal/config"
+	"gocalis/internal/protocol"
+	"gocalis/internal/session"
+	"gocalis/internal/wakeflow"
+)
+
+// These tests run a wake turn with the real sessions, verifier and wake
+// matching, and stand-ins for the recognizer and the ask turn: what the node
+// does between a detection and its event, without models.
+
+// fakeASR is the recognizer the second opinion asks.
+type fakeASR struct {
+	text string
+	err  error
+}
+
+func (f *fakeASR) TranscribeSamples(context.Context, []float32, int, ai.JobOptions) (string, error) {
+	return f.text, f.err
+}
+func (f *fakeASR) TranscribeFile(context.Context, string, ai.JobOptions) (string, error) {
+	return "", nil
+}
+func (f *fakeASR) CreateStream() (ai.TranscriptionStream, error) { return nil, nil }
+func (f *fakeASR) Close()                                        {}
+
+// fakeAsk stands in for the ask engine: it records each turn and answers with
+// the next result. Like the engine, it removes a continuation it was handed.
+type fakeAsk struct {
+	sessions   *session.Registry
+	continuing *atomic.Bool
+	results    []ask.Result
+
+	mu         sync.Mutex
+	calls      []ask.Config
+	continued  []bool // whether the node's VAD was held for each turn
+	stillThere []bool // whether the continuation was still registered
+}
+
+func (f *fakeAsk) Run(_ context.Context, cfg ask.Config) ask.Result {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, cfg)
+	f.continued = append(f.continued, f.continuing.Load())
+	if cfg.Continuation != nil {
+		f.stillThere = append(f.stillThere, f.sessions.ActiveCount(cfg.NodeID) > 0)
+		cfg.Continuation.ToDone()
+		f.sessions.Remove(cfg.Continuation)
+	}
+	r := ask.Result{Status: "silence_timeout"}
+	if len(f.results) > 0 {
+		r, f.results = f.results[0], f.results[1:]
+	}
+	return r
+}
+
+type wakeEvents struct {
+	mu     sync.Mutex
+	events []protocol.Response
+}
+
+func (l *wakeEvents) Publish(ev protocol.Response) {
+	l.mu.Lock()
+	l.events = append(l.events, ev)
+	l.mu.Unlock()
+}
+
+func (l *wakeEvents) names() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, ev := range l.events {
+		out = append(out, ev.Event)
+	}
+	return out
+}
+
+func (l *wakeEvents) last() protocol.Response {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.events[len(l.events)-1]
+}
+
+// turnSetup is what a test changes about a wake turn.
+type turnSetup struct {
+	verify    bool
+	heard     string // what the recognizer writes for the check window
+	asrErr    error
+	oneBreath bool
+	speech    func(ms int) bool // VAD verdict for the follow capture, by ms after the detection; nil: no follow capture
+	inCall    bool
+	results   []ask.Result
+}
+
+const testNode = "door"
+
+// newTurn builds a wake turn as the detector's callback does, with the follow
+// capture already fed 1.2 s of audio (speech where setup.speech says).
+func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *session.Registry) {
+	t.Helper()
+	nodeCfg := config.NodeConfig{NodeID: testNode, Type: "local"}
+	nodeCfg.KWS.Enabled = true
+	nodeCfg.KWS.AutoAsk = true
+	nodeCfg.KWS.OneBreath = setup.oneBreath
+	nodeCfg.KWS.WakeResponses = []string{"¿Sí?"}
+	nodeCfg.KWS.Verify = config.WakeVerifyConfig{
+		Enabled:     setup.verify,
+		Phrases:     map[string][]string{"AMBROSIO": {"hey ambrosio", "ambrosio"}},
+		Confusables: []string{"ambrosía"},
+	}
+	if err := nodeCfg.KWS.Verify.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := session.NewRegistry()
+	var continuing atomic.Bool
+	asker := &fakeAsk{sessions: sessions, continuing: &continuing, results: setup.results}
+	events := &wakeEvents{}
+	pre := make([]float32, wakeflow.SecondsToSamples(1.5))
+
+	var follow *session.Session
+	if setup.speech != nil {
+		follow = session.New("wake-test", testNode)
+		follow.StartContinuation()
+		sessions.Add(follow)
+		chunk := wakeflow.Samples(20 * time.Millisecond)
+		for ms := 0; ms < 1200; ms += 20 {
+			sessions.FeedPCM(testNode, make([]float32, chunk), setup.speech(ms))
+		}
+	}
+	callAudio := make([]float32, wakeflow.SecondsToSamples(0.5))
+	turn := &wakeTurn{
+		node:      nodeCfg,
+		lang:      "es",
+		keyword:   "AMBROSIO",
+		pre:       pre,
+		follow:    follow,
+		inCall:    setup.inCall,
+		callHeard: func() int { return len(callAudio) },
+		callAfter: func() []float32 { return callAudio },
+		verifier:  ai.NewWakeVerifier(&fakeASR{text: setup.heard, err: setup.asrErr}, nodeCfg.KWS.Verify, "es", 10),
+		postroll:  wakeflow.SecondsToSamples(nodeCfg.KWS.Verify.PostRollSeconds),
+		oneBreath: setup.oneBreath,
+		ask:       asker,
+		sessions:  sessions,
+		events:    events,
+		speak: func(context.Context, string) error {
+			t.Error("the wake reply was spoken outside the ask turn")
+			return nil
+		},
+		vadGain:    &wakeflow.Gain{},
+		continuing: &continuing,
+	}
+	return turn, asker, events, sessions
+}
+
+// commandAt is speech from 400 ms to 900 ms after the detection: a command
+// said straight after the wake word.
+func commandAt(ms int) bool { return ms >= 400 && ms < 900 }
+
+// pause is no speech after the detection: someone waiting for the reply.
+func pause(int) bool { return false }
+
+func TestWakeTurnRefusedByTheSecondOpinion(t *testing.T) {
+	turn, asker, events, sessions := newTurn(t, turnSetup{verify: true, heard: "pon la alfombra en el pasillo", oneBreath: true, speech: commandAt})
+	turn.run(context.Background())
+
+	if got := events.names(); !slices.Equal(got, []string{"wake_rejected"}) {
+		t.Fatalf("events = %v, want only wake_rejected", got)
+	}
+	if ev := events.last(); ev.Reason != ai.WakeNoMatch || ev.Text != "pon la alfombra en el pasillo" || ev.Keyword != "AMBROSIO" {
+		t.Fatalf("wake_rejected = %+v", ev)
+	}
+	if len(asker.calls) != 0 {
+		t.Fatalf("a refused wake word started %d turns", len(asker.calls))
+	}
+	if n := sessions.ActiveCount(testNode); n != 0 {
+		t.Fatalf("the follow capture is still registered (%d sessions)", n)
+	}
+}
+
+func TestWakeTurnRefusesAConfusable(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{verify: true, heard: "la ambrosía", speech: pause})
+	turn.run(context.Background())
+	if got := events.names(); !slices.Equal(got, []string{"wake_rejected"}) || len(asker.calls) != 0 {
+		t.Fatalf("events = %v, turns = %d", got, len(asker.calls))
+	}
+}
+
+func TestWakeTurnOneBreath(t *testing.T) {
+	turn, asker, events, sessions := newTurn(t, turnSetup{
+		verify: true, heard: "hey ambrosio enciende", oneBreath: true, speech: commandAt,
+		results: []ask.Result{{Status: "success", Transcription: "Hey Ambrosio, enciende la luz."}},
+	})
+	follow := turn.follow
+	turn.run(context.Background())
+
+	if len(asker.calls) != 1 {
+		t.Fatalf("turns = %d, want the one-breath turn only", len(asker.calls))
+	}
+	if asker.calls[0].Continuation != follow || !asker.stillThere[0] {
+		t.Fatal("the turn did not take over the live follow capture")
+	}
+	if !asker.continued[0] || turn.continuing.Load() {
+		t.Fatalf("the VAD hold was %v during the turn and %v after it", asker.continued[0], turn.continuing.Load())
+	}
+	ev := events.last()
+	if !slices.Equal(events.names(), []string{"wake"}) || ev.Text != "enciende la luz." || !ev.AutoAsk || ev.Status != "success" {
+		t.Fatalf("events = %v, wake = %+v", events.names(), ev)
+	}
+	if n := sessions.ActiveCount(testNode); n != 0 {
+		t.Fatalf("%d sessions left on the node", n)
+	}
+}
+
+func TestWakeTurnOneBreathWithoutACommandReplies(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{
+		verify: true, heard: "hey ambrosio", oneBreath: true, speech: commandAt,
+		results: []ask.Result{
+			{Status: "success", Transcription: "Hey Ambrosio."}, // a noise after the wake word
+			{Status: "success", Transcription: "Apaga la radio."},
+		},
+	})
+	turn.run(context.Background())
+
+	if len(asker.calls) != 2 || asker.calls[1].Continuation != nil || asker.calls[1].TTSText != "¿Sí?" || asker.continued[1] {
+		t.Fatalf("turns = %+v, want a one-breath turn then one with the reply", asker.calls)
+	}
+	if ev := events.last(); !slices.Equal(events.names(), []string{"wake"}) || ev.Text != "Apaga la radio." {
+		t.Fatalf("events = %v, wake = %+v", events.names(), ev)
+	}
+}
+
+func TestWakeTurnPauseGetsTheReply(t *testing.T) {
+	turn, asker, events, sessions := newTurn(t, turnSetup{
+		verify: true, heard: "ambrosio", oneBreath: true, speech: pause,
+		results: []ask.Result{{Status: "success", Transcription: "Abre la puerta."}},
+	})
+	turn.run(context.Background())
+
+	if len(asker.calls) != 1 || asker.calls[0].Continuation != nil || asker.calls[0].TTSText != "¿Sí?" {
+		t.Fatalf("turns = %+v, want one with the reply", asker.calls)
+	}
+	if n := sessions.ActiveCount(testNode); n != 0 {
+		t.Fatalf("the follow capture is still registered (%d sessions)", n)
+	}
+	if ev := events.last(); ev.Text != "Abre la puerta." {
+		t.Fatalf("wake = %+v", ev)
+	}
+}
+
+func TestWakeTurnCheckFailsOpen(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{
+		verify: true, asrErr: errors.New("recognizer busy"), speech: pause,
+		results: []ask.Result{{Status: "success", Transcription: "Hola."}},
+	})
+	turn.run(context.Background())
+	if len(asker.calls) != 1 || !slices.Equal(events.names(), []string{"wake"}) {
+		t.Fatalf("turns = %d, events = %v: a failed check must accept the detection", len(asker.calls), events.names())
+	}
+}
+
+// TestWakeTurnWithoutTheOptions is a node with neither kws.verify nor
+// kws.one_breath: no follow capture, one turn with the reply, as before them.
+func TestWakeTurnWithoutTheOptions(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{results: []ask.Result{{Status: "success", Transcription: "Hola."}}})
+	if turn.verifier != nil || turn.follow != nil {
+		t.Fatal("the options are on")
+	}
+	turn.run(context.Background())
+	if len(asker.calls) != 1 || asker.calls[0].Continuation != nil || asker.calls[0].TTSText != "¿Sí?" || len(asker.calls[0].Preroll) != len(turn.pre) {
+		t.Fatalf("turns = %+v", asker.calls)
+	}
+	if ev := events.last(); !slices.Equal(events.names(), []string{"wake"}) || ev.Text != "Hola." {
+		t.Fatalf("events = %v, wake = %+v", events.names(), ev)
+	}
+}
+
+// TestWakeTurnInCallRefused checks the second opinion in an intercom call,
+// where it hears the ring instead of a follow capture.
+func TestWakeTurnInCallRefused(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{verify: true, heard: "mira el frente", inCall: true})
+	turn.run(context.Background())
+	if ev := events.last(); !slices.Equal(events.names(), []string{"wake_rejected"}) || !ev.InCall || len(asker.calls) != 0 {
+		t.Fatalf("events = %v, last = %+v, turns = %d", events.names(), ev, len(asker.calls))
+	}
+}

@@ -1,0 +1,245 @@
+package runtime
+
+import (
+	"context"
+	"encoding/base64"
+	"log"
+	"sync/atomic"
+	"time"
+
+	"gocalis/internal/ai"
+	"gocalis/internal/ask"
+	"gocalis/internal/audio"
+	"gocalis/internal/config"
+	"gocalis/internal/protocol"
+	"gocalis/internal/session"
+	"gocalis/internal/wakeflow"
+	"gocalis/internal/wakematch"
+)
+
+// asker runs an ask turn: the ask engine, or a stand-in in tests.
+type asker interface {
+	Run(ctx context.Context, cfg ask.Config) ask.Result
+}
+
+// wakeTurn is one wake word detection, from the moment its audio is in hand to
+// its event: the second opinion (kws.verify), one breath (kws.one_breath) and
+// the turn it starts. The detector's callback makes one per detection, on the
+// audio path, and runs it off that path.
+type wakeTurn struct {
+	node    config.NodeConfig
+	lang    string // the ASR's language
+	keyword string
+
+	// pre is the audio before the detection, holding the wake word.
+	pre []float32
+	// follow is a capture from the detection on, registered in sessions, for
+	// the second opinion's look past the detection and for a command said in
+	// one breath; nil in an intercom call, or with neither option.
+	follow *session.Session
+	// In an intercom call (no follow capture) callHeard counts the samples
+	// heard since the detection and callAfter returns them.
+	inCall    bool
+	callHeard func() int
+	callAfter func() []float32
+
+	verifier  *ai.WakeVerifier // nil: no second opinion
+	postroll  int              // samples after the detection the second opinion hears
+	oneBreath bool
+
+	ask      asker
+	sessions *session.Registry
+	events   protocol.EventPublisher
+	// speak plays the wake reply on the node when there is no AutoAsk.
+	speak func(ctx context.Context, text string) error
+
+	// vadGain is the gain of the node's VAD for the turn (kws.vad_gain), and
+	// continuing is set while an ask takes over a one-breath capture: both are
+	// read by the node's audio path.
+	vadGain    *wakeflow.Gain
+	continuing *atomic.Bool
+}
+
+// run plays the detection out: refused by the second opinion
+// ("wake_rejected"), or the turn it starts and its "wake" event.
+func (t *wakeTurn) run(wakeCtx context.Context) {
+	// The follow capture is dropped unless one breath hands it to the ask.
+	dropFollow := func() {
+		if t.follow != nil {
+			t.follow.ToDone()
+			t.sessions.Remove(t.follow)
+			t.follow = nil
+		}
+	}
+	defer dropFollow()
+	log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s'!\n", t.node.NodeID, t.keyword)
+
+	// The turn's VAD hears the node at the wake word's level.
+	if t.node.KWS.VADGain {
+		gain := wakeflow.WakeGain(t.pre)
+		t.vadGain.Set(gain)
+		defer t.vadGain.Set(1)
+		if gain > 1 {
+			log.Printf("[Node:%s] VAD gain for this turn: x%.1f\n", t.node.NodeID, gain)
+		}
+	}
+
+	if t.verifier != nil {
+		post := t.postroll
+		var after []float32
+		if t.follow != nil {
+			wakeflow.WaitFed(wakeCtx, t.follow, post)
+			after = t.follow.Snapshot()
+		} else {
+			// In a call: the audio path keeps writing the ring until the turn.
+			wakeflow.WaitFor(wakeCtx, post, t.callHeard)
+			after = t.callAfter()
+		}
+		window := append(append(make([]float32, 0, len(t.pre)+len(after)), t.pre...), after...)
+		verdict := t.verifier.Verify(wakeCtx, t.keyword, window)
+		if verdict.Err != nil {
+			log.Printf("[Node:%s] Wake check failed, accepting the detection: %v\n", t.node.NodeID, verdict.Err)
+		}
+		log.Printf("[Node:%s] Wake check: %s (heard %q, %q %.2f, rival %q %.2f, %s)\n", t.node.NodeID,
+			verdict.Reason, verdict.Transcript, verdict.Phrase, verdict.Similarity, verdict.Rival, verdict.RivalSimilarity, verdict.Elapsed.Round(time.Millisecond))
+		if !verdict.Accepted {
+			t.events.Publish(protocol.Response{
+				Event:     "wake_rejected",
+				NodeID:    t.node.NodeID,
+				Keyword:   t.keyword,
+				Reason:    verdict.Reason,
+				Text:      verdict.Transcript,
+				InCall:    t.inCall,
+				Timestamp: time.Now().Unix(),
+			})
+			return
+		}
+	}
+
+	// One breath: a command started straight after the wake word, so the
+	// reply would talk over it. The turn takes over the follow capture.
+	followed := false
+	if t.oneBreath && t.follow != nil {
+		wakeflow.WaitFed(wakeCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
+		followed = wakeflow.SpeechFollows(t.follow)
+	}
+	if !followed {
+		dropFollow()
+	}
+
+	// Trigger Spanish TTS Reply over the WebRTC talkback backchannel. When no
+	// wake_responses are configured, there is no spoken reply: the ask flow below
+	// still plays the listening chime, and the empty TTS pipeline is never run.
+	replyText := ""
+	if len(t.node.KWS.WakeResponses) > 0 {
+		replyText = t.node.KWS.WakeResponses[0]
+	}
+
+	// When AutoAsk is configured, drive the wake reply THROUGH the ask flow so
+	// that capture only begins once the prompt has finished playing (or, when
+	// barge-in is enabled, once the user interrupts it). This makes the next
+	// VAD-detected speech transition the node into listening, instead of racing
+	// a fixed window against playback+jitter latency.
+	//
+	// A SINGLE combined "wake" event is raised per trigger: without AutoAsk it
+	// carries only the device; with AutoAsk it is deferred until the ASR turn
+	// completes and additionally carries the transcription, speaker, and an
+	// optional base64 WAV recording.
+	if t.node.KWS.AutoAsk {
+		func() {
+			log.Printf("[Node:%s] AutoAsk: playing wake reply then listening for the next speech...\n", t.node.NodeID)
+			askCfg := ask.Config{
+				Preroll:             t.pre,
+				ContextID:           "autoask-" + t.node.NodeID,
+				NodeID:              t.node.NodeID,
+				TTSText:             replyText,
+				BargeIn:             t.node.KWS.AutoAskBargeIn,
+				VADTimeoutSeconds:   t.node.GetAutoAskTimeoutSeconds(10),
+				CaptureDelaySeconds: t.node.GetAutoAskCaptureDelaySeconds(1.5),
+				Priority:            t.node.KWS.Priority,
+				InCall:              t.inCall,
+			}
+			var result ask.Result
+			command := ""
+			if followed {
+				log.Printf("[Node:%s] AutoAsk: a command follows the wake word; listening on without a reply.\n", t.node.NodeID)
+				oneBreathCfg := askCfg
+				oneBreathCfg.Continuation, t.follow = t.follow, nil // the ask removes it
+				t.continuing.Store(true)
+				result = t.ask.Run(wakeCtx, oneBreathCfg)
+				t.continuing.Store(false)
+				if result.Status == "success" {
+					// The turn heard the wake word too: the command is what follows it.
+					var found bool
+					command, found = ai.StripWake(t.node.KWS.Verify, t.keyword, result.Transcription, t.lang)
+					if !found {
+						log.Printf("[Node:%s] AutoAsk: wake phrase not found in %q; passing it whole.\n", t.node.NodeID, result.Transcription)
+					}
+					if len(wakematch.Words(command)) == 0 {
+						// What followed the wake word was not a command (a cough,
+						// a noise): answer as if they had paused.
+						log.Printf("[Node:%s] AutoAsk: nothing said after the wake word (%q); replying and listening.\n", t.node.NodeID, result.Transcription)
+						followed = false
+					}
+				}
+			}
+			if !followed {
+				result = t.ask.Run(wakeCtx, askCfg)
+			}
+
+			event := protocol.Response{
+				Event:     "wake",
+				NodeID:    t.node.NodeID,
+				Keyword:   t.keyword,
+				AutoAsk:   true,
+				Status:    result.Status,
+				Text:      result.Transcription,
+				Speaker:   result.Speaker,
+				InCall:    result.InCall,
+				Timestamp: time.Now().Unix(),
+			}
+
+			if followed && result.Status == "success" {
+				event.Text = command
+			}
+
+			switch result.Status {
+			case "success":
+				log.Printf("[Node:%s] AutoAsk Result: \"%s\"\n", t.node.NodeID, event.Text)
+				if t.node.KWS.AutoAskRecord && len(result.Audio) > 0 {
+					sr := result.SampleRate
+					if sr <= 0 {
+						sr = 16000
+					}
+					event.Recording = base64.StdEncoding.EncodeToString(audio.EncodeWAVFloat32(result.Audio, sr))
+					event.SampleRate = sr
+				}
+			case "silence_timeout":
+				log.Printf("[Node:%s] AutoAsk: No speech captured (silence).\n", t.node.NodeID)
+			default:
+				log.Printf("[Node:%s] AutoAsk: session ended with status '%s' (%s)\n", t.node.NodeID, result.Status, result.ErrorMessage)
+			}
+
+			t.events.Publish(event)
+		}()
+		return
+	}
+
+	// No AutoAsk: raise the device-only wake event, then optionally play the reply.
+	t.events.Publish(protocol.Response{
+		Event:     "wake",
+		NodeID:    t.node.NodeID,
+		Keyword:   t.keyword,
+		InCall:    t.inCall,
+		Timestamp: time.Now().Unix(),
+	})
+
+	if replyText == "" {
+		return
+	}
+	log.Printf("[Node:%s] TTS: Routing wake reply through brain: \"%s\"\n", t.node.NodeID, replyText)
+	// In a call the reply is for the node alone.
+	if err := t.speak(wakeCtx, replyText); err != nil {
+		log.Printf("[Node:%s] TTS: Failed to play wake reply: %v\n", t.node.NodeID, err)
+	}
+}

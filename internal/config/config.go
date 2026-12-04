@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"gocalis/internal/wakematch"
 )
 
 // Config holds the main application configuration.
@@ -199,10 +201,11 @@ type VADConfig struct {
 
 // ASRConfig contains global Speech-to-Text configurations.
 type ASRConfig struct {
-	Engine   string `yaml:"engine"` // whisper or moonshine (merged decoder)
+	Engine   string `yaml:"engine"` // whisper, moonshine (merged decoder) or nemo_transducer
 	Language string `yaml:"language"`
 	Encoder  string `yaml:"encoder"`
 	Decoder  string `yaml:"decoder"`
+	Joiner   string `yaml:"joiner"` // nemo_transducer only
 	Tokens   string `yaml:"tokens"`
 }
 
@@ -584,6 +587,34 @@ func (v *WakeVerifyConfig) Normalize() error {
 	return nil
 }
 
+// CheckPhrases rejects a wake phrase or confusable that has nothing to match
+// in lang: no words ("", "¡!"), or only letters the language does not sound
+// ("h" in Spanish). The matcher would skip it, so a keyword whose phrases
+// are all such would refuse every wake word without saying why.
+func (v WakeVerifyConfig) CheckPhrases(lang string) error {
+	sounds := func(phrase string) bool {
+		for _, w := range wakematch.Words(phrase) {
+			if wakematch.Key(w, lang) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for keyword, phrases := range v.Phrases {
+		for _, p := range phrases {
+			if !sounds(p) {
+				return fmt.Errorf("phrases for %q: %q has no word to match", keyword, p)
+			}
+		}
+	}
+	for _, p := range v.Confusables {
+		if !sounds(p) {
+			return fmt.Errorf("confusables: %q has no word to match", p)
+		}
+	}
+	return nil
+}
+
 func (c *Config) normalizeAndValidate() error {
 	if c.GlobalNumThreads == 0 {
 		c.GlobalNumThreads = 4
@@ -591,8 +622,10 @@ func (c *Config) normalizeAndValidate() error {
 	if c.GlobalNumThreads < 1 || c.GlobalNumThreads > 256 {
 		return fmt.Errorf("global_num_threads must be in [1,256]")
 	}
-	if c.Models.ASR.Engine != "whisper" && c.Models.ASR.Engine != "moonshine" {
-		return fmt.Errorf("models.asr.engine must be whisper or moonshine")
+	switch c.Models.ASR.Engine {
+	case "whisper", "moonshine", "nemo_transducer":
+	default:
+		return fmt.Errorf("models.asr.engine must be whisper, moonshine or nemo_transducer")
 	}
 	if c.Models.ASR.Language == "" {
 		c.Models.ASR.Language = "es"
@@ -601,6 +634,9 @@ func (c *Config) normalizeAndValidate() error {
 		return fmt.Errorf("models.tts.engine must be vits or supertonic")
 	}
 	paths := map[string]string{"models.asr.encoder": c.Models.ASR.Encoder, "models.asr.decoder": c.Models.ASR.Decoder, "models.asr.tokens": c.Models.ASR.Tokens, "models.vad.silero_onnx_path": c.Models.VAD.SileroOnnxPath, "models.speaker_id.model": c.Models.SpeakerID.Model}
+	if c.Models.ASR.Engine == "nemo_transducer" {
+		paths["models.asr.joiner"] = c.Models.ASR.Joiner
+	}
 	if c.Models.TTS.Engine == "supertonic" {
 		paths["models.tts.model_dir"] = c.Models.TTS.ModelDir
 	} else {
@@ -707,6 +743,9 @@ func (c *Config) normalizeAndValidate() error {
 			return fmt.Errorf("node %s: invalid ask duration", n.NodeID)
 		}
 		if err := n.KWS.Verify.Normalize(); err != nil {
+			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
+		}
+		if err := n.KWS.Verify.CheckPhrases(c.Models.ASR.Language); err != nil {
 			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
 		}
 		for _, text := range n.KWS.WakeResponses {
@@ -830,6 +869,9 @@ func (c *Config) ValidateModelFiles(mode, nodeID string) error {
 	}
 	if asr {
 		files = append(files, c.Models.ASR.Encoder, c.Models.ASR.Decoder, c.Models.ASR.Tokens)
+		if c.Models.ASR.Engine == "nemo_transducer" {
+			files = append(files, c.Models.ASR.Joiner)
+		}
 	}
 	if speaker {
 		files = append(files, c.Models.SpeakerID.Model)

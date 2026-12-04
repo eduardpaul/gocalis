@@ -72,6 +72,53 @@ func TestRejectInvalidConfiguration(t *testing.T) {
 	}
 }
 
+// nemoConfig selects the NeMo transducer, which needs a joiner as well.
+var nemoConfig = strings.Replace(strings.Replace(minimalConfig, "engine: moonshine", "engine: nemo_transducer", 1),
+	"    tokens: tokens.txt", "    joiner: joiner.onnx\n    tokens: tokens.txt", 1)
+
+func TestNemoTransducerNeedsItsJoiner(t *testing.T) {
+	cfg, err := loadText(t, nemoConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := cfg.Models.ASR; a.Engine != "nemo_transducer" || a.Joiner != "joiner.onnx" || a.Language != "es" {
+		t.Fatalf("asr = %+v", a)
+	}
+	if _, err := loadText(t, strings.Replace(nemoConfig, "    joiner: joiner.onnx\n", "", 1)); err == nil || !strings.Contains(err.Error(), "models.asr.joiner") {
+		t.Fatalf("missing joiner: err = %v", err)
+	}
+	// Only the transducer needs a joiner: Moonshine without one loads.
+	if _, err := loadText(t, minimalConfig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNemoTransducerModelFilesIncludeTheJoiner(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"encoder.onnx", "decoder.onnx", "tokens.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := loadText(t, nemoConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Models.ASR.Encoder = filepath.Join(dir, "encoder.onnx")
+	cfg.Models.ASR.Decoder = filepath.Join(dir, "decoder.onnx")
+	cfg.Models.ASR.Tokens = filepath.Join(dir, "tokens.txt")
+	cfg.Models.ASR.Joiner = filepath.Join(dir, "joiner.onnx")
+	if err := cfg.ValidateModelFiles("asr-file", "room"); err == nil || !strings.Contains(err.Error(), "joiner.onnx") {
+		t.Fatalf("missing joiner file: err = %v", err)
+	}
+	if err := os.WriteFile(cfg.Models.ASR.Joiner, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateModelFiles("asr-file", "room"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestZeroCaptureDelayIsHonored(t *testing.T) {
 	n := NodeConfig{}
 	if got := n.GetAutoAskCaptureDelaySeconds(1.5); got != 0 {
@@ -270,6 +317,27 @@ func TestICETCPPortAndIPs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := loadText(t, text); err == nil {
 				t.Fatal("invalid config accepted")
+			}
+		})
+	}
+}
+
+func TestWakeVerifyPhrasesMustHaveWords(t *testing.T) {
+	node := func(verify string) string {
+		return minimalConfig + "    kws:\n      verify:\n        enabled: true\n" + verify
+	}
+	if _, err := loadText(t, node("        phrases:\n          AMBROSIO: [\"hey ambrosio\", \"ella en procio\"]\n        confusables: [\"ambrosía\"]\n")); err != nil {
+		t.Fatalf("valid phrases refused: %v", err)
+	}
+	for name, verify := range map[string]string{
+		"empty phrase":       "        phrases:\n          AMBROSIO: [\"\"]\n",
+		"punctuation only":   "        phrases:\n          AMBROSIO: [\"hey ambrosio\", \"¡!\"]\n",
+		"silent letter only": "        phrases:\n          AMBROSIO: [\"h\"]\n",
+		"empty confusable":   "        confusables: [\" \"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadText(t, node(verify)); err == nil {
+				t.Fatal("a phrase with no word to match was accepted")
 			}
 		})
 	}

@@ -73,7 +73,7 @@ const maxQueuedJobs = 32
 const MaxTextBytes = 4000
 const MaxAudioSeconds = 120
 
-// --- Whisper/Moonshine ASR Implementation with Priority Queue ---
+// --- Whisper/Moonshine/NeMo transducer ASR Implementation with Priority Queue ---
 
 type asrJob struct {
 	queued     time.Time
@@ -99,7 +99,9 @@ type whisperTranscriber struct {
 
 // NewTranscriber initializes a new Transcriber using configuration.
 func NewTranscriber(cfg config.ASRConfig, numThreads int) (Transcriber, error) {
-	if cfg.Engine != "whisper" && cfg.Engine != "moonshine" {
+	switch cfg.Engine {
+	case "whisper", "moonshine", "nemo_transducer":
+	default:
 		return nil, fmt.Errorf("unsupported ASR engine %q", cfg.Engine)
 	}
 	config := sherpa.OfflineRecognizerConfig{}
@@ -112,10 +114,20 @@ func NewTranscriber(cfg config.ASRConfig, numThreads int) (Transcriber, error) {
 	config.ModelConfig.Provider = "cpu"
 	config.DecodingMethod = "greedy_search"
 
-	if cfg.Engine == "moonshine" {
+	switch cfg.Engine {
+	case "moonshine":
 		config.ModelConfig.Moonshine.Encoder = cfg.Encoder
 		config.ModelConfig.Moonshine.MergedDecoder = cfg.Decoder
-	} else {
+	case "nemo_transducer":
+		// NeMo FastConformer transducer (e.g. the Spanish
+		// sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8): one
+		// language per model, so no language setting; it writes punctuation
+		// and capitals, which wakematch ignores.
+		config.ModelConfig.Transducer.Encoder = cfg.Encoder
+		config.ModelConfig.Transducer.Decoder = cfg.Decoder
+		config.ModelConfig.Transducer.Joiner = cfg.Joiner
+		config.ModelConfig.ModelType = "nemo_transducer"
+	default:
 		config.ModelConfig.Whisper.Encoder = cfg.Encoder
 		config.ModelConfig.Whisper.Decoder = cfg.Decoder
 		config.ModelConfig.Whisper.Language = cfg.Language
