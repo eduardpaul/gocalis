@@ -185,11 +185,24 @@ Publish JSON payloads to:
       "text": "Hola, bienvenido a casa."
     }
     ```
-*   `gocalis/cmd/asr`
+*   `gocalis/cmd/asr`: a file in gocalis's working directory (`audio_file`, WAV),
+    or the audio itself in the message (`audio_base64`: a WAV or Ogg Opus file,
+    such as a Telegram voice note; at most 120 s and 8 MiB). With
+    `audio_base64`, `node_id` needs not be a node: it and `context_id` come back
+    in the answer (`asr_completed`, or `error`), so a caller can match it. Use a
+    low `priority` (below the wake nodes') so it never delays a spoken command.
     ```json
     {
       "node_id": "living_room",
       "audio_file": "received_audio.wav"
+    }
+    ```
+    ```json
+    {
+      "node_id": "telegram_voice",
+      "context_id": "voice-1a2b",
+      "priority": -1,
+      "audio_base64": "T2dnUwACAAAAAAAAAAA…"
     }
     ```
 *   `gocalis/cmd/speaker_id`
@@ -244,7 +257,7 @@ Events are published to `gocalis/event/<event_type>`, for example:
       "keyword": "hola"
     }
     ```
-*   `gocalis/event/asr_completed`
+*   `gocalis/event/asr_completed` (`context_id`: the request's, if it had one)
     ```json
     {
       "event": "asr_completed",

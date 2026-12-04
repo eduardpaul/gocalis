@@ -2,12 +2,15 @@ package protocol
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"gocalis/internal/ai"
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
@@ -206,4 +209,62 @@ func TestExecutorRunsPluginCommands(t *testing.T) {
 
 	cancel()
 	e.Plugins.Wait()
+}
+
+// fakeASR records what it is asked to transcribe.
+type fakeASR struct {
+	samples int
+	rate    int
+	prio    int
+}
+
+func (f *fakeASR) TranscribeSamples(_ context.Context, samples []float32, rate int, opts ai.JobOptions) (string, error) {
+	f.samples, f.rate, f.prio = len(samples), rate, opts.Priority
+	return "apaga la calefacción", nil
+}
+func (f *fakeASR) TranscribeFile(context.Context, string, ai.JobOptions) (string, error) {
+	return "", fmt.Errorf("no files here")
+}
+func (f *fakeASR) CreateStream() (ai.TranscriptionStream, error) {
+	return nil, fmt.Errorf("no streams")
+}
+func (f *fakeASR) Close() {}
+
+func TestExecutorTranscribesInlineAudio(t *testing.T) {
+	ogg, err := os.ReadFile("../audio/testdata/tone-mono.ogg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asr := &fakeASR{}
+	out := &recorder{}
+	e := &Executor{ASREngine: asr, Publisher: out}
+	ctx := context.Background()
+
+	// a Telegram voice note (Ogg Opus): decoded in memory, answered with its context_id
+	e.Execute(ctx, Request{Action: "asr", NodeID: "telegram_voice", ContextID: "v-1", Priority: -1, AudioBase64: base64.StdEncoding.EncodeToString(ogg)})
+	ev := out.last(t)
+	if ev.Event != "asr_completed" || ev.ContextID != "v-1" || ev.NodeID != "telegram_voice" || ev.Text != "apaga la calefacción" {
+		t.Fatalf("unexpected answer: %+v", ev)
+	}
+	if asr.rate != 48000 || asr.samples < 47000 || asr.samples > 49000 || asr.prio != -1 {
+		t.Fatalf("transcriber got %d samples at %d Hz, priority %d", asr.samples, asr.rate, asr.prio)
+	}
+
+	// what cannot be decoded is an error that names the request
+	e.Execute(ctx, Request{Action: "asr", NodeID: "telegram_voice", ContextID: "v-2", AudioBase64: base64.StdEncoding.EncodeToString([]byte("not audio"))})
+	if ev := out.last(t); ev.Event != "error" || ev.ContextID != "v-2" || !strings.Contains(ev.Message, "unknown audio format") {
+		t.Fatalf("expected an error for v-2, got %+v", ev)
+	}
+	e.Execute(ctx, Request{Action: "asr", NodeID: "telegram_voice", ContextID: "v-3", AudioBase64: "%%%"})
+	if ev := out.last(t); ev.Event != "error" || ev.ContextID != "v-3" {
+		t.Fatalf("expected an error for v-3, got %+v", ev)
+	}
+
+	// one source, not both nor none
+	if err := (Request{Action: "asr", NodeID: "x"}).Validate(); err == nil {
+		t.Fatal("asr without audio was accepted")
+	}
+	if err := (Request{Action: "asr", NodeID: "x", AudioFile: "a.wav", AudioBase64: "AAAA"}).Validate(); err == nil {
+		t.Fatal("asr with both audio_file and audio_base64 was accepted")
+	}
 }

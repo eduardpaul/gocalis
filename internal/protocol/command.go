@@ -241,24 +241,46 @@ func (e *Executor) executePlay(ctx context.Context, req Request) {
 }
 
 func (e *Executor) executeASR(ctx context.Context, req Request) {
-	audioFile, err := e.resolveAudioFile(req.AudioFile)
-	if err != nil {
-		e.publishError(req.NodeID, err.Error())
-		return
+	fail := func(message string) {
+		log.Printf("[Executor] Error (node: %s): %s\n", req.NodeID, message)
+		e.Publisher.Publish(Response{Event: "error", NodeID: req.NodeID, ContextID: req.ContextID, Status: "error", Message: message})
 	}
-
-	log.Printf("[Executor] ASR for file '%s' (node: %s)\n", audioFile, req.NodeID)
-	text, err := e.ASREngine.TranscribeFile(ctx, audioFile, ai.JobOptions{Priority: req.Priority})
-	if err != nil {
-		e.publishError(req.NodeID, "ASR transcription failed: "+err.Error())
-		return
+	var text string
+	if req.AudioBase64 != "" {
+		data, err := base64.StdEncoding.DecodeString(req.AudioBase64)
+		if err != nil {
+			fail("audio_base64 is not valid base64")
+			return
+		}
+		samples, rate, err := audio.DecodeAudio(data, ai.MaxAudioSeconds)
+		if err != nil {
+			fail("ASR: " + err.Error())
+			return
+		}
+		log.Printf("[Executor] ASR for %.1f s of audio (node: %s)\n", float64(len(samples))/float64(rate), req.NodeID)
+		if text, err = e.ASREngine.TranscribeSamples(ctx, samples, rate, ai.JobOptions{Priority: req.Priority}); err != nil {
+			fail("ASR transcription failed: " + err.Error())
+			return
+		}
+	} else {
+		audioFile, err := e.resolveAudioFile(req.AudioFile)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		log.Printf("[Executor] ASR for file '%s' (node: %s)\n", audioFile, req.NodeID)
+		if text, err = e.ASREngine.TranscribeFile(ctx, audioFile, ai.JobOptions{Priority: req.Priority}); err != nil {
+			fail("ASR transcription failed: " + err.Error())
+			return
+		}
 	}
 
 	e.Publisher.Publish(Response{
-		Event:  "asr_completed",
-		NodeID: req.NodeID,
-		Status: "success",
-		Text:   text,
+		Event:     "asr_completed",
+		NodeID:    req.NodeID,
+		ContextID: req.ContextID,
+		Status:    "success",
+		Text:      text,
 	})
 }
 
@@ -478,7 +500,14 @@ func (r Request) Validate() error {
 		if len(r.AudioWavBase64) > 8<<20 {
 			return fmt.Errorf("audio payload exceeds 8 MiB")
 		}
-	case "asr", "speaker_id":
+	case "asr":
+		if (r.AudioFile == "") == (r.AudioBase64 == "") {
+			return fmt.Errorf("asr requires audio_file or audio_base64")
+		}
+		if len(r.AudioBase64) > 8<<20 {
+			return fmt.Errorf("audio payload exceeds 8 MiB")
+		}
+	case "speaker_id":
 		if r.AudioFile == "" {
 			return fmt.Errorf("audio_file is required")
 		}

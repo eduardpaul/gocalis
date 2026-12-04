@@ -15,6 +15,12 @@ type Request struct {
 	AudioFile string `json:"audio_file,omitempty"` // For ASR and Speaker ID
 	Priority  int    `json:"priority,omitempty"`   // For TTS/ASR priority sorting
 
+	// AudioBase64 carries the audio to transcribe (action == "asr") in place of
+	// audio_file: a base64 WAV (PCM16) or Ogg Opus file, such as a Telegram
+	// voice note. NodeID need not be a node: it only names the request in the
+	// answer, which also repeats ContextID.
+	AudioBase64 string `json:"audio_base64,omitempty"`
+
 	// AudioWavBase64 carries a base64-encoded PCM16 WAV recording to play back on
 	// a node (action == "play"). It follows the same routing rules as TTS: a
 	// node_id of "all" broadcasts to every node, and Priority orders the turn.
@@ -62,6 +68,7 @@ type Request struct {
 type Response struct {
 	Event          string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "error"
 	NodeID         string `json:"node_id"`
+	ContextID      string `json:"context_id,omitempty"`       // the request's context_id (asr)
 	Status         string `json:"status,omitempty"`           // "success", "error"
 	Text           string `json:"text,omitempty"`             // For ASR result
 	AudioWavBase64 string `json:"audio_wav_base64,omitempty"` // base64 PCM16 WAV recording
