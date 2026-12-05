@@ -35,6 +35,10 @@ const (
 	// talkGap is the silence in what we send after which the next packet
 	// starts a new talkspurt.
 	talkGap = 200 * time.Millisecond
+	// fillAfter is how long nothing may have been sent before a silent frame
+	// goes out: a little over two frames, so that one sent late by what
+	// plays does not get silence pushed in front of it.
+	fillAfter = 45 * time.Millisecond
 )
 
 // sink takes the audio heard from the voice chat, one stream per speaker.
@@ -63,6 +67,7 @@ type link struct {
 	upOnce   sync.Once
 	down     chan struct{} // closed once the transport is lost or closed
 	downOnce sync.Once
+	fillOnce sync.Once
 
 	sendMu   sync.Mutex
 	enc      *opus.Encoder
@@ -169,6 +174,7 @@ func newLink(heard sink) (*link, error) {
 				log.Printf("[Telegram media] SSRC %d: talking over %s\n", l.ssrc, pair)
 			}
 			l.upOnce.Do(func() { close(l.up) })
+			l.fillOnce.Do(func() { go l.fill() })
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			l.downOnce.Do(func() { close(l.down) })
 		}
@@ -255,7 +261,13 @@ func (l *link) send(pcm []int16) error {
 	}
 	l.sendMu.Lock()
 	defer l.sendMu.Unlock()
+	return l.sendLocked(pcm, false)
+}
 
+// sendLocked sends one frame; the caller holds sendMu. A filler frame keeps
+// the RTP clock in step with the time since the last frame, as silence
+// suppression does, so the far side plays what follows on time.
+func (l *link) sendLocked(pcm []int16, filler bool) error {
 	payload := make([]byte, 1275) // the largest Opus frame
 	n, err := l.enc.Encode(pcm, payload)
 	if err != nil {
@@ -265,7 +277,12 @@ func (l *link) send(pcm []int16) error {
 	now := time.Now()
 	first := l.lastSent.IsZero()
 	paused := !first && now.Sub(l.lastSent) > talkGap
-	if paused {
+	if filler && !first {
+		if frames := uint32(now.Sub(l.lastSent) / (20 * time.Millisecond)); frames > 1 {
+			l.ts += (frames - 1) * rtpFrameTicks
+		}
+		paused = false
+	} else if paused {
 		// Keep the RTP clock in step with the pause so the far side does not
 		// play what follows on top of what came before.
 		frames := uint32(now.Sub(l.lastSent) / (20 * time.Millisecond))
@@ -287,12 +304,37 @@ func (l *link) send(pcm []int16) error {
 		Payload: payload[:n],
 	}
 	if l.levelID != 0 {
-		level, err := (&rtp.AudioLevelExtension{Level: audioLevel(pcm), Voice: true}).Marshal()
+		level := audioLevel(pcm)
+		// Silence is not voice: Telegram would show gocalis as speaking.
+		ext, err := (&rtp.AudioLevelExtension{Level: level, Voice: level < silentLevel}).Marshal()
 		if err == nil {
-			_ = packet.Header.SetExtension(l.levelID, level)
+			_ = packet.Header.SetExtension(l.levelID, ext)
 		}
 	}
 	return l.track.WriteRTP(packet)
+}
+
+// fill sends a silent frame whenever nothing else was sent for fillAfter,
+// until the transport is down, as a member with an open microphone does.
+// Telegram's apps set up a speaker's playback when its packets arrive, so
+// without them the first second of whatever gocalis says after a silence is
+// lost.
+func (l *link) fill() {
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	silence := make([]int16, frameSamples)
+	for {
+		select {
+		case <-l.down:
+			return
+		case <-ticker.C:
+		}
+		l.sendMu.Lock()
+		if time.Since(l.lastSent) >= fillAfter {
+			_ = l.sendLocked(silence, true)
+		}
+		l.sendMu.Unlock()
+	}
 }
 
 // receive decodes one speaker's stream until it ends.
@@ -346,6 +388,9 @@ func (l *link) close() {
 
 // audioLevel is the level of a frame the way the RTP header extension carries
 // it: 0 for full scale down to 127 for silence, in dB below full scale.
+// silentLevel is the audio level (-dBov) from which a frame is not voice.
+const silentLevel = 70
+
 func audioLevel(pcm []int16) uint8 {
 	var sum float64
 	for _, s := range pcm {

@@ -26,6 +26,7 @@ type fakeSFU struct {
 	writer   webrtc.TrackLocalWriter
 	heard    []int16 // what the client sent, decoded
 	levelIDs map[uint8]int
+	voiced   int // packets whose audio level says voice
 }
 
 // Bind and the rest make fakeSFU a local track that writes packets with
@@ -84,6 +85,10 @@ func newFakeSFU(t *testing.T) *fakeSFU {
 			s.heard = append(s.heard, pcm[:n]...)
 			for _, id := range packet.Header.GetExtensionIDs() {
 				s.levelIDs[id]++
+			}
+			var level rtp.AudioLevelExtension
+			if raw := packet.Header.GetExtension(1); raw != nil && level.Unmarshal(raw) == nil && level.Voice {
+				s.voiced++
 			}
 			s.mu.Unlock()
 		}
@@ -413,5 +418,41 @@ func TestAudioLevel(t *testing.T) {
 	}
 	if got := audioLevel(tone(440, 3276, 1)[0]); got < 20 || got > 26 {
 		t.Fatalf("a tone at a tenth of full scale has level %d, want about 23", got)
+	}
+}
+
+// With nothing to say the link sends silence, as an open microphone does, so
+// that what it says next is played from its first word; silence is not marked
+// as voice.
+func TestLinkSendsSilenceWhenIdle(t *testing.T) {
+	sfu := newFakeSFU(t)
+	l, err := newLink(&collector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+	payload, err := l.joinPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.connect(sfu.join(payload)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-l.up:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the transport did not connect")
+	}
+	time.Sleep(time.Second)
+
+	sfu.mu.Lock()
+	heard, voiced := len(sfu.heard), sfu.voiced
+	sfu.mu.Unlock()
+	// A second of nothing to say: a frame at least every 100 ms.
+	if heard < 10*frameSamples {
+		t.Fatalf("the server got %d samples in a second of silence, want a steady stream", heard)
+	}
+	if voiced != 0 {
+		t.Fatalf("%d silent packets were marked as voice", voiced)
 	}
 }
