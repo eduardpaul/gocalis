@@ -48,6 +48,12 @@ type NodeRuntime struct {
 	threads int
 
 	newAudioNode AudioNodeFactory
+
+	// audio is the transport of a node a plugin brings: given rather than
+	// built, and owned by the plugin, so Run neither connects nor closes it.
+	audio audionode.AudioNode
+	// registered, when set, is closed once the node is in the brain.
+	registered chan struct{}
 }
 
 // New creates a NodeRuntime with the default WebRTC audio-node factory.
@@ -133,7 +139,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	})
 
 	var rtcCfg webrtc.Config
-	if nodeCfg.Type == "rtc_stream" {
+	if r.audio != nil {
+		// A plugin's node: its transport is the plugin's.
+	} else if nodeCfg.Type == "rtc_stream" {
 		var err error
 		if rtcCfg, err = rtcConfig(nodeCfg); err != nil {
 			log.Printf("[Node:%s] Error parsing apiURL: %v\n", nodeCfg.NodeID, err)
@@ -198,7 +206,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 
 	// Initialize the audio transport (WebRTC/go2rtc or local audio device).
 	var audioNode audionode.AudioNode
-	if nodeCfg.Type == "local" {
+	if r.audio != nil {
+		audioNode = r.audio
+	} else if nodeCfg.Type == "local" {
 		log.Printf("[Node:%s] Initializing local audio hardware transport...\n", nodeCfg.NodeID)
 		audioNode = localaudio.New(nodeCfg)
 	} else {
@@ -214,7 +224,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	defer func() {
 		asrTasks.Close() // it may start a wake turn: before wakeTasks
 		wakeTasks.Close()
-		_ = audioNode.Close()
+		if r.audio != nil {
+			audioNode.OnAudio(nil)
+		} else {
+			_ = audioNode.Close()
+		}
 		if wakeStream != nil {
 			wakeStream.Close()
 		}
@@ -307,10 +321,17 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		log.Printf("[Node:%s] Failed to create Wake Word Stream: %v\n", nodeCfg.NodeID, err)
 		return
 	}
+	// Whoever waits for the node has it now, wake word included: a failure
+	// before here took it out again, and is theirs to report.
+	if r.registered != nil {
+		close(r.registered)
+	}
 
 	// Subscribe incoming audio: wake word runs on the continuous stream while
 	// speaker ID and ask/capture are routed through the VAD Gate.
-	halfDuplex := !nodeCfg.RTCStream.EchoCancellation
+	// A plugin's node never hears its own playback (a voice chat sends each
+	// member the others), so it stays full duplex.
+	halfDuplex := r.audio == nil && !nodeCfg.RTCStream.EchoCancellation
 	previousState := node.StateIdle
 	wakeActive := false // whether the wake stream is currently being fed
 	askInCall := false  // whether an ask was listening to the node on the last chunk of a call
@@ -409,7 +430,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			if !(continuing.Load() && (state == node.StateListening || state == node.StateProcessing)) {
 				vadGate.Reset()
 			}
-			if previousState == node.StateIntercom {
+			// A plugin's node hears no echo of the call (see halfDuplex).
+			if previousState == node.StateIntercom && r.audio == nil {
 				intercomGuardUntil = time.Now().Add(intercomTail)
 			}
 			if cutter != nil {
@@ -515,6 +537,13 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 		}
 	})
+
+	if r.audio != nil {
+		log.Printf("[Node:%s] Wake word on the plugin's audio\n", nodeCfg.NodeID)
+		<-ctx.Done()
+		log.Printf("[Node:%s] Closing node handler...\n", nodeCfg.NodeID)
+		return
+	}
 
 	// Connect to the transport.
 	connectTarget := "local audio devices"

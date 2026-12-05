@@ -97,6 +97,8 @@ func (p *Plugin) unuse(c *call, hangUp bool) {
 	defer p.mu.Unlock()
 	c.users--
 	switch {
+	case p.settings.Standby && c.isAnswered():
+		// Standby: gocalis stays while anybody of the group is there.
 	case hangUp:
 		c.stop(errDone)
 	case c.users > 0 || c.over():

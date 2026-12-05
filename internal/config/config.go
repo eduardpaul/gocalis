@@ -30,11 +30,13 @@ type Config struct {
 
 // PluginConfig switches one plugin on. ID is how API requests address it; Type
 // selects the plugin code compiled into this build; Settings belong to that
-// type, which reads them with DecodeSettings.
+// type, which reads them with DecodeSettings. KWS gives the node the plugin
+// adds a wake word, as a configured node's kws does.
 type PluginConfig struct {
 	ID       string    `yaml:"id"`
 	Type     string    `yaml:"type"`
 	Settings yaml.Node `yaml:"settings"`
+	KWS      KWSConfig `yaml:"kws"`
 }
 
 // DecodeSettings reads the plugin's settings into its own struct. Like the
@@ -543,6 +545,46 @@ func LoadConfig(filePath string) (*Config, error) {
 	return &cfg, nil
 }
 
+// validateKWS checks a wake word configuration, of a node or of the node a
+// plugin adds; owner names it in the errors.
+func (c *Config) validateKWS(owner string, k *KWSConfig) error {
+	if k.Enabled {
+		if k.Encoder == "" || k.Decoder == "" || k.Joiner == "" || k.Tokens == "" || k.KeywordsFile == "" {
+			return fmt.Errorf("%s: all KWS model paths are required", owner)
+		}
+		if k.Threshold == 0 {
+			k.Threshold = 0.25
+		}
+		if !validNumber(float64(k.Threshold), 0.01, 1) {
+			return fmt.Errorf("%s: invalid KWS threshold", owner)
+		}
+	}
+	if k.ASRFallback && (!k.Enabled || !k.Verify.Enabled || len(k.Verify.Phrases) == 0) {
+		return fmt.Errorf("%s: kws.asr_fallback needs kws.enabled and kws.verify.enabled with phrases", owner)
+	}
+	if !validNumber(k.ASRFallbackMaxSeconds, 0, 30) {
+		return fmt.Errorf("%s: kws.asr_fallback_max_seconds must be in [0,30]", owner)
+	}
+	if k.NumThreads < 0 || k.NumThreads > c.GlobalNumThreads {
+		return fmt.Errorf("%s: KWS threads exceed global thread budget", owner)
+	}
+	if !validNumber(k.AutoAskTimeoutSeconds, 0, 120) || !validNumber(k.PostSpeechSilenceSeconds, 0, 20) || !validNumber(k.AutoAskCaptureDelaySeconds, -1, 20) {
+		return fmt.Errorf("%s: invalid ask duration", owner)
+	}
+	if err := k.Verify.Normalize(); err != nil {
+		return fmt.Errorf("%s: kws.verify: %w", owner, err)
+	}
+	if err := k.Verify.CheckPhrases(c.Models.ASR.Language); err != nil {
+		return fmt.Errorf("%s: kws.verify: %w", owner, err)
+	}
+	for _, text := range k.WakeResponses {
+		if len(text) > 4000 {
+			return fmt.Errorf("%s: wake response exceeds 4000 bytes", owner)
+		}
+	}
+	return nil
+}
+
 // GetKWSNumThreads returns the node-specific KWS num threads, falling back to a default value if not specified (<=0).
 func (n *NodeConfig) GetKWSNumThreads(defaultVal int) int {
 	if n.KWS.NumThreads > 0 {
@@ -780,39 +822,8 @@ func (c *Config) normalizeAndValidate() error {
 		if !validNumber(float64(n.RTCStream.OutputGainDb), -60, 30) {
 			return fmt.Errorf("node %s: invalid output gain", n.NodeID)
 		}
-		if n.KWS.Enabled {
-			if n.KWS.Encoder == "" || n.KWS.Decoder == "" || n.KWS.Joiner == "" || n.KWS.Tokens == "" || n.KWS.KeywordsFile == "" {
-				return fmt.Errorf("node %s: all KWS model paths are required", n.NodeID)
-			}
-			if n.KWS.Threshold == 0 {
-				n.KWS.Threshold = 0.25
-			}
-			if !validNumber(float64(n.KWS.Threshold), 0.01, 1) {
-				return fmt.Errorf("node %s: invalid KWS threshold", n.NodeID)
-			}
-		}
-		if n.KWS.ASRFallback && (!n.KWS.Enabled || !n.KWS.Verify.Enabled || len(n.KWS.Verify.Phrases) == 0) {
-			return fmt.Errorf("node %s: kws.asr_fallback needs kws.enabled and kws.verify.enabled with phrases", n.NodeID)
-		}
-		if !validNumber(n.KWS.ASRFallbackMaxSeconds, 0, 30) {
-			return fmt.Errorf("node %s: kws.asr_fallback_max_seconds must be in [0,30]", n.NodeID)
-		}
-		if n.KWS.NumThreads < 0 || n.KWS.NumThreads > c.GlobalNumThreads {
-			return fmt.Errorf("node %s: KWS threads exceed global thread budget", n.NodeID)
-		}
-		if !validNumber(n.KWS.AutoAskTimeoutSeconds, 0, 120) || !validNumber(n.KWS.PostSpeechSilenceSeconds, 0, 20) || !validNumber(n.KWS.AutoAskCaptureDelaySeconds, -1, 20) {
-			return fmt.Errorf("node %s: invalid ask duration", n.NodeID)
-		}
-		if err := n.KWS.Verify.Normalize(); err != nil {
-			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
-		}
-		if err := n.KWS.Verify.CheckPhrases(c.Models.ASR.Language); err != nil {
-			return fmt.Errorf("node %s: kws.verify: %w", n.NodeID, err)
-		}
-		for _, text := range n.KWS.WakeResponses {
-			if len(text) > 4000 {
-				return fmt.Errorf("node %s: wake response exceeds 4000 bytes", n.NodeID)
-			}
+		if err := c.validateKWS("node "+n.NodeID, &n.KWS); err != nil {
+			return err
 		}
 	}
 	pluginIDs := make(map[string]bool)
@@ -837,6 +848,9 @@ func (c *Config) normalizeAndValidate() error {
 		}
 		if p.Type == "" {
 			return fmt.Errorf("plugin %s: type is required", p.ID)
+		}
+		if err := c.validateKWS("plugin "+p.ID, &p.KWS); err != nil {
+			return err
 		}
 	}
 	if c.Intercom.ResumeSeconds != nil && !validNumber(*c.Intercom.ResumeSeconds, 0, 300) {
@@ -951,6 +965,11 @@ func (c *Config) ValidateModelFiles(mode, nodeID string) error {
 	for _, n := range c.Nodes {
 		if kws && n.KWS.Enabled && (mode == "webrtc" || n.NodeID == nodeID) {
 			files = append(files, n.KWS.Encoder, n.KWS.Decoder, n.KWS.Joiner, n.KWS.Tokens, n.KWS.KeywordsFile)
+		}
+	}
+	for _, p := range c.Plugins {
+		if kws && p.KWS.Enabled && mode == "webrtc" {
+			files = append(files, p.KWS.Encoder, p.KWS.Decoder, p.KWS.Joiner, p.KWS.Tokens, p.KWS.KeywordsFile)
 		}
 	}
 	for _, path := range files {

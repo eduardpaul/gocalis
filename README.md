@@ -642,8 +642,11 @@ plugins:
 
 A plugin can add a **node**, whose id is the plugin's. `tts`, `play`, `ask`
 and `intercom` reach it like a configured node, so flows use it with the
-nodes they already have. It can also take commands of its own, and report
-with events that carry its id:
+nodes they already have. A `kws` block on the plugin's entry, the same as a
+configured node's (wake word, `verify`, `one_breath`, `wake_in_call`, ...),
+gives that node a wake word: it listens to what the plugin's transport
+delivers, and its `wake` events carry the plugin's id. The plugin can also
+take commands of its own, and report with events that carry its id:
 
 ```json
 {"action": "plugin", "plugin": "telegram", "command": "hangup"}
@@ -709,7 +712,17 @@ plugins:
       title: "Timbre"
       ring_seconds: 60
       idle_seconds: 15
+      standby: true       # optional: join whoever goes into the voice chat
+    kws:                  # optional: "Ambrosio" said in the voice chat
+      enabled: true
+      wake_in_call: true  # also during an intercom call (phones cancel their own echo)
+      # ...models, keywords_file, verify, as on a configured node
 ```
+
+With `kws`, whoever is in the voice chat with gocalis can use the wake word as
+in a room: on its own, or in an intercom call with `wake_in_call` (for
+instance to have a flow add another node to the call). It hears only while
+gocalis is in the voice chat and somebody answered.
 
 - **The account.** Only a Telegram *user* can be in a voice chat; a bot
   cannot. Give gocalis an account of its own: an account is in a voice chat
@@ -734,6 +747,16 @@ plugins:
 - **`idle_seconds`** (default 15) is how long gocalis stays after a `tts`,
   `play` or `ask`, so that a reply does not ring again. An intercom call hangs
   up as soon as it is over.
+- **`standby`** (default off): whenever somebody of the group is in its voice
+  chat, gocalis joins them (within about 10 seconds, at once when Telegram
+  reports it), without ringing: `call_answered` with `standby: true`. The
+  node is then answered, like a room somebody is in: with `kws` they can say
+  the wake word, and a flow can put the node in an intercom call. In standby
+  gocalis stays until everybody on Telegram has left, the voice chat is
+  closed or `hangup` is sent: neither the end of a turn nor that of an
+  intercom call (`intercom_stop`) takes it out, and that holds for calls that
+  rang too, once answered. After `hangup` it leaves that voice chat alone
+  until it has seen it empty.
 
 | Command | Meaning |
 |---|---|
@@ -743,7 +766,7 @@ plugins:
 |---|---|
 | `call_ringing` | The voice chat is open and nobody is there yet. `data`: `chat`, `ring_seconds`, `started_voice_chat`. |
 | `call_answered` | Somebody came in. `data`: `chat`, `answered` (their names). |
-| `call_ended` | gocalis is out of the voice chat. `reason`: `unanswered` (nobody came in time), `hung_up` (everybody on Telegram left), `completed` (nothing more to do on the node: the intercom call is over, or `idle_seconds` passed), `closed` (the voice chat was closed from Telegram), `cancelled` (what rang was given up before anybody answered), `stopped` (`hangup`), `shutdown`, or `error` with `message`. `data`: `chat`, `answered` (whether anybody came in), `duration_seconds`. |
+| `call_ended` | gocalis is out of the voice chat. `reason`: `unanswered` (nobody came in time), `hung_up` (everybody on Telegram left), `completed` (nothing more to do on the node: the intercom call is over, or `idle_seconds` passed), `closed` (the voice chat was closed from Telegram), `cancelled` (what rang was given up before anybody answered), `stopped` (`hangup`), `shutdown`, or `error` with `message`. `data`: `chat`, `answered` (whether anybody came in), `duration_seconds`, `standby` (standby joined; nobody was rung). |
 
 These come on top of the node's own events (`state_changed` with `RINGING`,
 and the ones of whatever action used the node), and all carry `node_id` and

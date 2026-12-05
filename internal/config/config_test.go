@@ -215,10 +215,35 @@ func TestRejectInvalidPlugins(t *testing.T) {
 		"unknown key":   "plugins:\n  - id: door\n    type: example\n    colour: red\n",
 		"id of a node":  "plugins:\n  - id: room\n    type: example\n",
 		"id all":        "plugins:\n  - id: all\n    type: example\n",
+		// The node a plugin adds is held to a configured node's wake word rules.
+		"kws without models":          "plugins:\n  - id: door\n    type: example\n    kws:\n      enabled: true\n",
+		"asr_fallback without verify": "plugins:\n  - id: door\n    type: example\n    kws:\n      asr_fallback: true\n",
 	} {
 		if _, err := loadText(t, minimalConfig+plugins); err == nil {
 			t.Errorf("%s: expected the configuration to be refused", name)
 		}
+	}
+}
+
+func TestPluginWakeWord(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig+`plugins:
+  - id: door
+    type: example
+    kws:
+      enabled: true
+      encoder: e.onnx
+      decoder: d.onnx
+      joiner: j.onnx
+      tokens: tokens.txt
+      keywords_file: keywords.txt
+      wake_in_call: true
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kws := cfg.Plugins[0].KWS
+	if !kws.Enabled || !kws.WakeInCall || kws.Threshold != 0.25 {
+		t.Fatalf("plugin kws = %+v; want it enabled, armed in calls, with the default threshold", kws)
 	}
 }
 

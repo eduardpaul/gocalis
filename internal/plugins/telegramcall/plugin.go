@@ -67,6 +67,11 @@ type Settings struct {
 	// tts, play or ask, in case another follows (the reply to an answer). An
 	// intercom call hangs up when it is over.
 	IdleSeconds float64 `yaml:"idle_seconds"`
+	// Standby makes gocalis join the group's voice chat whenever somebody of
+	// the group is in it, and stay there for as long as anybody is: the node
+	// is then answered, and with a wake word (the plugin's kws) it listens
+	// like a room. A turn or an intercom call ending does not take it out.
+	Standby bool `yaml:"standby"`
 }
 
 const (
@@ -75,6 +80,9 @@ const (
 	maxRingSeconds     = 240
 	defaultIdleSeconds = 15
 	maxIdleSeconds     = 300
+	// maxStandbyBackoff caps the wait after failed standby calls at
+	// standbyEvery << maxStandbyBackoff.
+	maxStandbyBackoff = 5
 )
 
 // connectFunc logs in to Telegram and calls ready with the account once it is
@@ -94,13 +102,23 @@ type Plugin struct {
 	// lookEvery is how often a call looks at who is in the voice chat when
 	// Telegram does not report a change by itself.
 	lookEvery time.Duration
-	ringFor   time.Duration
-	idleFor   time.Duration
+	// standbyEvery is how often standby looks for people in the group's voice
+	// chat when Telegram does not report a change by itself.
+	standbyEvery time.Duration
+	ringFor      time.Duration
+	idleFor      time.Duration
 
 	mu     sync.Mutex
 	api    telegramAPI // nil while not connected
 	detail string
 	call   *call // the stay in the voice chat, from the ring until gocalis is out
+	// declined is the voice chat gocalis was hung up from: standby does not
+	// join it again until it is seen without anybody in it.
+	declined int64
+	// standbyFails counts the standby calls that failed in a row; standby
+	// joins no voice chat again before standbyAfter.
+	standbyFails int
+	standbyAfter time.Time
 
 	audioMu sync.Mutex
 	onAudio func(samples []float32)
@@ -125,13 +143,14 @@ func New(cfg config.PluginConfig, host plugin.Host) (*Plugin, error) {
 		return nil, fmt.Errorf("settings: idle_seconds must be in (0,%d]", maxIdleSeconds)
 	}
 	p := &Plugin{
-		host:      host,
-		settings:  settings,
-		newMedia:  func(heard sink) (media, error) { return newLink(heard) },
-		lookEvery: 3 * time.Second,
-		ringFor:   time.Duration(settings.RingSeconds * float64(time.Second)),
-		idleFor:   time.Duration(settings.IdleSeconds * float64(time.Second)),
-		detail:    "starting",
+		host:         host,
+		settings:     settings,
+		newMedia:     func(heard sink) (media, error) { return newLink(heard) },
+		lookEvery:    3 * time.Second,
+		standbyEvery: 10 * time.Second,
+		ringFor:      time.Duration(settings.RingSeconds * float64(time.Second)),
+		idleFor:      time.Duration(settings.IdleSeconds * float64(time.Second)),
+		detail:       "starting",
 	}
 	p.connect = func(ctx context.Context, ready func(context.Context, telegramAPI, string) error) error {
 		return connectTelegram(ctx, settings, nil, ready)
@@ -177,11 +196,16 @@ func (p *Plugin) Run(ctx context.Context) error {
 			retry = 5 * time.Second
 			p.setAPI(api, "logged in as "+account)
 			defer p.setAPI(nil, "disconnected")
+			// Standby is stopped before the call is ended, so that it
+			// does not join again behind it.
+			stopStandby := p.startStandby(online, api)
 			select {
 			case <-ctx.Done():
+				stopStandby()
 				p.endCall(errShutdown)
 				return nil
 			case <-online.Done():
+				stopStandby()
 				p.endCall(errOffline)
 				return online.Err()
 			}
@@ -202,6 +226,91 @@ func (p *Plugin) Run(ctx context.Context) error {
 		sleep(ctx, retry)
 		retry = min(retry*2, time.Minute)
 	}
+	return nil
+}
+
+// startStandby runs standBy, when the settings ask for it, until ctx ends or
+// the returned function is called, which waits for it to be over.
+func (p *Plugin) startStandby(ctx context.Context, api telegramAPI) (stop func()) {
+	if !p.settings.Standby {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.standBy(ctx, api)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// standBy joins the group's voice chat whenever somebody is in it and gocalis
+// is not, until ctx ends. It looks every standbyEvery, and at once when
+// Telegram reports something while gocalis is out of the voice chat (in it,
+// the reports are the call's).
+func (p *Plugin) standBy(ctx context.Context, api telegramAPI) {
+	ticker := time.NewTicker(p.standbyEvery)
+	defer ticker.Stop()
+	failing := ""
+	for {
+		if err := p.lookIn(ctx, api); err != nil && ctx.Err() == nil {
+			if err.Error() != failing {
+				log.Printf("[Plugin %s] Standby: look at the voice chat: %v\n", p.host.ID, err)
+			}
+			failing = err.Error()
+		} else {
+			failing = ""
+		}
+		var changes <-chan struct{}
+		if !p.inCall() {
+			changes = api.changes()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-changes:
+		}
+	}
+}
+
+// inCall tells whether gocalis is in, or on its way into, the voice chat.
+func (p *Plugin) inCall() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.call != nil && !p.call.over()
+}
+
+// lookIn joins the voice chat when somebody is in it and gocalis is not.
+func (p *Plugin) lookIn(ctx context.Context, api telegramAPI) error {
+	if p.inCall() {
+		return nil
+	}
+	lookCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	vc, others, err := api.occupied(lookCtx, p.settings.Chat)
+	cancel()
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if vc == nil || len(others) == 0 {
+		p.declined = 0
+		return nil
+	}
+	// A call still on its way out counts: how it ended may be a hangup.
+	if vc.ID == p.declined || p.call != nil || p.api == nil || time.Now().Before(p.standbyAfter) {
+		return nil
+	}
+	log.Printf("[Plugin %s] Standby: %d in the voice chat of '%s'; joining\n", p.host.ID, len(others), vc.Chat)
+	c := p.newCall(nil)
+	c.standby = true
+	c.found = *vc
+	p.call = c
+	go c.run()
 	return nil
 }
 

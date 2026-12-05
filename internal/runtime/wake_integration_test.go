@@ -85,35 +85,7 @@ type wakeHarness struct {
 
 func startWakeNode(t *testing.T, models string, kws config.KWSConfig) *wakeHarness {
 	t.Helper()
-	kwFile := filepath.Join(t.TempDir(), "keywords.txt")
-	if err := os.WriteFile(kwFile, []byte("▁HE Y ▁A L F RE D @HEY_ALFRED\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	kws.Enabled = true
-	kws.Encoder = filepath.Join(models, kwsModel, "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
-	kws.Decoder = filepath.Join(models, kwsModel, "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
-	kws.Joiner = filepath.Join(models, kwsModel, "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
-	kws.Tokens = filepath.Join(models, kwsModel, "tokens.txt")
-	kws.KeywordsFile = kwFile
-	kws.Threshold = 0.25
-	kws.AutoAsk = true
-	kws.PostSpeechSilenceSeconds = 1.0
-	if err := kws.Verify.Normalize(); err != nil {
-		t.Fatal(err)
-	}
-
-	global := &config.Config{}
-	global.Models.VAD.SileroOnnxPath = filepath.Join(models, "silero_vad.onnx")
-	global.Models.VAD.Threshold = 0.5
-	global.Models.ASR = config.ASRConfig{Engine: "moonshine", Language: "es",
-		Encoder: filepath.Join(models, asrModel, "encoder_model.ort"),
-		Decoder: filepath.Join(models, asrModel, "decoder_model_merged.ort"),
-		Tokens:  filepath.Join(models, asrModel, "tokens.txt")}
-	asr, err := ai.NewTranscriber(global.Models.ASR, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(asr.Close)
+	kws, global, asr := wakeModels(t, models, kws, "▁HE Y ▁A L F RE D @HEY_ALFRED\n")
 
 	h := &wakeHarness{t: t, stub: &audionode.Stub{}, events: &eventLog{ch: make(chan protocol.Response, 8)}, tts: &recordingTTS{}, done: make(chan struct{})}
 	b := brain.New(h.tts)
@@ -146,6 +118,42 @@ func startWakeNode(t *testing.T, models string, kws config.KWSConfig) *wakeHarne
 		<-h.done
 	})
 	return h
+}
+
+// wakeModels completes kws with the models in models and the given keywords,
+// and loads the recognizer the turns use.
+func wakeModels(t *testing.T, models string, kws config.KWSConfig, keywords string) (config.KWSConfig, *config.Config, ai.Transcriber) {
+	t.Helper()
+	kwFile := filepath.Join(t.TempDir(), "keywords.txt")
+	if err := os.WriteFile(kwFile, []byte(keywords), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kws.Enabled = true
+	kws.Encoder = filepath.Join(models, kwsModel, "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
+	kws.Decoder = filepath.Join(models, kwsModel, "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
+	kws.Joiner = filepath.Join(models, kwsModel, "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
+	kws.Tokens = filepath.Join(models, kwsModel, "tokens.txt")
+	kws.KeywordsFile = kwFile
+	kws.Threshold = 0.25
+	kws.AutoAsk = true
+	kws.PostSpeechSilenceSeconds = 1.0
+	if err := kws.Verify.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+
+	global := &config.Config{}
+	global.Models.VAD.SileroOnnxPath = filepath.Join(models, "silero_vad.onnx")
+	global.Models.VAD.Threshold = 0.5
+	global.Models.ASR = config.ASRConfig{Engine: "moonshine", Language: "es",
+		Encoder: filepath.Join(models, asrModel, "encoder_model.ort"),
+		Decoder: filepath.Join(models, asrModel, "decoder_model_merged.ort"),
+		Tokens:  filepath.Join(models, asrModel, "tokens.txt")}
+	asr, err := ai.NewTranscriber(global.Models.ASR, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(asr.Close)
+	return kws, global, asr
 }
 
 // play emits x in 20 ms chunks at the pace a transport delivers them.
