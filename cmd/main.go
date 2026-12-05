@@ -77,6 +77,12 @@ func main() {
 			numNodes++
 		}
 	}
+	// A plugin's node with a wake word runs the same models.
+	for _, p := range cfg.Plugins {
+		if p.KWS.Enabled {
+			numNodes++
+		}
+	}
 	if numNodes <= 0 {
 		numNodes = 1
 	}
@@ -252,7 +258,7 @@ func main() {
 		// Plugins report on the event bus, so they start once the transports
 		// are listening. The nodes they bring are run like the configured
 		// ones, less what only a configured node has.
-		endpoints := runtime.NewEndpoints(cfg, eventBus, centralBrain, threadsPerModel)
+		endpoints := runtime.NewEndpoints(ctx, cfg, eventBus, centralBrain, executor.AskEngine, threadsPerModel)
 		if err := executor.StartPlugins(ctx, cfg.Plugins, endpoints.Add); err != nil {
 			log.Fatalf("Failed to start plugins: %v", err)
 		}

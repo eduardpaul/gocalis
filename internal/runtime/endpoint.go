@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sync"
 
+	"gocalis/internal/ask"
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
@@ -25,20 +27,28 @@ type SpeechGate interface {
 }
 
 // Endpoints runs the nodes that are not in the "nodes:" configuration: the
-// ones plugins bring. Such a node has a transport of its own and nothing of
-// what a configured node is set up with (wake word, gain, diagnostics); what it
-// gets is a place in the brain, so tts, play, ask and intercom reach it, its
-// state on the event bus, and its captured audio taken to the asks and calls
-// on it.
+// ones plugins bring. Such a node has a transport of its own and little of
+// what a configured node is set up with (gain, diagnostics); what it gets is a
+// place in the brain, so tts, play, ask and intercom reach it, its state on
+// the event bus, and its captured audio taken to the asks and calls on it.
+// With a wake word (the plugin's kws) it is run like a configured node, on
+// the plugin's transport.
 type Endpoints struct {
 	brain   *brain.Brain
 	events  protocol.EventPublisher
 	newGate func() (SpeechGate, error)
+
+	// For the nodes with a wake word.
+	ctx     context.Context
+	global  *config.Config
+	ask     *ask.Engine
+	threads int
 }
 
-// NewEndpoints prepares to run plugin nodes with the configured VAD model.
-func NewEndpoints(global *config.Config, events protocol.EventPublisher, b *brain.Brain, threads int) *Endpoints {
-	return &Endpoints{brain: b, events: events, newGate: func() (SpeechGate, error) {
+// NewEndpoints prepares to run plugin nodes with the configured VAD model, and
+// those with a wake word until ctx ends.
+func NewEndpoints(ctx context.Context, global *config.Config, events protocol.EventPublisher, b *brain.Brain, askEngine *ask.Engine, threads int) *Endpoints {
+	return &Endpoints{brain: b, events: events, ctx: ctx, global: global, ask: askEngine, threads: threads, newGate: func() (SpeechGate, error) {
 		cfg := vadModelConfig(global, threads)
 		vad := sherpa.NewVoiceActivityDetector(&cfg, 10.0)
 		if vad == nil {
@@ -60,6 +70,9 @@ func NewEndpointsWithGate(events protocol.EventPublisher, b *brain.Brain, newGat
 func (e *Endpoints) Add(id, typeName string, audio audionode.AudioNode) (func(), error) {
 	if e.brain.GetNodeHandle(id) != nil {
 		return nil, fmt.Errorf("a node '%s' already exists", id)
+	}
+	if kws := e.wakeWord(id); kws.Enabled {
+		return e.addWithWake(id, typeName, audio, kws)
 	}
 	gate, err := e.newGate()
 	if err != nil {
@@ -105,6 +118,43 @@ func (e *Endpoints) Add(id, typeName string, audio audionode.AudioNode) (func(),
 		mu.Unlock()
 		pNode.Close()
 	}, nil
+}
+
+// wakeWord is the wake word configured for the plugin id's node.
+func (e *Endpoints) wakeWord(id string) config.KWSConfig {
+	if e.global == nil {
+		return config.KWSConfig{}
+	}
+	for _, p := range e.global.Plugins {
+		if p.ID == id {
+			return p.KWS
+		}
+	}
+	return config.KWSConfig{}
+}
+
+// addWithWake runs the node like a configured one, wake word included, on the
+// plugin's transport. It returns once the node is in the brain.
+func (e *Endpoints) addWithWake(id, typeName string, audio audionode.AudioNode, kws config.KWSConfig) (func(), error) {
+	rt := New(config.NodeConfig{NodeID: id, Type: typeName, KWS: kws}, e.global, e.events, e.brain, e.ask, e.threads)
+	rt.audio = audio
+	rt.registered = make(chan struct{})
+	ctx, cancel := context.WithCancel(e.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rt.Run(ctx)
+	}()
+	select {
+	case <-rt.registered:
+		return func() {
+			cancel()
+			<-done
+		}, nil
+	case <-done:
+		cancel()
+		return nil, fmt.Errorf("node '%s': its wake word could not be started (see the log)", id)
+	}
 }
 
 // sherpaGate is the Silero VAD as a SpeechGate.

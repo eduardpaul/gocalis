@@ -642,8 +642,11 @@ plugins:
 
 A plugin can add a **node**, whose id is the plugin's. `tts`, `play`, `ask`
 and `intercom` reach it like a configured node, so flows use it with the
-nodes they already have. It can also take commands of its own, and report
-with events that carry its id:
+nodes they already have. A `kws` block on the plugin's entry, the same as a
+configured node's (wake word, `verify`, `one_breath`, `wake_in_call`, ...),
+gives that node a wake word: it listens to what the plugin's transport
+delivers, and its `wake` events carry the plugin's id. The plugin can also
+take commands of its own, and report with events that carry its id:
 
 ```json
 {"action": "plugin", "plugin": "telegram", "command": "hangup"}
@@ -709,7 +712,16 @@ plugins:
       title: "Timbre"
       ring_seconds: 60
       idle_seconds: 15
+    kws:                  # optional: "Ambrosio" said in the voice chat
+      enabled: true
+      wake_in_call: true  # also during an intercom call (phones cancel their own echo)
+      # ...models, keywords_file, verify, as on a configured node
 ```
+
+With `kws`, whoever is in the voice chat with gocalis can use the wake word as
+in a room: on its own, or in an intercom call with `wake_in_call` (for
+instance to have a flow add another node to the call). It hears only while
+gocalis is in the voice chat and somebody answered.
 
 - **The account.** Only a Telegram *user* can be in a voice chat; a bot
   cannot. Give gocalis an account of its own: an account is in a voice chat
