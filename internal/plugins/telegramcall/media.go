@@ -174,6 +174,7 @@ func newLink(heard sink) (*link, error) {
 		}
 	})
 	pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		log.Printf("[Telegram media] SSRC %d: hearing SSRC %d (%s, payload type %d)\n", l.ssrc, remote.SSRC(), remote.Codec().MimeType, remote.PayloadType())
 		if !strings.EqualFold(remote.Codec().MimeType, webrtc.MimeTypeOpus) {
 			return
 		}
@@ -303,17 +304,35 @@ func (l *link) receive(remote *webrtc.TrackRemote) {
 		return
 	}
 	pcm := make([]int16, pcmRate*120/1000) // the longest Opus packet
+	// What a stream brought, for the log: whether a speaker is heard at all
+	// is otherwise invisible.
+	var packets, empty, failed, frames int
+	var peak int16
+	defer func() {
+		log.Printf("[Telegram media] SSRC %d: SSRC %d ended: %d packets (%d empty, %d undecodable), peak %d\n", l.ssrc, source, packets, empty, failed, peak)
+	}()
 	for {
 		packet, _, err := remote.ReadRTP()
 		if err != nil {
 			return
 		}
+		packets++
 		if len(packet.Payload) == 0 {
+			empty++
 			continue
 		}
 		n, err := dec.Decode(packet.Payload, pcm)
 		if err != nil || n == 0 {
+			if failed++; failed == 1 {
+				log.Printf("[Telegram media] SSRC %d: SSRC %d: cannot decode a packet (%d bytes): %v\n", l.ssrc, source, len(packet.Payload), err)
+			}
 			continue
+		}
+		for _, v := range pcm[:n] {
+			peak = max(peak, v, -max(v, -32767))
+		}
+		if frames++; frames == 1 || frames%1500 == 0 {
+			log.Printf("[Telegram media] SSRC %d: SSRC %d: %d frames, peak so far %d\n", l.ssrc, source, frames, peak)
 		}
 		l.heard.push(source, append([]int16(nil), pcm[:n]...))
 	}
