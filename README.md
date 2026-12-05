@@ -615,11 +615,14 @@ a call does not put a node out of the assistant's reach.
 - `kws.wake_in_call: true` on a node keeps its wake word armed during a call.
   Saying it starts the node's usual wake turn inside the call, as an ask with
   `call_mode: "node"`: the node is set aside, hears the listening chime, says
-  its command, and is back in the call while the command is transcribed. The
+  its command, and is back in the call while the command is transcribed (with
+  `one_breath`, a command said straight after the wake word is listened on
+  to, without the chime). The
   `wake` event then carries `in_call: true`, so a flow can tell "Ambrosio, cuelga"
   said in a call (and answer it with `intercom_stop` or `intercom_leave`) from
-  an ordinary command. The others still hear the wake word itself: the node is
-  set aside once it has been recognised.
+  an ordinary command. The others still hear the wake word itself, and the
+  start of a command said in the same breath: the node is set aside once the
+  wake word has been recognised.
 
   Enable it only on a node whose microphone does not pick up its own speaker
   (a speakerphone with hardware echo cancellation). On any other node, whoever
