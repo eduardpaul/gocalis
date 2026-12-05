@@ -71,6 +71,14 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 		t.Fatal("the plugin's node heard none of the wake words")
 	}
 
+	// A clip played after one the spotter was slow on may have woken it too:
+	// that turn ends before the call.
+	for {
+		if _, ok := h.awaitWake(30 * time.Second); !ok {
+			break
+		}
+	}
+
 	// In an intercom call with a room (kws.wake_in_call), the wake word still
 	// starts a turn.
 	roomNode := node.NewPhysicalNode("room", "local")

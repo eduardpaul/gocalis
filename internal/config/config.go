@@ -37,6 +37,9 @@ type PluginConfig struct {
 	Type     string    `yaml:"type"`
 	Settings yaml.Node `yaml:"settings"`
 	KWS      KWSConfig `yaml:"kws"`
+	// Diagnostics, as a node's: for the plugin's node, which runs only with a
+	// wake word.
+	Diagnostics DiagnosticsConfig `yaml:"diagnostics"`
 }
 
 // DecodeSettings reads the plugin's settings into its own struct. Like the
