@@ -264,7 +264,36 @@ func (c *client) present(ctx context.Context, vc voiceChat, source uint32) ([]pe
 	for _, s := range sources {
 		in = in || s == signed
 	}
+	others, err := c.others(ctx, vc, signed)
+	if err != nil {
+		return nil, false, err
+	}
+	return others, in, nil
+}
 
+// occupied implements telegramAPI.
+func (c *client) occupied(ctx context.Context, name string) (*voiceChat, []person, error) {
+	group, err := c.resolve(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	vc, err := c.current(ctx, group)
+	if err != nil || vc == nil {
+		return nil, nil, err
+	}
+	others, err := c.others(ctx, *vc, 0)
+	if errors.Is(err, errVoiceChatClosed) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return vc, others, nil
+}
+
+// others lists who is in the voice chat, less this account and whoever has
+// the source signed (0 for none).
+func (c *client) others(ctx context.Context, vc voiceChat, signed int) ([]person, error) {
 	result, err := c.api.PhoneGetGroupParticipants(ctx, &tg.PhoneGetGroupParticipantsRequest{
 		Call:    vc.input(),
 		IDs:     []tg.InputPeerClass{},
@@ -272,7 +301,7 @@ func (c *client) present(ctx context.Context, vc voiceChat, source uint32) ([]pe
 		Limit:   100,
 	})
 	if err != nil {
-		return nil, false, closedOr(err)
+		return nil, closedOr(err)
 	}
 	names := make(map[int64]string)
 	for _, u := range result.Users {
@@ -291,7 +320,7 @@ func (c *client) present(ctx context.Context, vc voiceChat, source uint32) ([]pe
 	var others []person
 	for _, p := range result.Participants {
 		id := peerID(p.Peer)
-		if p.Left || p.Self || id == c.selfID || p.Source == signed {
+		if p.Left || p.Self || id == c.selfID || (signed != 0 && p.Source == signed) {
 			continue
 		}
 		name := names[id]
@@ -300,7 +329,7 @@ func (c *client) present(ctx context.Context, vc voiceChat, source uint32) ([]pe
 		}
 		others = append(others, person{ID: id, Name: name})
 	}
-	return others, in, nil
+	return others, nil
 }
 
 // leave implements telegramAPI.

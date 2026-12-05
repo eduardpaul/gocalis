@@ -28,6 +28,9 @@ type telegramAPI interface {
 	leave(ctx context.Context, vc voiceChat, source uint32) error
 	// end closes the voice chat for everybody.
 	end(ctx context.Context, vc voiceChat) error
+	// occupied is the chat's voice chat and who is in it, gocalis aside,
+	// looked at from outside; nil when the chat has none.
+	occupied(ctx context.Context, chat string) (*voiceChat, []person, error)
 	// changes gets a value whenever Telegram reports something about a
 	// voice chat: a cue to look at who is present without waiting.
 	changes() <-chan struct{}
@@ -106,6 +109,8 @@ type call struct {
 	result   outcome       // how it ended; set before gone is closed
 	conn     media         // the audio connection; set before answered is closed
 
+	standby bool // started by standby: somebody was in the voice chat already
+
 	// Guarded by Plugin.mu.
 	users int         // turns waiting for the answer or holding the line
 	idle  *time.Timer // hangs up a line no turn holds
@@ -159,6 +164,12 @@ func (c *call) run() {
 		time.Sleep(tailTime)
 	}
 	c.leave(st)
+	if result.reason == "stopped" && st.vc.ID != 0 {
+		// Hung up: standby leaves this voice chat alone until it empties.
+		c.p.mu.Lock()
+		c.p.declined = st.vc.ID
+		c.p.mu.Unlock()
+	}
 	c.p.release(c)
 
 	ev := plugin.Event{
@@ -266,16 +277,19 @@ func (c *call) work(st *stay) (answered bool, result outcome) {
 		}
 	}
 
-	log.Printf("[Plugin %s] Ringing: waiting in the voice chat of '%s' for somebody to come in (%v)\n", c.p.host.ID, st.vc.Chat, c.p.ringFor)
-	c.p.host.Emit(plugin.Event{
-		Name:   "call_ringing",
-		NodeID: c.p.host.ID,
-		Data: map[string]any{
-			"chat":               st.vc.Chat,
-			"ring_seconds":       c.p.ringFor.Seconds(),
-			"started_voice_chat": st.started,
-		},
-	})
+	if !c.standby {
+		// Standby joins people who are there already: nobody is rung.
+		log.Printf("[Plugin %s] Ringing: waiting in the voice chat of '%s' for somebody to come in (%v)\n", c.p.host.ID, st.vc.Chat, c.p.ringFor)
+		c.p.host.Emit(plugin.Event{
+			Name:   "call_ringing",
+			NodeID: c.p.host.ID,
+			Data: map[string]any{
+				"chat":               st.vc.Chat,
+				"ring_seconds":       c.p.ringFor.Seconds(),
+				"started_voice_chat": st.started,
+			},
+		})
+	}
 
 	// Wait for somebody from the group. The ring keeps its length when
 	// gocalis has to join again meanwhile.
@@ -328,7 +342,7 @@ func (c *call) work(st *stay) (answered bool, result outcome) {
 	c.p.host.Emit(plugin.Event{
 		Name:   "call_answered",
 		NodeID: c.p.host.ID,
-		Data:   map[string]any{"chat": st.vc.Chat, "answered": names},
+		Data:   map[string]any{"chat": st.vc.Chat, "answered": names, "standby": c.standby},
 	})
 
 	// Stay until the people on Telegram are gone or gocalis hangs up.

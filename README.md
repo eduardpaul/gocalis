@@ -712,6 +712,7 @@ plugins:
       title: "Timbre"
       ring_seconds: 60
       idle_seconds: 15
+      standby: true       # optional: join whoever goes into the voice chat
     kws:                  # optional: "Ambrosio" said in the voice chat
       enabled: true
       wake_in_call: true  # also during an intercom call (phones cancel their own echo)
@@ -746,6 +747,16 @@ gocalis is in the voice chat and somebody answered.
 - **`idle_seconds`** (default 15) is how long gocalis stays after a `tts`,
   `play` or `ask`, so that a reply does not ring again. An intercom call hangs
   up as soon as it is over.
+- **`standby`** (default off): whenever somebody of the group is in its voice
+  chat, gocalis joins them (within about 10 seconds, at once when Telegram
+  reports it), without ringing: `call_answered` with `standby: true`. The
+  node is then answered, like a room somebody is in: with `kws` they can say
+  the wake word, and a flow can put the node in an intercom call. In standby
+  gocalis stays until everybody on Telegram has left, the voice chat is
+  closed or `hangup` is sent: neither the end of a turn nor that of an
+  intercom call (`intercom_stop`) takes it out, and that holds for calls that
+  rang too, once answered. After `hangup` it leaves that voice chat alone
+  until it has seen it empty.
 
 | Command | Meaning |
 |---|---|

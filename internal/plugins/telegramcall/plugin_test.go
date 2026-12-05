@@ -33,6 +33,7 @@ type fakeTelegram struct {
 	others   []person
 	in       bool
 	failOpen error
+	looks    int // how many times standby looked from outside
 	log      []string
 	nudge    chan struct{}
 }
@@ -84,6 +85,16 @@ func (f *fakeTelegram) end(context.Context, voiceChat) error {
 	f.running = false
 	f.log = append(f.log, "ended")
 	return nil
+}
+
+func (f *fakeTelegram) occupied(context.Context, string) (*voiceChat, []person, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.looks++
+	if !f.running {
+		return nil, nil, nil
+	}
+	return &voiceChat{ID: 7, AccessHash: 9, Chat: "Casa"}, slices.Clone(f.others), nil
 }
 
 func (f *fakeTelegram) changes() <-chan struct{} { return f.nudge }
@@ -241,6 +252,12 @@ func pluginConfig(t *testing.T, settings string) config.PluginConfig {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigWith(t, "")
+}
+
+// newRigWith is newRig with more settings for the plugin, one per line.
+func newRigWith(t *testing.T, settings string) *rig {
+	t.Helper()
 	r := &rig{t: t, brain: brain.New(toneTTS{}), door: &audionode.Stub{}, asr: &fixedASR{}, telegram: newFakeTelegram(), stopped: make(chan struct{})}
 	r.doorNode = node.NewPhysicalNode("door", "local")
 	t.Cleanup(r.doorNode.Close)
@@ -258,7 +275,7 @@ func newRig(t *testing.T) *rig {
 	if err := os.WriteFile(session, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p, err := New(pluginConfig(t, "api_id: 1\napi_hash: h\nchat: Casa\ntitle: Timbre\nring_seconds: 5\nidle_seconds: 60\nsession_file: "+session), plugin.Host{
+	p, err := New(pluginConfig(t, "api_id: 1\napi_hash: h\nchat: Casa\ntitle: Timbre\nring_seconds: 5\nidle_seconds: 60\nsession_file: "+session+"\n"+settings), plugin.Host{
 		ID: "telegram",
 		AddNode: func(audio audionode.AudioNode) (func(), error) {
 			return endpoints.Add("telegram", "telegram_call", audio)
@@ -292,6 +309,7 @@ func newRig(t *testing.T) *rig {
 		return m, nil
 	}
 	p.lookEvery = 50 * time.Millisecond
+	p.standbyEvery = 50 * time.Millisecond
 	r.plugin = p
 
 	ctx, stop := context.WithCancel(context.Background())
@@ -954,4 +972,85 @@ func TestMixdownSumsSpeakers(t *testing.T) {
 	if queued {
 		t.Fatal("audio was queued with nobody listening")
 	}
+}
+
+// Standby: somebody of the group goes into the voice chat and gocalis joins
+// them without ringing. It stays through what is said to them and through an
+// intercom call, and leaves when they do.
+func TestStandbyJoinsWhoeverIsInTheVoiceChat(t *testing.T) {
+	r := newRigWith(t, "standby: true")
+	time.Sleep(150 * time.Millisecond)
+	if r.connections() != 0 {
+		t.Fatal("standby joined a group with no voice chat")
+	}
+
+	r.telegram.set(func() { r.telegram.running, r.telegram.others = true, []person{ana} })
+	answered := r.event("call_answered")
+	if answered.Data["standby"] != true || !slices.Equal(answered.Data["answered"].([]string), []string{"Ana"}) {
+		t.Fatalf("unexpected answered event: %+v", answered)
+	}
+	if _, rang := r.find("call_ringing"); rang {
+		t.Fatal("standby rang the group")
+	}
+	r.until("the node to be answered", r.plugin.Answered)
+
+	if err := r.brain.Speak(context.Background(), "telegram", "hola", 0, brain.CallReject); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.engine.Connect([]string{"telegram", "door"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.call("intercom_started")
+	if !r.engine.Stop("door") {
+		t.Fatal("the door is in no call")
+	}
+	r.call("intercom_ended")
+	time.Sleep(200 * time.Millisecond)
+	if r.telegram.did("left") || !r.plugin.Answered() || r.connections() != 1 {
+		t.Fatalf("standby left Ana alone after the call: %v", r.telegram.log)
+	}
+
+	r.telegram.set(func() { r.telegram.others = nil })
+	if ended := r.event("call_ended"); ended.Reason != "hung_up" {
+		t.Fatalf("unexpected ended event: %+v", ended)
+	}
+	if !r.telegram.did("left") || r.telegram.did("ended") {
+		t.Fatalf("a voice chat somebody else started must be left, not closed: %v", r.telegram.log)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if r.connections() != 1 {
+		t.Fatalf("standby joined an empty voice chat again (%d connections)", r.connections())
+	}
+}
+
+// After "hangup" standby leaves that voice chat alone while people are still
+// in it, and joins again once it has been empty.
+func TestStandbyRespectsAHangup(t *testing.T) {
+	r := newRigWith(t, "standby: true")
+	r.telegram.set(func() { r.telegram.running, r.telegram.others = true, []person{ana} })
+	r.until("the node to be answered", r.plugin.Answered)
+
+	if err := r.plugin.Command(context.Background(), plugin.Command{Name: "hangup"}); err != nil {
+		t.Fatal(err)
+	}
+	if ended := r.event("call_ended"); ended.Reason != "stopped" {
+		t.Fatalf("unexpected ended event: %+v", ended)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if r.connections() != 1 {
+		t.Fatalf("standby joined again right after the hangup (%d connections)", r.connections())
+	}
+
+	r.telegram.set(func() { r.telegram.others = nil })
+	looked := r.telegram.lookCount()
+	r.until("standby to see the empty voice chat", func() bool { return r.telegram.lookCount() > looked+1 })
+	r.telegram.set(func() { r.telegram.others = []person{luis} })
+	r.until("standby to join again", func() bool { return r.connections() == 2 })
+	r.until("the node to be answered", r.plugin.Answered)
+}
+
+func (f *fakeTelegram) lookCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.looks
 }
