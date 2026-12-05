@@ -340,6 +340,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// wake word detector or a new ask either.
 	intercomTail := time.Duration(nodeCfg.GetAutoAskCaptureDelaySeconds(1.5) * float64(time.Second))
 	var intercomGuardUntil time.Time
+	// What the wake word made of the call, told when it ends.
+	var callWake callWakeTally
 	// feedSessions runs the VAD on a chunk and hands it, with the VAD's verdict,
 	// to the turns capturing on this node.
 	var gainBuf []float32
@@ -430,9 +432,15 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			if !(continuing.Load() && (state == node.StateListening || state == node.StateProcessing)) {
 				vadGate.Reset()
 			}
-			// A plugin's node hears no echo of the call (see halfDuplex).
-			if previousState == node.StateIntercom && r.audio == nil {
-				intercomGuardUntil = time.Now().Add(intercomTail)
+			if previousState == node.StateIntercom {
+				if nodeCfg.KWS.WakeInCall {
+					log.Printf("[Node:%s] In the call the wake word %s\n", nodeCfg.NodeID, callWake)
+				}
+				callWake = callWakeTally{}
+				// A plugin's node hears no echo of the call (see halfDuplex).
+				if r.audio == nil {
+					intercomGuardUntil = time.Now().Add(intercomTail)
+				}
 			}
 			if cutter != nil {
 				cutter.reset()
@@ -465,6 +473,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			// As outside a call, the wake word is paused while a turn is
 			// already listening to the node.
 			listening := r.brain.Sessions().ActiveCount(nodeCfg.NodeID) > 0
+			callWake.add(samples, listening, wakePending.Load())
 			if nodeCfg.KWS.WakeInCall && !listening && !wakePending.Load() {
 				if !wakeActive {
 					wakeStream.Reset()
@@ -564,6 +573,33 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// Block until context is cancelled
 	<-ctx.Done()
 	log.Printf("[Node:%s] Closing node handler...\n", nodeCfg.NodeID)
+}
+
+// callWakeTally is what reached the wake word in one intercom call: how much
+// it heard and how loud, and how much it did not, because a turn was listening
+// to the node or a detection was being checked.
+type callWakeTally struct {
+	heard, listening, pending int
+	peak                      float32
+}
+
+func (c *callWakeTally) add(samples []float32, listening, pending bool) {
+	switch {
+	case listening:
+		c.listening += len(samples)
+	case pending:
+		c.pending += len(samples)
+	default:
+		c.heard += len(samples)
+		for _, s := range samples {
+			c.peak = max(c.peak, s, -s)
+		}
+	}
+}
+
+func (c callWakeTally) String() string {
+	return fmt.Sprintf("heard %.1f s (peak %.2f); not while a turn listened %.1f s, while a detection was checked %.1f s",
+		float64(c.heard)/16000, c.peak, float64(c.listening)/16000, float64(c.pending)/16000)
 }
 
 // seconds converts a configured number of seconds to a duration.
