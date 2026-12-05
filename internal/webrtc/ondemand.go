@@ -281,7 +281,7 @@ func (c *Client) bringUp() (err error) {
 	c.reconnectMu.Unlock()
 	c.startWatchdogs(l)
 
-	if c.talkbackEnabled() {
+	if c.talkbackEnabled() && c.talkbackIdle <= 0 {
 		tb, err := c.ensureTalkback(ctx)
 		if err != nil {
 			return fmt.Errorf("talkback: %w", err)
@@ -308,12 +308,12 @@ func (c *Client) waitRouteAttached(ctx context.Context, tb *talkbackSender) {
 		}
 		select {
 		case <-ctx.Done():
-			log.Printf("[Talkback] AAC-ELD route not attached yet; going on")
+			log.Printf("[Talkback] %s route not attached yet; going on", tb.routeSource())
 			return
 		case <-t.C:
 		}
 	}
-	log.Printf("[Talkback] AAC-ELD route not attached yet; going on")
+	log.Printf("[Talkback] %s route not attached yet; going on", tb.routeSource())
 }
 
 // onDemandState reports the on-demand state, for diagnostics and tests.

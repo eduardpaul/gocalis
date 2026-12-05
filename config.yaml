@@ -213,6 +213,10 @@ nodes:
       # go2rtc audio preset the talkback is transcoded to: "eld" (AAC-ELD, HomeKit;
       # the default), "pcma" for a TP-Link Tapo camera through a tapo:// source.
       # talkback_codec: "eld"
+      # Open the talkback only to play and close it this many seconds after the
+      # last sound; 0 (default) keeps it open, fed with silence, while connected.
+      # For a camera whose speaker hisses while its backchannel is open (a Tapo).
+      # talkback_idle_seconds: 0
       # Set true only if the device/transport performs acoustic echo cancellation.
       # When false (default), the brain runs a half-duplex gate: the mic capture
       # path is muted while the node is SPEAKING to prevent self-barge-in.

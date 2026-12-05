@@ -372,6 +372,28 @@ func TestTalkbackCodec(t *testing.T) {
 	}
 }
 
+func TestTalkbackIdleSeconds(t *testing.T) {
+	cfg, err := loadText(t, rtcConfig(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Nodes[1].RTCStream.TalkbackIdleSeconds; got != 0 {
+		t.Errorf("default talkback_idle_seconds = %v, want 0 (always open)", got)
+	}
+	cfg, err = loadText(t, rtcConfig("      talkback_idle_seconds: 5\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Nodes[1].RTCStream.TalkbackIdleSeconds; got != 5 {
+		t.Errorf("talkback_idle_seconds = %v, want 5", got)
+	}
+	for _, v := range []string{"-1", "3601", ".nan"} {
+		if _, err := loadText(t, rtcConfig("      talkback_idle_seconds: "+v+"\n")); err == nil {
+			t.Errorf("talkback_idle_seconds %s accepted", v)
+		}
+	}
+}
+
 func TestASRFallbackNeedsTheWakePhrases(t *testing.T) {
 	kws := "    kws:\n      enabled: true\n      encoder: e\n      decoder: d\n      joiner: j\n      tokens: t\n      keywords_file: k\n      asr_fallback: true\n"
 	if _, err := loadText(t, minimalConfig+kws); err == nil {

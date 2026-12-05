@@ -104,9 +104,17 @@ type Client struct {
 	talkbackStream string
 	talkbackIn     string
 	talkbackCodec  string // go2rtc audio preset of the talkback route ("" = eld)
+	talkbackIdle   time.Duration
 	tbMu           sync.Mutex
 	tb             *talkbackSender
 	tbCancel       context.CancelFunc
+
+	// With talkbackIdle set (see holdTalkback), guarded by tbMu: the plays
+	// holding the backchannel open, the timer that closes it once they are
+	// all over, and that timer's number (a timer that fired late is stale).
+	tbHolds     int
+	tbIdleTimer *time.Timer
+	tbIdleSeq   uint64
 
 	// Test knobs; zero means the production value.
 	routeGrace         time.Duration // see routeSettleGrace
@@ -161,6 +169,10 @@ type Config struct {
 	// TalkbackCodec is the go2rtc audio preset TalkbackIn is transcoded to for
 	// the backchannel ("eld" when empty; "pcma" for a Tapo camera).
 	TalkbackCodec string
+	// TalkbackIdle, when above 0, opens the backchannel only to play and
+	// closes it TalkbackIdle after the last sound (see holdTalkback). 0 keeps
+	// it open, fed with silence, while the node is connected.
+	TalkbackIdle time.Duration
 
 	// OnDemand leaves the node disconnected until something needs it
 	// (rtc_stream.autowake: false). Connect then only registers the node; every
@@ -264,6 +276,7 @@ func NewClientWithConfig(cfg Config) (*Client, error) {
 		talkbackStream: cfg.TalkbackStream,
 		talkbackIn:     cfg.TalkbackIn,
 		talkbackCodec:  cfg.TalkbackCodec,
+		talkbackIdle:   cfg.TalkbackIdle,
 	}
 	client.demand.init(cfg)
 
@@ -456,8 +469,9 @@ func (c *Client) startWatchdogs(l *link) {
 // warmTalkback brings the talkback backchannel up ahead of time (WHIP producer +
 // AAC-ELD route + continuous silence feed) so the first spoken utterance is not
 // clipped by ffmpeg/route spin-up latency. Best-effort: failures are retried on Play.
+// A backchannel opened only to play (talkbackIdle) is not warmed.
 func (c *Client) warmTalkback(ctx context.Context) {
-	if c.talkbackEnabled() {
+	if c.talkbackEnabled() && c.talkbackIdle <= 0 {
 		if _, err := c.ensureTalkback(ctx); err != nil {
 			log.Printf("[Talkback] warm-up deferred: %v", err)
 		}
@@ -622,10 +636,11 @@ func (c *Client) PlayStream(ctx context.Context, src audionode.PCM16Source) erro
 		defer release()
 	}
 	if c.talkbackEnabled() {
-		tb, err := c.ensureTalkback(ctx)
+		tb, release, err := c.holdTalkback(ctx)
 		if err != nil {
 			return err
 		}
+		defer release()
 		tb.playMu.Lock()
 		defer tb.playMu.Unlock()
 		defer tb.clearPending()
@@ -901,6 +916,7 @@ func (c *Client) tearDownLink() error {
 // closeTalkback closes the cached talkback sender, if any.
 func (c *Client) closeTalkback() {
 	c.tbMu.Lock()
+	c.stopTalkbackIdleLocked()
 	if c.tbCancel != nil {
 		c.tbCancel()
 		c.tbCancel = nil
@@ -1023,7 +1039,9 @@ func (c *Client) rxWatchdog(l *link, lifetime context.Context) {
 // talkbackWatchdog keeps the talkback backchannel warm: when the cached sender
 // has failed (e.g. go2rtc restarted, which kills the WHIP producer and the
 // AAC-ELD route) or was never established, it is re-created right away so the
-// next spoken reply does not pay the producer + route setup latency.
+// next spoken reply does not pay the producer + route setup latency. A
+// backchannel opened only to play (talkbackIdle) is not re-created: the next
+// play opens it; while it is open its route is checked as any other.
 //
 // Every route POST makes go2rtc open the doorbell's HomeKit backchannel, so the
 // watchdog leaves the route alone while the doorbell sends no audio (its HomeKit
@@ -1055,6 +1073,9 @@ func (c *Client) talkbackWatchdog(l *link, lifetime context.Context) {
 		if c.talkbackHealthy() {
 			l.tbBackoff.done(c.ensureTalkbackRoute(lifetime), now)
 			continue
+		}
+		if c.talkbackIdle > 0 {
+			continue // opened by the next play (holdTalkback)
 		}
 		ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
 		_, err := c.ensureTalkback(ctx)
@@ -1165,6 +1186,13 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 	}
 	c.tbMu.Lock()
 	defer c.tbMu.Unlock()
+	tb, _, err := c.ensureTalkbackLocked(parent, l)
+	return tb, err
+}
+
+// ensureTalkbackLocked is ensureTalkback with tbMu held; created reports
+// whether it set the sender up now.
+func (c *Client) ensureTalkbackLocked(parent context.Context, l *link) (tb *talkbackSender, created bool, err error) {
 	if c.tb != nil {
 		state := c.tb.pc.ConnectionState()
 		c.tb.mu.Lock()
@@ -1184,7 +1212,7 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 			c.tb.close()
 			c.tb = nil
 		default:
-			return c.tb, nil
+			return c.tb, false, nil
 		}
 	}
 
@@ -1198,10 +1226,10 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 	defer cancelSetup()
 	stop := context.AfterFunc(ctx, cancelSetup)
 	defer stop()
-	tb, err := newTalkbackSender(setupCtx, c.apiBaseURL, in, c.talkbackStream, c.iceServers, c.routeGrace)
+	tb, err = newTalkbackSender(setupCtx, c.apiBaseURL, in, c.talkbackStream, c.iceServers, c.routeGrace)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, false, err
 	}
 	tb.codec = c.talkbackCodec
 	// The producer paces silence from now on; the route is posted only once
@@ -1211,16 +1239,100 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 		// Torn down meanwhile: the sender must not outlive its connection.
 		cancel()
 		tb.close()
-		return nil, errLinkDown
+		return nil, false, errLinkDown
 	}
 	if err := tb.startRoute(setupCtx); err != nil {
 		cancel()
 		tb.close()
-		return nil, err
+		return nil, false, err
 	}
 	c.tb = tb
 	c.tbCancel = cancel
-	return tb, nil
+	return tb, true, nil
+}
+
+// holdTalkback returns the talkback sender for one play, and release, which
+// the play calls when it is over. Without talkbackIdle it is ensureTalkback:
+// the backchannel stays open (warm, fed with silence) while the node is
+// connected. With talkbackIdle the backchannel is open only around sound: a
+// play opens it if it is closed, and waits for go2rtc to attach the device's
+// backchannel to the route before it sends audio, so the first sound is not
+// lost in a bridge still starting; talkbackIdle after the last play released
+// it, it is closed (see closeIdleTalkback). A Tapo camera's speaker makes a
+// noise for as long as its backchannel is open, even fed with silence.
+func (c *Client) holdTalkback(ctx context.Context) (*talkbackSender, func(), error) {
+	if c.talkbackIdle <= 0 {
+		tb, err := c.ensureTalkback(ctx)
+		return tb, func() {}, err
+	}
+	l := c.currentLink()
+	if l == nil {
+		return nil, nil, errLinkDown
+	}
+	c.tbMu.Lock()
+	tb, created, err := c.ensureTalkbackLocked(ctx, l)
+	if err != nil {
+		c.tbMu.Unlock()
+		return nil, nil, err
+	}
+	c.tbHolds++
+	c.stopTalkbackIdleLocked()
+	c.tbMu.Unlock()
+	if created {
+		log.Printf("[Talkback] backchannel opened to play (%s)", tb.routeSource())
+		c.waitRouteAttached(ctx, tb)
+	}
+	var once sync.Once
+	return tb, func() { once.Do(func() { c.releaseTalkback(tb) }) }, nil
+}
+
+// releaseTalkback ends one play's hold on tb; the last one starts the timer
+// that closes the backchannel talkbackIdle later.
+func (c *Client) releaseTalkback(tb *talkbackSender) {
+	c.tbMu.Lock()
+	defer c.tbMu.Unlock()
+	c.tbHolds--
+	if c.tbHolds > 0 || c.tb != tb {
+		return
+	}
+	c.stopTalkbackIdleLocked()
+	seq := c.tbIdleSeq
+	c.tbIdleTimer = time.AfterFunc(c.talkbackIdle, func() {
+		// On the client's task group, so that Close waits for a close
+		// already under way; once the client is closed it does not run.
+		_ = c.tasks.Go(func(context.Context) { c.closeIdleTalkback(seq) })
+	})
+}
+
+// stopTalkbackIdleLocked stops the idle timer, and makes stale one that has
+// fired but not yet taken tbMu. tbMu must be held.
+func (c *Client) stopTalkbackIdleLocked() {
+	c.tbIdleSeq++
+	if c.tbIdleTimer != nil {
+		c.tbIdleTimer.Stop()
+		c.tbIdleTimer = nil
+	}
+}
+
+// closeIdleTalkback closes the backchannel when nothing has played on it since
+// the idle timer number seq was started: the WHIP producer goes and the route
+// is cleared, which releases the device's backchannel. It closes with tbMu
+// held: a play that comes meanwhile waits and then opens a new backchannel,
+// whose route the old one's clear could otherwise remove right after it was
+// posted.
+func (c *Client) closeIdleTalkback(seq uint64) {
+	c.tbMu.Lock()
+	defer c.tbMu.Unlock()
+	if seq != c.tbIdleSeq || c.tbHolds > 0 || c.tb == nil {
+		return
+	}
+	tb, cancel := c.tb, c.tbCancel
+	c.tb, c.tbCancel, c.tbIdleTimer = nil, nil, nil
+	if cancel != nil {
+		cancel()
+	}
+	tb.close()
+	log.Printf("[Talkback] backchannel closed after %v without sound", c.talkbackIdle)
 }
 
 // readRemoteTrack reads incoming RTP packets, decodes them to float32 mono at the

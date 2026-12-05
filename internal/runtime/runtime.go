@@ -106,6 +106,7 @@ func rtcConfig(nodeCfg config.NodeConfig) (webrtc.Config, error) {
 		TalkbackStream: nodeCfg.RTCStream.TalkbackStream,
 		TalkbackIn:     nodeCfg.RTCStream.TalkbackInStream,
 		TalkbackCodec:  nodeCfg.RTCStream.GetTalkbackCodec(),
+		TalkbackIdle:   seconds(nodeCfg.RTCStream.TalkbackIdleSeconds),
 		OnDemand:       !nodeCfg.RTCStream.GetAutoWake(),
 		IdleTimeout:    seconds(nodeCfg.RTCStream.GetIdleTimeoutSeconds()),
 		ReadyTimeout:   seconds(nodeCfg.RTCStream.GetReadyTimeoutSeconds()),

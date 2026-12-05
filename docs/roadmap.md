@@ -247,9 +247,12 @@ stream URLs and audio devices; MQTT, security and ICE. These belong in
 
 The back yard Tapo C320WS (`camara-patio-trasero`, `talkback_codec: pcma`) is
 the first node whose speaker is a camera's. Measured on 2026-12-05, after
-`kws.asr_fallback` went live on it. Nothing below is built yet.
+`kws.asr_fallback` went live on it.
 
-### Next: the backchannel only while something plays
+### Done: the backchannel only while something plays
+
+Built as `rtc_stream.talkback_idle_seconds` (2026-12-05). The notes it was
+built from:
 
 The camera makes an electronic noise after a reply, as if the stream were
 still open, and it is: the node has `autowake: true` so that its wake word can
@@ -262,12 +265,13 @@ on only while goculus sees a person): wake off only stops the spotter.
 What gocalis sends between turns is digital silence (peak 2 of 32768), so the
 noise is the camera's speaker being open, not the audio.
 
-The fix: the wake word needs only the microphone. Open the backchannel (the
-WHIP producer and its go2rtc route) when there is something to play, close it
-a few seconds after the last sound. The cost is the route's setup, about
-0.3–0.5 s, before the first sound of a turn (the stop chime). Per node, or for
-`talkback_codec: pcma`; the HomeKit doorbell keeps its continuous feed, which
-the AAC-ELD bridge needs.
+The fix: the wake word needs only the microphone. With
+`talkback_idle_seconds` set, the backchannel (the WHIP producer and its go2rtc
+route) is opened by a play, which waits for go2rtc to attach the camera's
+backchannel before it sends audio, and closed that many seconds after the last
+sound. The cost is the route's set-up before the first sound after a close
+(the stop chime, often). Per node: the HomeKit doorbell keeps its continuous
+feed (0, the default), which the AAC-ELD bridge needs.
 
 To check it: the go2rtc `camara-patio-trasero-talk` stream's `tapo` consumer
 has a `pcm_alaw` sender; its `bytes` must stop growing between turns.
@@ -307,9 +311,3 @@ applies it to everything the node plays (replies, chimes, `play`), in Go
 before the Opus encoder. The camera's own speaker volume (Tapo app) adds to
 all of this.
 
-### Small
-
-- In the fallback's same-utterance turn the log still says "playing wake reply
-  then listening for the next speech..." just before "the command came in the
-  same utterance as the wake word; no reply, no listening." Only the second is
-  true.

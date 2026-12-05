@@ -162,7 +162,6 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	// optional base64 WAV recording.
 	if t.node.KWS.AutoAsk {
 		func() {
-			log.Printf("[Node:%s] AutoAsk: playing wake reply then listening for the next speech...\n", t.node.NodeID)
 			askCfg := ask.Config{
 				Preroll:             t.pre,
 				ContextID:           "autoask-" + t.node.NodeID,
@@ -205,6 +204,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				}
 			}
 			if !followed && !inHand {
+				log.Printf("[Node:%s] AutoAsk: playing wake reply then listening for the next speech...\n", t.node.NodeID)
 				result = t.ask.Run(wakeCtx, askCfg)
 			}
 

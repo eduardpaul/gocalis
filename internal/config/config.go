@@ -314,6 +314,14 @@ type RTCStreamConfig struct {
 	// Tapo through a tapo:// source), "pcmu", "opus"... (go2rtc's presets).
 	TalkbackCodec string `yaml:"talkback_codec"`
 
+	// TalkbackIdleSeconds, when above 0, opens the talkback backchannel only to
+	// play and closes it this long after the last sound. 0 (the default) keeps
+	// it open, fed with silence, as long as the node is connected: a HomeKit
+	// doorbell's AAC-ELD bridge needs that. A camera whose speaker makes a noise
+	// while its backchannel is open (a Tapo) sets it; the cost is the route's
+	// set-up, about half a second, before the first sound after the close.
+	TalkbackIdleSeconds float64 `yaml:"talkback_idle_seconds"`
+
 	// EchoCancellation indicates the device (or transport) performs acoustic echo
 	// cancellation. When false (default), the brain runs in half-duplex mode and
 	// mutes the capture/VAD path while the node is SPEAKING so the microphone does
@@ -761,6 +769,9 @@ func (c *Config) normalizeAndValidate() error {
 			}
 			if !validNumber(n.RTCStream.IdleTimeoutSeconds, 0, 86400) || !validNumber(n.RTCStream.ReadyTimeoutSeconds, 0, 120) {
 				return fmt.Errorf("node %s: idle_timeout_seconds must be in [0,86400] and ready_timeout_seconds in [0,120]", n.NodeID)
+			}
+			if !validNumber(n.RTCStream.TalkbackIdleSeconds, 0, 3600) {
+				return fmt.Errorf("node %s: talkback_idle_seconds must be in [0,3600]", n.NodeID)
 			}
 			if !validTalkbackCodec(n.RTCStream.TalkbackCodec) {
 				return fmt.Errorf("node %s: talkback_codec %q is not a go2rtc audio preset name (lowercase letters, digits, '/' and '_')", n.NodeID, n.RTCStream.TalkbackCodec)
