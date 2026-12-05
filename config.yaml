@@ -189,6 +189,10 @@ nodes:
       # The turn's VAD hears a quiet speaker at the wake word's level. Off:
       # it made no measurable difference (docs/wake-word.md).
       vad_gain: false
+      # The recognizer also listens for the wake phrase in every utterance the
+      # spotter missed, for a microphone it hears badly (an 8 kHz camera).
+      # It transcribes all speech near the node (docs/wake-word.md).
+      # asr_fallback: false
       priority: 10
       wake_responses: []
       num_threads: 1
@@ -206,6 +210,9 @@ nodes:
       # connection to stream_name.
       talkback_stream: "doorbell_raw_homekit"
       talkback_in_stream: "talkback_in"
+      # go2rtc audio preset the talkback is transcoded to: "eld" (AAC-ELD, HomeKit;
+      # the default), "pcma" for a TP-Link Tapo camera through a tapo:// source.
+      # talkback_codec: "eld"
       # Set true only if the device/transport performs acoustic echo cancellation.
       # When false (default), the brain runs a half-duplex gate: the mic capture
       # path is muted while the node is SPEAKING to prevent self-barge-in.

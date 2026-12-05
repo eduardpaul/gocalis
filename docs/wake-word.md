@@ -1,9 +1,10 @@
-# The wake word: second opinion, one breath, VAD gain
+# The wake word: second opinion, one breath, VAD gain, the recognizer as a spotter
 
-Three changes to what happens between a node's wake word firing and its turn
+Four changes to what happens between a node's wake word firing and its turn
 starting, after Home Assistant's Voice Support app
 ([OHF-Voice/app-voice-support](https://github.com/OHF-Voice/app-voice-support)).
-All three are per node, under `kws:`, and off unless configured.
+All four are per node, under `kws:`, and off unless configured. The fourth,
+`asr_fallback`, has its own section below.
 
 ```yaml
 kws:
@@ -130,6 +131,45 @@ Home Assistant's other two endpointing rules are already in gocalis: sherpa's
 Silero wrapper starts speech at a probability of 0.5 and ends it below 0.35
 (hysteresis), and needs 0.25 s of speech to start, so a cough does not restart
 the silence count.
+
+### The recognizer as a second spotter (`kws.asr_fallback`)
+
+```yaml
+kws:
+  verify: {enabled: true, phrases: {AMBROSIO: ["hey ambrosio", "ambrosio"]}}
+  asr_fallback: true
+  # asr_fallback_max_seconds: 6
+```
+
+For audio the keyword spotter hears badly. The spotter is an English model on
+16 kHz audio; the back yard's Tapo camera gives 8 kHz G.711, and there it
+fired on 3 of some 10 "Ambrosio"s, gain only made it worse and its threshold
+changed nothing (it never came close on the others). The recognizer, in the
+household's language, wrote "Ambrosio" in 7 of the 8 utterances.
+
+So, while the node is idle and its wake word is on, the VAD's verdicts cut its
+audio into utterances (0.6 s before the onset, ended by
+`post_speech_silence_seconds` of silence or cut at `asr_fallback_max_seconds`,
+dropped under 0.3 s of speech), and each one the spotter did not fire on is
+transcribed and judged as the second opinion judges (phrases, confusables,
+`min_similarity`); an empty text is no match. A wake phrase starts the turn
+the spotter would have started, without a second check:
+
+- with a command after it in the same utterance ("Ambrosio, qué hora es") the
+  stop chime plays, as after one breath, and the wake event carries the
+  command: no reply, no listening;
+- with the wake phrase alone, the turn replies and listens as usual.
+
+One utterance is transcribed at a time; one arriving while the recognizer is
+busy is dropped (logged). A non-match logs its length, word count and best
+similarity, not its text: the node may hear anybody passing by. Switching the
+wake word off (`wake`) stops the transcriptions too.
+
+On the back yard recording, the whole node (VAD, spotter, NeMo FastConformer):
+1 wake turn with the spotter alone, 5 with `asr_fallback` (of 7 possible; the
+first utterance held two). The rest were not cut: Silero did not call that
+quiet narrowband speech speech. A fixed x6 gain on the idle VAD's copy made it
+6; not in the code. Each transcription took 0.15-0.26 s.
 
 ## What it costs
 

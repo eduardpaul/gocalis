@@ -308,6 +308,12 @@ type RTCStreamConfig struct {
 	// AAC-ELD for TalkbackStream. Defaults to "talkback_in" when empty.
 	TalkbackInStream string `yaml:"talkback_in_stream"`
 
+	// TalkbackCodec is the go2rtc ffmpeg audio preset the talkback is
+	// transcoded to for TalkbackStream's backchannel: "eld" (AAC-ELD, HomeKit
+	// doorbells; the default when empty), "pcma" (G.711 A-law 8 kHz, e.g. TP-Link
+	// Tapo through a tapo:// source), "pcmu", "opus"... (go2rtc's presets).
+	TalkbackCodec string `yaml:"talkback_codec"`
+
 	// EchoCancellation indicates the device (or transport) performs acoustic echo
 	// cancellation. When false (default), the brain runs in half-duplex mode and
 	// mutes the capture/VAD path while the node is SPEAKING so the microphone does
@@ -334,6 +340,14 @@ type RTCStreamConfig struct {
 	// ReadyTimeoutSeconds bounds how long a request on an on-demand node waits
 	// for the node to connect before it fails. Defaults to 20 s.
 	ReadyTimeoutSeconds float64 `yaml:"ready_timeout_seconds"`
+}
+
+// GetTalkbackCodec is the go2rtc audio preset of the talkback route ("eld" when unset).
+func (r RTCStreamConfig) GetTalkbackCodec() string {
+	if r.TalkbackCodec == "" {
+		return "eld"
+	}
+	return r.TalkbackCodec
 }
 
 // GetAutoWake reports whether the node is connected from start to shutdown
@@ -426,6 +440,24 @@ type KWSConfig struct {
 	// too late or not at all. Only the detector's copy is raised: what the
 	// recognizer hears is unchanged.
 	VADGain bool `yaml:"vad_gain"`
+
+	// ASRFallback makes the speech recognizer a second spotter, for audio the
+	// keyword spotter hears badly (an 8 kHz camera microphone, say): every
+	// utterance the voice activity detector hears while the node is idle and its
+	// wake word is on, and the spotter did not fire on, is transcribed (its first
+	// ASRFallbackMaxSeconds) and judged like the second opinion judges a
+	// detection (verify.phrases, confusables, min_similarity). A wake phrase in
+	// it starts the turn: with the command in the same utterance ("Ambrosio, qué
+	// hora es") the stop chime plays and the wake event carries it at once;
+	// with the wake phrase alone the turn replies and listens, as after the
+	// spotter. It costs a recognizer
+	// run per utterance said near the node, and the turn starts when the
+	// utterance ends. Needs verify.enabled with phrases.
+	ASRFallback bool `yaml:"asr_fallback"`
+	// ASRFallbackMaxSeconds is the longest utterance transcribed, its 0.6 s
+	// before the onset included: a longer one is cut there and the rest is
+	// judged as the next utterance. Default 6.
+	ASRFallbackMaxSeconds float64 `yaml:"asr_fallback_max_seconds"`
 
 	Priority      int      `yaml:"priority"`
 	WakeResponses []string `yaml:"wake_responses"`
@@ -527,6 +559,15 @@ func (n *NodeConfig) GetAutoAskCaptureDelaySeconds(defaultVal float64) float64 {
 		return defaultVal
 	}
 	return n.KWS.AutoAskCaptureDelaySeconds
+}
+
+// GetASRFallbackMaxSeconds is the longest utterance kws.asr_fallback
+// transcribes (6 s when unset).
+func (n *NodeConfig) GetASRFallbackMaxSeconds() float64 {
+	if n.KWS.ASRFallbackMaxSeconds > 0 {
+		return n.KWS.ASRFallbackMaxSeconds
+	}
+	return 6
 }
 
 // GetPostSpeechSilenceSeconds returns the node-specific trailing silence needed
@@ -721,6 +762,9 @@ func (c *Config) normalizeAndValidate() error {
 			if !validNumber(n.RTCStream.IdleTimeoutSeconds, 0, 86400) || !validNumber(n.RTCStream.ReadyTimeoutSeconds, 0, 120) {
 				return fmt.Errorf("node %s: idle_timeout_seconds must be in [0,86400] and ready_timeout_seconds in [0,120]", n.NodeID)
 			}
+			if !validTalkbackCodec(n.RTCStream.TalkbackCodec) {
+				return fmt.Errorf("node %s: talkback_codec %q is not a go2rtc audio preset name (lowercase letters, digits, '/' and '_')", n.NodeID, n.RTCStream.TalkbackCodec)
+			}
 		}
 		if !validNumber(float64(n.RTCStream.OutputGainDb), -60, 30) {
 			return fmt.Errorf("node %s: invalid output gain", n.NodeID)
@@ -735,6 +779,12 @@ func (c *Config) normalizeAndValidate() error {
 			if !validNumber(float64(n.KWS.Threshold), 0.01, 1) {
 				return fmt.Errorf("node %s: invalid KWS threshold", n.NodeID)
 			}
+		}
+		if n.KWS.ASRFallback && (!n.KWS.Enabled || !n.KWS.Verify.Enabled || len(n.KWS.Verify.Phrases) == 0) {
+			return fmt.Errorf("node %s: kws.asr_fallback needs kws.enabled and kws.verify.enabled with phrases", n.NodeID)
+		}
+		if !validNumber(n.KWS.ASRFallbackMaxSeconds, 0, 30) {
+			return fmt.Errorf("node %s: kws.asr_fallback_max_seconds must be in [0,30]", n.NodeID)
 		}
 		if n.KWS.NumThreads < 0 || n.KWS.NumThreads > c.GlobalNumThreads {
 			return fmt.Errorf("node %s: KWS threads exceed global thread budget", n.NodeID)
@@ -911,4 +961,19 @@ func (c *Config) ValidateModelFiles(mode, nodeID string) error {
 		}
 	}
 	return nil
+}
+
+// validTalkbackCodec accepts an empty codec (the default) or a go2rtc preset name
+// such as eld, pcma, pcmu/16000 or opus: it goes into an ffmpeg: source after
+// "#audio=", so nothing that could start another parameter ('#', '&', '=').
+func validTalkbackCodec(c string) bool {
+	if len(c) > 32 {
+		return false
+	}
+	for _, r := range c {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '/' || r == '_') {
+			return false
+		}
+	}
+	return true
 }

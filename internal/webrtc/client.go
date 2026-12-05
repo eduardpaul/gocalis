@@ -103,6 +103,7 @@ type Client struct {
 	apiBaseURL     string
 	talkbackStream string
 	talkbackIn     string
+	talkbackCodec  string // go2rtc audio preset of the talkback route ("" = eld)
 	tbMu           sync.Mutex
 	tb             *talkbackSender
 	tbCancel       context.CancelFunc
@@ -157,6 +158,9 @@ type Config struct {
 	// TalkbackIn is the go2rtc stream fed by the WHIP producer. Defaults to
 	// "talkback_in" when empty.
 	TalkbackIn string
+	// TalkbackCodec is the go2rtc audio preset TalkbackIn is transcoded to for
+	// the backchannel ("eld" when empty; "pcma" for a Tapo camera).
+	TalkbackCodec string
 
 	// OnDemand leaves the node disconnected until something needs it
 	// (rtc_stream.autowake: false). Connect then only registers the node; every
@@ -259,6 +263,7 @@ func NewClientWithConfig(cfg Config) (*Client, error) {
 		apiBaseURL:     cfg.APIBaseURL,
 		talkbackStream: cfg.TalkbackStream,
 		talkbackIn:     cfg.TalkbackIn,
+		talkbackCodec:  cfg.TalkbackCodec,
 	}
 	client.demand.init(cfg)
 
@@ -638,7 +643,7 @@ func (c *Client) PlayStream(ctx context.Context, src audionode.PCM16Source) erro
 			return fmt.Errorf("talkback route: %w", rerr)
 		}
 		routeCancel()
-		log.Println("[WebRTC] Streaming real audio (chunked, talkback AAC-ELD)...")
+		log.Printf("[WebRTC] Streaming real audio (chunked, talkback %s)...", tb.routeSource())
 		rate := src.SampleRate()
 		for {
 			pcm, readErr := src.ReadPCM16(ctx, 2048)
@@ -1118,10 +1123,10 @@ func (c *Client) ensureTalkbackRoute(lifetime context.Context) error {
 		return nil
 	}
 	if err := tb.assertRoute(ctx); err != nil {
-		log.Printf("[Talkback] AAC-ELD route missing; re-assert failed: %v", err)
+		log.Printf("[Talkback] %s route missing; re-assert failed: %v", tb.routeSource(), err)
 		return err
 	}
-	log.Printf("[Talkback] AAC-ELD route was missing; re-asserted")
+	log.Printf("[Talkback] %s route was missing; re-asserted", tb.routeSource())
 	return nil
 }
 
@@ -1198,6 +1203,7 @@ func (c *Client) ensureTalkback(parent context.Context) (*talkbackSender, error)
 		cancel()
 		return nil, err
 	}
+	tb.codec = c.talkbackCodec
 	// The producer paces silence from now on; the route is posted only once
 	// it is sending (see startRoute).
 	go tb.run(ctx)

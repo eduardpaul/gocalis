@@ -47,6 +47,12 @@ type wakeTurn struct {
 	postroll  int              // samples after the detection the second opinion hears
 	oneBreath bool
 
+	// heard is set when the recognizer found the wake phrase (kws.asr_fallback)
+	// instead of the spotter: the text of the utterance. command is what it
+	// said after the phrase, "" when the wake phrase came alone.
+	heard   string
+	command string
+
 	ask      asker
 	sessions *session.Registry
 	events   protocol.EventPublisher
@@ -72,7 +78,11 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 	defer dropFollow()
-	log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s'!\n", t.node.NodeID, t.keyword)
+	if t.heard != "" {
+		log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s' by the recognizer (heard %q)\n", t.node.NodeID, t.keyword, t.heard)
+	} else {
+		log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s'!\n", t.node.NodeID, t.keyword)
+	}
 
 	// The turn's VAD hears the node at the wake word's level.
 	if t.node.KWS.VADGain {
@@ -115,6 +125,11 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 			return
 		}
 	}
+
+	// The recognizer found the wake phrase with a command after it, in the
+	// utterance it has already transcribed: the command is in hand, so there
+	// is nothing to reply to or listen for.
+	inHand := t.heard != "" && len(wakematch.Words(t.command)) > 0
 
 	// One breath: a command started straight after the wake word, so the
 	// reply would talk over it. The turn takes over the follow capture.
@@ -161,7 +176,13 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 			}
 			var result ask.Result
 			command := ""
-			if followed {
+			if inHand {
+				// As after one breath: the stop chime, then the event.
+				log.Printf("[Node:%s] AutoAsk: the command came in the same utterance as the wake word; no reply, no listening.\n", t.node.NodeID)
+				heardCfg := askCfg
+				heardCfg.Heard = t.command
+				result = t.ask.Run(wakeCtx, heardCfg)
+			} else if followed {
 				log.Printf("[Node:%s] AutoAsk: a command follows the wake word; listening on without a reply.\n", t.node.NodeID)
 				oneBreathCfg := askCfg
 				oneBreathCfg.Continuation, t.follow = t.follow, nil // the ask removes it
@@ -183,7 +204,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 					}
 				}
 			}
-			if !followed {
+			if !followed && !inHand {
 				result = t.ask.Run(wakeCtx, askCfg)
 			}
 

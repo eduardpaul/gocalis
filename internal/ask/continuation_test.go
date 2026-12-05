@@ -109,3 +109,32 @@ func TestWithPrerollStaysWithinTheRecognizersLimit(t *testing.T) {
 		t.Errorf("at the limit: %d samples", len(got))
 	}
 }
+
+// A command the recognizer already heard with the wake word (kws.asr_fallback):
+// the ask plays the stop chime, as after one breath, and returns it without
+// prompting, listening or transcribing again.
+func TestHeardPlaysTheStopChimeOnly(t *testing.T) {
+	b := brain.New(testTTS{err: errorPromptNotExpected{}})
+	asr := &testASR{}
+	p := node.NewPhysicalNode("test", "local")
+	defer p.Close()
+	stub := &audionode.Stub{}
+	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	defer b.UnregisterNode("test")
+	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
+
+	utt := []float32{0.1, 0.2, 0.3}
+	result := e.Run(context.Background(), Config{NodeID: "test", TTSText: "¿Qué desea?", Heard: "qué hora es", Preroll: utt})
+	if result.Status != "success" || result.Transcription != "qué hora es" || len(result.Audio) != len(utt) || result.SampleRate != 16000 {
+		t.Fatalf("result = %+v", result)
+	}
+	if asr.samples != nil {
+		t.Error("the command was transcribed again")
+	}
+	if n := len(stub.Played); n != 1 {
+		t.Errorf("played %d clips, want only the stop chime", n)
+	}
+	if p.GetState() != node.StateIdle {
+		t.Errorf("terminal state = %s", p.GetState())
+	}
+}

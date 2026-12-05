@@ -72,6 +72,10 @@ the wake word ends. A hybrid keeps the spotter, with its spellings, for the
 fast path and runs the recognizer on utterances the spotter did not fire on,
 within a CPU budget per node.
 
+Done as that hybrid, per node: `kws.asr_fallback` (2026-12-05, for the back
+yard camera's 8 kHz microphone; see wake-word.md). The CPU budget is one
+utterance at a time.
+
 #### Tried: a Spanish keyword spotter
 
 [`jguerrisi/sherpa-onnx-kws-zipformer-es-3M-2026-08-08`](https://huggingface.co/jguerrisi/sherpa-onnx-kws-zipformer-es-3M-2026-08-08)

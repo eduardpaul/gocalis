@@ -63,6 +63,7 @@ type talkbackSender struct {
 	apiBaseURL string
 	inStream   string // go2rtc stream fed by the WHIP producer (e.g. talkback_in)
 	dstStream  string // HomeKit backchannel stream (e.g. doorbell_raw_homekit)
+	codec      string // go2rtc audio preset of the route: "" or "eld" (AAC-ELD), "pcma"...
 
 	pc    *webrtc.PeerConnection
 	track *webrtc.TrackLocalStaticSample
@@ -227,9 +228,9 @@ func (t *talkbackSender) startRoute(ctx context.Context) error {
 	}
 	// Transcode inStream (Opus) -> AAC-ELD and route into the HomeKit backchannel.
 	if err := t.assertRoute(ctx); err != nil {
-		return fmt.Errorf("talkback start AAC-ELD route: %w", err)
+		return fmt.Errorf("talkback start %s route: %w", t.routeSource(), err)
 	}
-	log.Printf("[Talkback] routing %q -> AAC-ELD -> %q", t.inStream, t.dstStream)
+	log.Printf("[Talkback] routing %q -> %s -> %q", t.inStream, t.routeSource(), t.dstStream)
 	return nil
 }
 
@@ -261,7 +262,7 @@ func (t *talkbackSender) waitFramesSent(ctx context.Context, n uint64) error {
 // live bridge and pays a new ffmpeg start. Call it only when the bridge is known
 // to be missing (see ensureRoute) or right after a new WHIP producer came up.
 func (t *talkbackSender) assertRoute(ctx context.Context) error {
-	source := "ffmpeg:" + t.inStream + "#audio=eld"
+	source := t.routeSource()
 	routeURL, err := streamsURL(t.apiBaseURL, t.dstStream, source)
 	if err != nil {
 		return err
@@ -275,6 +276,17 @@ func (t *talkbackSender) assertRoute(ctx context.Context) error {
 	}
 	t.mu.Unlock()
 	return err
+}
+
+// routeSource is the go2rtc source of the route: inStream transcoded by ffmpeg
+// to the backchannel's codec, AAC-ELD unless the node set another
+// (rtc_stream.talkback_codec, e.g. "pcma" for a Tapo camera).
+func (t *talkbackSender) routeSource() string {
+	codec := t.codec
+	if codec == "" {
+		codec = "eld"
+	}
+	return "ffmpeg:" + t.inStream + "#audio=" + codec
 }
 
 // routeSettling reports whether the route was posted less than the grace period
@@ -303,7 +315,7 @@ func (t *talkbackSender) ensureRoute(ctx context.Context) error {
 	if active, err := t.routeActive(ctx); err == nil && active {
 		return nil
 	} else if err != nil {
-		log.Printf("[Talkback] route check failed (%v); re-asserting the AAC-ELD route", err)
+		log.Printf("[Talkback] route check failed (%v); re-asserting the %s route", err, t.routeSource())
 	}
 	return t.assertRoute(ctx)
 }
@@ -600,6 +612,14 @@ func (t *talkbackSender) routeActive(ctx context.Context) (bool, error) {
 				Parent uint32 `json:"parent"`
 			} `json:"senders"`
 		} `json:"producers"`
+		// A backchannel go2rtc dialed only for the route (a tapo:// source that
+		// is not otherwise streaming) is an internal consumer of the stream: its
+		// sender is listed here, not under the producers.
+		Consumers []struct {
+			Senders []struct {
+				Parent uint32 `json:"parent"`
+			} `json:"senders"`
+		} `json:"consumers"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&stream); err != nil {
 		return false, err
@@ -607,7 +627,7 @@ func (t *talkbackSender) routeActive(ctx context.Context) (bool, error) {
 	// A bridge added via ?dst= is listed as an rtsp producer whose url is its
 	// input, e.g. rtsp://127.0.0.1:8554/talkback_in?audio&source=ffmpeg:talkback_in%23audio%3Deld;
 	// a bridge declared in go2rtc.yaml is listed with the ffmpeg: url itself.
-	source := "ffmpeg:" + t.inStream + "#audio=eld"
+	source := t.routeSource()
 	bridgeTracks := map[uint32]bool{}
 	for _, p := range stream.Producers {
 		isBridge := p.URL == source
@@ -622,6 +642,13 @@ func (t *talkbackSender) routeActive(ctx context.Context) (bool, error) {
 	}
 	for _, p := range stream.Producers {
 		for _, s := range p.Senders {
+			if bridgeTracks[s.Parent] {
+				return true, nil
+			}
+		}
+	}
+	for _, c := range stream.Consumers {
+		for _, s := range c.Senders {
 			if bridgeTracks[s.Parent] {
 				return true, nil
 			}

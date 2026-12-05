@@ -7,6 +7,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"gocalis/internal/taskgroup"
 	"log"
@@ -27,6 +28,7 @@ import (
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
+	"gocalis/internal/wakematch"
 	"gocalis/internal/webrtc"
 
 	sherpa "github.com/k2-fsa/sherpa-onnx-go/sherpa_onnx"
@@ -103,6 +105,7 @@ func rtcConfig(nodeCfg config.NodeConfig) (webrtc.Config, error) {
 		APIBaseURL:     nodeCfg.RTCStream.ApiURL,
 		TalkbackStream: nodeCfg.RTCStream.TalkbackStream,
 		TalkbackIn:     nodeCfg.RTCStream.TalkbackInStream,
+		TalkbackCodec:  nodeCfg.RTCStream.GetTalkbackCodec(),
 		OnDemand:       !nodeCfg.RTCStream.GetAutoWake(),
 		IdleTimeout:    seconds(nodeCfg.RTCStream.GetIdleTimeoutSeconds()),
 		ReadyTimeout:   seconds(nodeCfg.RTCStream.GetReadyTimeoutSeconds()),
@@ -183,6 +186,14 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// continuing is set while an ask takes over a one-breath capture: the
 	// state changes it makes do not reset the VAD in the middle of the command.
 	var continuing atomic.Bool
+	// kws.asr_fallback: the idle node's utterances, cut by the VAD, go to the
+	// recognizer, one at a time (one arriving while it is busy is dropped).
+	var cutter *utteranceCutter
+	asrTasks := taskgroup.New(ctx, 1)
+	if nodeCfg.KWS.ASRFallback && verifier != nil {
+		cutter = newUtteranceCutter(nodeCfg.GetPostSpeechSilenceSeconds(0.7), nodeCfg.GetASRFallbackMaxSeconds())
+		log.Printf("[Node:%s] The recognizer also listens for the wake word (kws.asr_fallback)\n", nodeCfg.NodeID)
+	}
 
 	// Initialize the audio transport (WebRTC/go2rtc or local audio device).
 	var audioNode audionode.AudioNode
@@ -200,6 +211,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 	var wakeStream ai.WakeStream
 	defer func() {
+		asrTasks.Close() // it may start a wake turn: before wakeTasks
 		wakeTasks.Close()
 		_ = audioNode.Close()
 		if wakeStream != nil {
@@ -223,6 +235,10 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	if nodeCfg.KWS.Enabled {
 		on := handle.WakeOn()
 		r.events.Publish(protocol.Response{Event: "wake_state", NodeID: nodeCfg.NodeID, Status: "success", Enabled: &on})
+	}
+
+	speak := func(ctx context.Context, text string) error {
+		return r.brain.Speak(ctx, nodeCfg.NodeID, text, nodeCfg.KWS.Priority, brain.CallNode)
 	}
 
 	// Create wake word audio stream
@@ -262,23 +278,21 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			r.brain.Sessions().Add(follow)
 		}
 		turn := &wakeTurn{
-			node:      nodeCfg,
-			lang:      r.global.Models.ASR.Language,
-			keyword:   keyword,
-			pre:       pre,
-			follow:    follow,
-			inCall:    inCall,
-			callHeard: func() int { return int(preroll.Total() - mark) },
-			callAfter: func() []float32 { return preroll.Since(mark) },
-			verifier:  verifier,
-			postroll:  wakeflow.SecondsToSamples(postrollSeconds),
-			oneBreath: oneBreath,
-			ask:       r.ask,
-			sessions:  r.brain.Sessions(),
-			events:    r.events,
-			speak: func(ctx context.Context, text string) error {
-				return r.brain.Speak(ctx, nodeCfg.NodeID, text, nodeCfg.KWS.Priority, brain.CallNode)
-			},
+			node:       nodeCfg,
+			lang:       r.global.Models.ASR.Language,
+			keyword:    keyword,
+			pre:        pre,
+			follow:     follow,
+			inCall:     inCall,
+			callHeard:  func() int { return int(preroll.Total() - mark) },
+			callAfter:  func() []float32 { return preroll.Since(mark) },
+			verifier:   verifier,
+			postroll:   wakeflow.SecondsToSamples(postrollSeconds),
+			oneBreath:  oneBreath,
+			ask:        r.ask,
+			sessions:   r.brain.Sessions(),
+			events:     r.events,
+			speak:      speak,
 			vadGain:    &vadGain,
 			continuing: &continuing,
 		}
@@ -307,7 +321,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// feedSessions runs the VAD on a chunk and hands it, with the VAD's verdict,
 	// to the turns capturing on this node.
 	var gainBuf []float32
-	feedSessions := func(samples []float32, state node.NodeState) {
+	// It returns whether the VAD hears speech in the chunk.
+	feedSessions := func(samples []float32, state node.NodeState) bool {
 		heard := samples
 		// The gain is for the speaker the turn listens to: not for the reply,
 		// the chime or the capture delay, when the node hears itself.
@@ -318,9 +333,67 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			heard = gainBuf
 		}
 		vadGate.AcceptWaveform(heard)
-		r.brain.Sessions().FeedPCM(nodeCfg.NodeID, samples, vadGate.IsSpeech())
+		speech := vadGate.IsSpeech()
+		r.brain.Sessions().FeedPCM(nodeCfg.NodeID, samples, speech)
 		for !vadGate.IsEmpty() {
 			vadGate.Pop()
+		}
+		return speech
+	}
+	// asrWake transcribes an utterance the spotter did not fire on and, when it
+	// holds a wake phrase, starts the turn the spotter would have started.
+	lang := r.global.Models.ASR.Language
+	asrWake := func(utt []float32) {
+		err := asrTasks.Go(func(actx context.Context) {
+			started := time.Now()
+			text, err := r.ask.ASR.TranscribeSamples(actx, utt, 16000, ai.JobOptions{Priority: nodeCfg.KWS.Priority})
+			if err != nil {
+				log.Printf("[Node:%s] ASR wake: transcription failed: %v\n", nodeCfg.NodeID, err)
+				return
+			}
+			keyword, command, verdict, ok := asrWakeMatch(verifier, nodeCfg.KWS.Verify, text, lang)
+			elapsed := time.Since(started).Round(time.Millisecond)
+			if !ok {
+				// Not what was said: the node may hear anybody passing by.
+				log.Printf("[Node:%s] ASR wake: no wake phrase in %.1f s (%d words, %s, best %.2f, %s)\n", nodeCfg.NodeID,
+					float64(len(utt))/16000, len(wakematch.Words(text)), verdict.Reason, verdict.Similarity, elapsed)
+				return
+			}
+			if !handle.WakeOn() || pNode.GetState() != node.StateIdle {
+				log.Printf("[Node:%s] ASR wake: wake phrase heard, but the node is no longer idle with its wake word on\n", nodeCfg.NodeID)
+				return
+			}
+			wakeCtx, finish, err := wakeTasks.Start(ctx)
+			if err != nil {
+				return
+			}
+			if !wakePending.CompareAndSwap(false, true) {
+				finish() // the spotter got there first
+				return
+			}
+			log.Printf("[Node:%s] ASR wake: %q matched %q %.2f (%s)\n", nodeCfg.NodeID, text, verdict.Phrase, verdict.Similarity, elapsed)
+			turn := &wakeTurn{
+				node:       nodeCfg,
+				lang:       lang,
+				keyword:    keyword,
+				pre:        utt,
+				heard:      text,
+				command:    command,
+				ask:        r.ask,
+				sessions:   r.brain.Sessions(),
+				events:     r.events,
+				speak:      speak,
+				vadGain:    &vadGain,
+				continuing: &continuing,
+			}
+			go func() {
+				defer finish()
+				defer wakePending.Store(false)
+				turn.run(wakeCtx)
+			}()
+		})
+		if errors.Is(err, taskgroup.ErrBusy) {
+			log.Printf("[Node:%s] ASR wake: the recognizer is still on the previous utterance; %.1f s dropped\n", nodeCfg.NodeID, float64(len(utt))/16000)
 		}
 	}
 	audioNode.OnAudio(func(samples []float32) {
@@ -337,6 +410,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 			if previousState == node.StateIntercom {
 				intercomGuardUntil = time.Now().Add(intercomTail)
+			}
+			if cutter != nil {
+				cutter.reset()
 			}
 			previousState = state
 		}
@@ -425,7 +501,18 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			wakeActive = false
 		}
 
-		feedSessions(samples, state)
+		speech := feedSessions(samples, state)
+		if cutter != nil {
+			// The spotter's detection (wakePending) or the wake word switched
+			// off drops the utterance under way.
+			if state == node.StateIdle && !wakePending.Load() && handle.WakeOn() {
+				if utt := cutter.feed(samples, speech); utt != nil {
+					asrWake(utt)
+				}
+			} else {
+				cutter.reset()
+			}
+		}
 	})
 
 	// Connect to the transport.

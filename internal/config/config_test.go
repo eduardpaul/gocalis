@@ -342,3 +342,50 @@ func TestWakeVerifyPhrasesMustHaveWords(t *testing.T) {
 		})
 	}
 }
+
+// rtcConfig is minimalConfig with an rtc_stream node, plus extra rtc_stream lines.
+func rtcConfig(extra string) string {
+	return minimalConfig + "  - node_id: door\n    type: rtc_stream\n    rtc_stream:\n      api_url: http://127.0.0.1:1984\n      stream_name: door\n" + extra
+}
+
+func TestTalkbackCodec(t *testing.T) {
+	cfg, err := loadText(t, rtcConfig(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Nodes[1].RTCStream.GetTalkbackCodec(); got != "eld" {
+		t.Errorf("default talkback codec = %q, want eld", got)
+	}
+	for _, codec := range []string{"pcma", "pcmu/16000", "opus"} {
+		cfg, err := loadText(t, rtcConfig("      talkback_codec: "+codec+"\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", codec, err)
+		}
+		if got := cfg.Nodes[1].RTCStream.GetTalkbackCodec(); got != codec {
+			t.Errorf("talkback codec = %q, want %q", got, codec)
+		}
+	}
+	for _, codec := range []string{`"pcma#video=h264"`, `"pcma&x=1"`, "PCMA", `"a=b"`} {
+		if _, err := loadText(t, rtcConfig("      talkback_codec: "+codec+"\n")); err == nil {
+			t.Errorf("talkback_codec %s accepted", codec)
+		}
+	}
+}
+
+func TestASRFallbackNeedsTheWakePhrases(t *testing.T) {
+	kws := "    kws:\n      enabled: true\n      encoder: e\n      decoder: d\n      joiner: j\n      tokens: t\n      keywords_file: k\n      asr_fallback: true\n"
+	if _, err := loadText(t, minimalConfig+kws); err == nil {
+		t.Error("asr_fallback without verify.phrases accepted")
+	}
+	verify := "      verify:\n        enabled: true\n        phrases:\n          AMBROSIO: [ambrosio]\n"
+	cfg, err := loadText(t, minimalConfig+kws+verify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := cfg.Nodes[0]; !n.KWS.ASRFallback || n.GetASRFallbackMaxSeconds() != 6 {
+		t.Errorf("asr_fallback %v, max %v s", n.KWS.ASRFallback, n.GetASRFallbackMaxSeconds())
+	}
+	if _, err := loadText(t, minimalConfig+kws+verify+"      asr_fallback_max_seconds: 60\n"); err == nil {
+		t.Error("asr_fallback_max_seconds 60 accepted")
+	}
+}

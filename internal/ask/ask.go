@@ -59,6 +59,14 @@ type Config struct {
 	// Continuation from the brain's sessions when it ends. Not with InCall.
 	Continuation *session.Session
 	Preroll      []float32
+
+	// Heard, when set, is a command already captured and transcribed: the
+	// recognizer found it with the wake word in one utterance
+	// (kws.asr_fallback), and Preroll is that utterance. The ask takes the
+	// node and plays the stop chime, as after listening, and returns Heard
+	// and Preroll as what it heard: no prompt, no listening, no recognizer
+	// run. Not with Continuation or InCall.
+	Heard string
 }
 
 // Result is the outcome of an ask session.
@@ -161,6 +169,22 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	}
 	defer handle.Node.SetState(node.StateIdle)
 	handle.Node.SetState(node.StateProcessing)
+
+	if cfg.Heard != "" {
+		// The command is in hand: only the end of listening is left to say.
+		e.playChime(ctx, turn, chimeStop)
+		if err := handle.Recorder.Save(cfg.Preroll); err != nil {
+			log.Printf("[Ask:%s] recording: %v", cfg.NodeID, err)
+		}
+		return Result{
+			ContextID:     cfg.ContextID,
+			NodeID:        cfg.NodeID,
+			Status:        "success",
+			Transcription: cfg.Heard,
+			Audio:         cfg.Preroll,
+			SampleRate:    16000,
+		}
+	}
 
 	var sess *session.Session
 	if cfg.Continuation != nil {
@@ -646,6 +670,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.TTSText) > ai.MaxTextBytes {
 		return fmt.Errorf("prompt exceeds %d bytes", ai.MaxTextBytes)
+	}
+	if c.Heard != "" && (c.Continuation != nil || c.InCall) {
+		return fmt.Errorf("a command already heard is not with a continuation or in a call")
 	}
 	for _, d := range []struct{ value, max float64 }{{c.VADTimeoutSeconds, ai.MaxAudioSeconds}, {c.CaptureDelaySeconds, 20}, {c.PostSpeechSilenceSeconds, 20}} {
 		if math.IsNaN(d.value) || math.IsInf(d.value, 0) || d.value < 0 || d.value > d.max {
