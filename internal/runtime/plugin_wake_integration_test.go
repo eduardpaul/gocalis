@@ -80,7 +80,7 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 	}
 
 	// In an intercom call with a room (kws.wake_in_call), the wake word still
-	// starts a turn.
+	// starts a turn, and a command said in one breath with it is heard.
 	roomNode := node.NewPhysicalNode("room", "local")
 	defer roomNode.Close()
 	b.RegisterNode("room", &brain.NodeHandle{Node: roomNode, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "room", Type: "local"}})
@@ -105,7 +105,8 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 			t.Logf("in the call, voice %d: the spotter did not fire; trying the next clip", c.Voice)
 			continue
 		}
-		if ev.Event != "wake" || ev.NodeID != "tg" || !ev.InCall {
+		// The command said in the same breath as the wake word comes with it.
+		if ev.Event != "wake" || ev.NodeID != "tg" || !ev.InCall || ev.Status != "success" || len(strings.Fields(ev.Text)) < 2 {
 			t.Fatalf("in the call, voice %d: event %+v", c.Voice, ev)
 		}
 		heard = true

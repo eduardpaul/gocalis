@@ -35,13 +35,10 @@ type wakeTurn struct {
 	pre []float32
 	// follow is a capture from the detection on, registered in sessions, for
 	// the second opinion's look past the detection and for a command said in
-	// one breath; nil in an intercom call, or with neither option.
+	// one breath; nil with neither option.
 	follow *session.Session
-	// In an intercom call (no follow capture) callHeard counts the samples
-	// heard since the detection and callAfter returns them.
-	inCall    bool
-	callHeard func() int
-	callAfter func() []float32
+	// inCall is set when the node was in an intercom call at the detection.
+	inCall bool
 
 	verifier  *ai.WakeVerifier // nil: no second opinion
 	postroll  int              // samples after the detection the second opinion hears
@@ -95,16 +92,8 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 
 	if t.verifier != nil {
-		post := t.postroll
-		var after []float32
-		if t.follow != nil {
-			wakeflow.WaitFed(wakeCtx, t.follow, post)
-			after = t.follow.Snapshot()
-		} else {
-			// In a call: the audio path keeps writing the ring until the turn.
-			wakeflow.WaitFor(wakeCtx, post, t.callHeard)
-			after = t.callAfter()
-		}
+		wakeflow.WaitFed(wakeCtx, t.follow, t.postroll)
+		after := t.follow.Snapshot()
 		window := append(append(make([]float32, 0, len(t.pre)+len(after)), t.pre...), after...)
 		verdict := t.verifier.Verify(wakeCtx, t.keyword, window)
 		if verdict.Err != nil {
