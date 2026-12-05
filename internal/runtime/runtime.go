@@ -245,9 +245,6 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 	r.brain.RegisterNode(nodeCfg.NodeID, handle)
 	defer r.brain.UnregisterNode(nodeCfg.NodeID)
-	if r.registered != nil {
-		close(r.registered)
-	}
 	// The node takes "wake" commands from now on, with its wake word on: say
 	// so, for <prefix>/state/wake and for whoever switches it off at night.
 	if nodeCfg.KWS.Enabled {
@@ -323,6 +320,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	if err != nil {
 		log.Printf("[Node:%s] Failed to create Wake Word Stream: %v\n", nodeCfg.NodeID, err)
 		return
+	}
+	// Whoever waits for the node has it now, wake word included: a failure
+	// before here took it out again, and is theirs to report.
+	if r.registered != nil {
+		close(r.registered)
 	}
 
 	// Subscribe incoming audio: wake word runs on the continuous stream while
@@ -428,7 +430,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			if !(continuing.Load() && (state == node.StateListening || state == node.StateProcessing)) {
 				vadGate.Reset()
 			}
-			if previousState == node.StateIntercom {
+			// A plugin's node hears no echo of the call (see halfDuplex).
+			if previousState == node.StateIntercom && r.audio == nil {
 				intercomGuardUntil = time.Now().Add(intercomTail)
 			}
 			if cutter != nil {

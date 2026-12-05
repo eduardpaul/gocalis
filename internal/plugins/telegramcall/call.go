@@ -109,7 +109,8 @@ type call struct {
 	result   outcome       // how it ended; set before gone is closed
 	conn     media         // the audio connection; set before answered is closed
 
-	standby bool // started by standby: somebody was in the voice chat already
+	standby bool      // started by standby: somebody was in the voice chat already
+	found   voiceChat // the voice chat standby saw them in
 
 	// Guarded by Plugin.mu.
 	users int         // turns waiting for the answer or holding the line
@@ -164,12 +165,23 @@ func (c *call) run() {
 		time.Sleep(tailTime)
 	}
 	c.leave(st)
+	c.p.mu.Lock()
 	if result.reason == "stopped" && st.vc.ID != 0 {
 		// Hung up: standby leaves this voice chat alone until it empties.
-		c.p.mu.Lock()
 		c.p.declined = st.vc.ID
-		c.p.mu.Unlock()
 	}
+	if c.standby {
+		// A standby call that keeps failing is tried again less and less
+		// often, instead of at every look.
+		if answered {
+			c.p.standbyFails = 0
+		}
+		if result.failure != nil {
+			c.p.standbyFails = min(c.p.standbyFails+1, maxStandbyBackoff)
+			c.p.standbyAfter = time.Now().Add(c.p.standbyEvery << c.p.standbyFails)
+		}
+	}
+	c.p.mu.Unlock()
 	c.p.release(c)
 
 	ev := plugin.Event{
@@ -181,6 +193,7 @@ func (c *call) run() {
 			"chat":             st.vc.Chat,
 			"answered":         answered,
 			"duration_seconds": time.Since(began).Seconds(),
+			"standby":          c.standby,
 		},
 	}
 	if result.failure != nil {
@@ -228,13 +241,19 @@ func (c *call) work(st *stay) (answered bool, result outcome) {
 	if settings.Chat == "" {
 		return false, failed("no group to call: set 'chat' in the settings of plugin '%s'", c.p.host.ID)
 	}
-	var err error
-	st.vc, st.started, err = c.api.open(c.ctx, settings.Chat, settings.Title)
-	if err != nil {
-		if c.ctx.Err() != nil {
-			return false, stopped()
+	if c.standby {
+		// Standby joins the voice chat it saw people in: it never starts one,
+		// which would notify the group as a ring does.
+		st.vc = c.found
+	} else {
+		var err error
+		st.vc, st.started, err = c.api.open(c.ctx, settings.Chat, settings.Title)
+		if err != nil {
+			if c.ctx.Err() != nil {
+				return false, stopped()
+			}
+			return false, failed("open the voice chat: %w", err)
 		}
-		return false, failed("open the voice chat: %w", err)
 	}
 
 	mix := newMixdown()

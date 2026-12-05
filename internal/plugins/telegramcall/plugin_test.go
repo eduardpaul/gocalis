@@ -1011,7 +1011,7 @@ func TestStandbyJoinsWhoeverIsInTheVoiceChat(t *testing.T) {
 	}
 
 	r.telegram.set(func() { r.telegram.others = nil })
-	if ended := r.event("call_ended"); ended.Reason != "hung_up" {
+	if ended := r.event("call_ended"); ended.Reason != "hung_up" || ended.Data["standby"] != true {
 		t.Fatalf("unexpected ended event: %+v", ended)
 	}
 	if !r.telegram.did("left") || r.telegram.did("ended") {

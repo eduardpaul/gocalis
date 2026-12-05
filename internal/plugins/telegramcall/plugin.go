@@ -80,6 +80,9 @@ const (
 	maxRingSeconds     = 240
 	defaultIdleSeconds = 15
 	maxIdleSeconds     = 300
+	// maxStandbyBackoff caps the wait after failed standby calls at
+	// standbyEvery << maxStandbyBackoff.
+	maxStandbyBackoff = 5
 )
 
 // connectFunc logs in to Telegram and calls ready with the account once it is
@@ -112,6 +115,10 @@ type Plugin struct {
 	// declined is the voice chat gocalis was hung up from: standby does not
 	// join it again until it is seen without anybody in it.
 	declined int64
+	// standbyFails counts the standby calls that failed in a row; standby
+	// joins no voice chat again before standbyAfter.
+	standbyFails int
+	standbyAfter time.Time
 
 	audioMu sync.Mutex
 	onAudio func(samples []float32)
@@ -295,12 +302,13 @@ func (p *Plugin) lookIn(ctx context.Context, api telegramAPI) error {
 		return nil
 	}
 	// A call still on its way out counts: how it ended may be a hangup.
-	if vc.ID == p.declined || p.call != nil || p.api == nil {
+	if vc.ID == p.declined || p.call != nil || p.api == nil || time.Now().Before(p.standbyAfter) {
 		return nil
 	}
 	log.Printf("[Plugin %s] Standby: %d in the voice chat of '%s'; joining\n", p.host.ID, len(others), vc.Chat)
 	c := p.newCall(nil)
 	c.standby = true
+	c.found = *vc
 	p.call = c
 	go c.run()
 	return nil
