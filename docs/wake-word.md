@@ -106,9 +106,10 @@ command said straight after it lost its first word 16% of the time. Here the
 ASR hears the whole utterance and the cut is made in the text.
 
 Otherwise (silence after the wake word) the turn runs as before. Needs
-`auto_ask`. A wake word said during an intercom call (`wake_in_call`) always
-takes the usual turn; its check still hears the `post_roll_seconds` after the
-detection. The wake phrase is cut from the command by `verify.phrases` and
+`auto_ask`. A wake word said during an intercom call (`wake_in_call`) works
+the same way: the node's audio goes to the call and to the capture until the
+check is done, and a command said in the same breath is listened to with the
+node set aside from the call. The wake phrase is cut from the command by `verify.phrases` and
 `verify.min_similarity` even when `verify.enabled` is false.
 
 ### VAD gain (`kws.vad_gain`)
