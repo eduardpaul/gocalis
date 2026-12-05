@@ -1,7 +1,8 @@
 # Roadmap
 
-Two threads: [the wake word](#the-wake-word) and
-[runtime control over MQTT](#runtime-control-over-mqtt).
+Three threads: [the wake word](#the-wake-word),
+[runtime control over MQTT](#runtime-control-over-mqtt) and
+[the Tapo camera's speaker](#the-tapo-cameras-speaker).
 
 ## The wake word
 
@@ -241,3 +242,74 @@ stream URLs and audio devices; MQTT, security and ICE. These belong in
 - **Validation** uses the same ranges as `config.go` (gain 0.01–100, output
   gain -60–30 dB). A value out of range gets an `error`, as an invalid
   `config.yaml` does.
+
+## The Tapo camera's speaker
+
+The back yard Tapo C320WS (`camara-patio-trasero`, `talkback_codec: pcma`) is
+the first node whose speaker is a camera's. Measured on 2026-12-05, after
+`kws.asr_fallback` went live on it. Nothing below is built yet.
+
+### Next: the backchannel only while something plays
+
+The camera makes an electronic noise after a reply, as if the stream were
+still open, and it is: the node has `autowake: true` so that its wake word can
+listen, and gocalis keeps the microphone and the backchannel up together. While
+connected, the talkback is fed 50 Opus silence frames a second; go2rtc turns
+them into a constant PCMA stream to the camera (about 8 kB/s), so its speaker
+never closes. This goes on with the wake word off too (nodematron switches it
+on only while goculus sees a person): wake off only stops the spotter.
+
+What gocalis sends between turns is digital silence (peak 2 of 32768), so the
+noise is the camera's speaker being open, not the audio.
+
+The fix: the wake word needs only the microphone. Open the backchannel (the
+WHIP producer and its go2rtc route) when there is something to play, close it
+a few seconds after the last sound. The cost is the route's setup, about
+0.3–0.5 s, before the first sound of a turn (the stop chime). Per node, or for
+`talkback_codec: pcma`; the HomeKit doorbell keeps its continuous feed, which
+the AAC-ELD bridge needs.
+
+To check it: the go2rtc `camara-patio-trasero-talk` stream's `tapo` consumer
+has a `pcm_alaw` sender; its `bytes` must stop growing between turns.
+Do not read that stream over RTSP to hear what goes out: go2rtc opens its
+`tapo://` source for the reader, a second camera session that carries the
+camera's microphone. What gocalis sends is on `camara-patio-trasero-talkback-in`.
+
+### Next: a voice that fits an 8 kHz speaker
+
+The replies sound low and poor on the camera. The backchannel is PCMA at
+8 kHz, a telephone band (nothing above about 3.5 kHz); that limit stays. Within
+it the voice can be much louder and clearer:
+
+- The Supertonic TTS comes out quiet: about −24 LUFS, peaks at −8 dBFS. The
+  node's `output_gain_db` is 0.
+- Most of its energy is below 250 Hz (mean −25 dB there, −34 dB in
+  400–2100 Hz), which a small speaker cannot play and which only takes up
+  headroom.
+
+Tried offline on a cached reply, down to the camera's PCMA: high-pass 300 Hz
+(4 poles), +4 dB at 2.5 kHz (Q 1), compressor (−24 dB, 4:1, 5/80 ms, +6 dB),
++12 dB, limiter at −1 dBFS. The speech band (300–3400 Hz) went from −31.1 to
+−17.7 dB mean, loudness from −24 to −16 LUFS, peaks −0.9 dBFS, no clipping.
+The ffmpeg chain:
+
+```
+highpass=f=300:poles=2,highpass=f=300:poles=2,equalizer=f=2500:t=q:w=1:g=4,
+acompressor=threshold=-24dB:ratio=4:attack=5:release=80:makeup=6dB,
+volume=12dB,alimiter=limit=0.89:attack=2:release=50:level=false
+```
+
+Both versions of the same 3.3 s reply were played on the camera (2026-12-05
+20:51) for a first listen. Still to do, by ear at the camera: whether the
+processed one is better, too quiet or harsh, and the amounts (gain, the
+high-pass, the presence boost). Then a per-node setting in gocalis that
+applies it to everything the node plays (replies, chimes, `play`), in Go
+before the Opus encoder. The camera's own speaker volume (Tapo app) adds to
+all of this.
+
+### Small
+
+- In the fallback's same-utterance turn the log still says "playing wake reply
+  then listening for the next speech..." just before "the command came in the
+  same utterance as the wake word; no reply, no listening." Only the second is
+  true.
