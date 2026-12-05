@@ -71,8 +71,8 @@ func (e *Endpoints) Add(id, typeName string, audio audionode.AudioNode) (func(),
 	if e.brain.GetNodeHandle(id) != nil {
 		return nil, fmt.Errorf("a node '%s' already exists", id)
 	}
-	if kws := e.wakeWord(id); kws.Enabled {
-		return e.addWithWake(id, typeName, audio, kws)
+	if p := e.plugin(id); p.KWS.Enabled {
+		return e.addWithWake(id, typeName, audio, p)
 	}
 	gate, err := e.newGate()
 	if err != nil {
@@ -120,23 +120,23 @@ func (e *Endpoints) Add(id, typeName string, audio audionode.AudioNode) (func(),
 	}, nil
 }
 
-// wakeWord is the wake word configured for the plugin id's node.
-func (e *Endpoints) wakeWord(id string) config.KWSConfig {
+// plugin is the configuration of the plugin id.
+func (e *Endpoints) plugin(id string) config.PluginConfig {
 	if e.global == nil {
-		return config.KWSConfig{}
+		return config.PluginConfig{}
 	}
 	for _, p := range e.global.Plugins {
 		if p.ID == id {
-			return p.KWS
+			return p
 		}
 	}
-	return config.KWSConfig{}
+	return config.PluginConfig{}
 }
 
 // addWithWake runs the node like a configured one, wake word included, on the
 // plugin's transport. It returns once the node is in the brain.
-func (e *Endpoints) addWithWake(id, typeName string, audio audionode.AudioNode, kws config.KWSConfig) (func(), error) {
-	rt := New(config.NodeConfig{NodeID: id, Type: typeName, KWS: kws}, e.global, e.events, e.brain, e.ask, e.threads)
+func (e *Endpoints) addWithWake(id, typeName string, audio audionode.AudioNode, p config.PluginConfig) (func(), error) {
+	rt := New(config.NodeConfig{NodeID: id, Type: typeName, KWS: p.KWS, Diagnostics: p.Diagnostics}, e.global, e.events, e.brain, e.ask, e.threads)
 	rt.audio = audio
 	rt.registered = make(chan struct{})
 	ctx, cancel := context.WithCancel(e.ctx)

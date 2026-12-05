@@ -717,6 +717,9 @@ plugins:
       enabled: true
       wake_in_call: true  # also during an intercom call (phones cancel their own echo)
       # ...models, keywords_file, verify, as on a configured node
+    diagnostics:          # optional, with kws: as on a configured node
+      enabled: true
+      recording_dir: ./recordings
 ```
 
 With `kws`, whoever is in the voice chat with gocalis can use the wake word as
