@@ -71,7 +71,7 @@ type Request struct {
 
 // Response defines the structure of outgoing events and command responses.
 type Response struct {
-	Event          string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "error"
+	Event          string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "wake_state", "error"
 	NodeID         string `json:"node_id"`
 	ContextID      string `json:"context_id,omitempty"`       // the request's context_id (asr)
 	Enabled        *bool  `json:"enabled,omitempty"`          // wake_state: the node's wake word is on

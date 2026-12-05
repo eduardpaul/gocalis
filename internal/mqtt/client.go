@@ -39,8 +39,8 @@ type Config struct {
 // "offline" when gocalis goes away without saying so), and
 // <prefix>/state/intercom, the calls in progress ({"calls": [...]}), republished
 // whenever an intercom event changes them, and <prefix>/state/wake, whether
-// each node's wake word is on ({"living_room": true}), on connect and on every
-// "wake" command.
+// each node's wake word is on ({"living_room": true}), on connect, as each node
+// comes up and on every "wake" command; emptied when gocalis closes.
 type Client struct {
 	tasks     *taskgroup.Group
 	closeOnce sync.Once
@@ -156,13 +156,14 @@ func (c *Client) Publish(event protocol.Response) {
 	}
 }
 
-// Close disconnects from the broker, saying that gocalis is offline and that
-// it has no call any more.
+// Close disconnects from the broker, saying that gocalis is offline, that it
+// has no call any more and no node whose wake word it switches.
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		c.tasks.Close()
 		if c.client.IsConnected() {
 			c.client.Publish(c.stateTopic("intercom"), c.cfg.QoS, true, noCalls).WaitTimeout(time.Second)
+			c.client.Publish(c.stateTopic("wake"), c.cfg.QoS, true, "{}").WaitTimeout(time.Second)
 			c.client.Publish(c.statusTopic(), c.cfg.QoS, true, "offline").WaitTimeout(time.Second)
 		}
 		c.client.Disconnect(250)

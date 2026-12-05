@@ -315,6 +315,10 @@ func (e *Executor) executeWake(req Request) {
 				ids = append(ids, n.NodeID)
 			}
 		}
+		if len(ids) == 0 {
+			e.publishError(req.NodeID, "no node has a wake word (yet)")
+			return
+		}
 	} else {
 		h := e.Brain.GetNodeHandle(req.NodeID)
 		if h == nil {
@@ -477,6 +481,18 @@ func (e *Executor) publishFailure(nodeID string, err error) {
 func (e *Executor) Submit(req Request) error {
 	if err := req.Validate(); err != nil {
 		return err
+	}
+	if req.Action == "wake" {
+		// Done here, in the order the commands came: an "off" followed by an
+		// "on" must not end off because their goroutines swapped places. It
+		// only flips a flag and publishes.
+		ctx, finish, err := e.Tasks.Start(context.Background())
+		if err != nil {
+			return err
+		}
+		defer finish()
+		e.Execute(ctx, req)
+		return nil
 	}
 	return e.Tasks.Go(func(parent context.Context) {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Minute)

@@ -329,4 +329,10 @@ func TestExecutorSwitchesTheWakeWord(t *testing.T) {
 	if err := (Request{Action: "wake", NodeID: "living_room"}).Validate(); err == nil {
 		t.Fatal("wake without enabled was accepted")
 	}
+	// all, with no node up that has a wake word: answered, not ignored
+	empty := &Executor{Brain: brain.New(nil), Publisher: out}
+	empty.Execute(ctx, Request{Action: "wake", NodeID: "all", Enabled: &off})
+	if ev := out.last(t); ev.Event != "error" {
+		t.Fatalf("all without nodes: %+v", ev)
+	}
 }

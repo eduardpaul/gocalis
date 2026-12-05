@@ -218,6 +218,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 	r.brain.RegisterNode(nodeCfg.NodeID, handle)
 	defer r.brain.UnregisterNode(nodeCfg.NodeID)
+	// The node takes "wake" commands from now on, with its wake word on: say
+	// so, for <prefix>/state/wake and for whoever switches it off at night.
+	if nodeCfg.KWS.Enabled {
+		on := handle.WakeOn()
+		r.events.Publish(protocol.Response{Event: "wake_state", NodeID: nodeCfg.NodeID, Status: "success", Enabled: &on})
+	}
 
 	// Create wake word audio stream
 	wakeStream, err = wakeDetector.CreateStream(func(keyword string) {
