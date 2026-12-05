@@ -188,9 +188,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		postrollSeconds = 0.4
 	}
 	// preroll holds the audio the wake word detector last heard: the wake
-	// word itself when it fires. In an intercom call, where there is no follow
-	// capture, it also keeps what comes after the detection for the check.
-	preroll := audio.NewRing(wakeflow.SecondsToSamples(prerollSeconds + postrollSeconds))
+	// word itself when it fires.
+	preroll := audio.NewRing(wakeflow.SecondsToSamples(prerollSeconds))
 	var vadGain wakeflow.Gain
 	// continuing is set while an ask takes over a one-breath capture: the
 	// state changes it makes do not reset the VAD in the middle of the command.
@@ -284,10 +283,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		// audio now, and start keeping what follows it before the next chunk
 		// arrives. follow is a capture from the detection on, for the second
 		// opinion's look past the detection and for a command said in one breath.
+		// In a call too: while it is registered the node's audio goes to it as
+		// well as to the call.
 		pre := preroll.Last(wakeflow.SecondsToSamples(prerollSeconds))
-		mark := preroll.Total() // the chunk that fired is written after this
 		var follow *session.Session
-		if !inCall && (verifier != nil || oneBreath) {
+		if verifier != nil || oneBreath {
 			follow = session.New(fmt.Sprintf("wake-%s-%d", nodeCfg.NodeID, time.Now().UnixNano()), nodeCfg.NodeID)
 			follow.StartContinuation()
 			r.brain.Sessions().Add(follow)
@@ -299,8 +299,6 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			pre:        pre,
 			follow:     follow,
 			inCall:     inCall,
-			callHeard:  func() int { return int(preroll.Total() - mark) },
-			callAfter:  func() []float32 { return preroll.Since(mark) },
 			verifier:   verifier,
 			postroll:   wakeflow.SecondsToSamples(postrollSeconds),
 			oneBreath:  oneBreath,
@@ -483,10 +481,6 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				wakeStream.AcceptAudio(samples)
 				preroll.Write(samples)
 			} else {
-				if nodeCfg.KWS.WakeInCall && wakePending.Load() && !listening {
-					// The wake word's check hears what came after the detection.
-					preroll.Write(samples)
-				}
 				wakeActive = false
 			}
 			if listening {

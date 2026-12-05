@@ -10,6 +10,7 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/node"
+	"gocalis/internal/session"
 )
 
 // fakeLine is a node's line into a call: it records what is played for the node
@@ -155,5 +156,39 @@ func TestAskInCallNeedsTheOption(t *testing.T) {
 	}
 	if line.holds != 0 || len(stub.Played) == 0 {
 		t.Fatal("an ask outside a call did not run on the node itself")
+	}
+}
+
+// TestAskInCallContinuesACapture verifies a command said in one breath with the
+// wake word in a call: the ask sets the node aside and listens on in the
+// capture under way, with no prompt and no start chime, and transcribes the
+// wake word's audio followed by the command.
+func TestAskInCallContinuesACapture(t *testing.T) {
+	e, b, asr, _, p, line, _ := inCallRig(t)
+	cont := session.New("wake", "test")
+	cont.StartContinuation()
+	b.Sessions().Add(cont)
+	b.Sessions().FeedPCM("test", []float32{0.3, 0.4}, true) // the command, under way
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := e.Run(ctx, Config{NodeID: "test", TTSText: "¿Sí?", VADTimeoutSeconds: 1, PostSpeechSilenceSeconds: 0.05,
+		InCall: true, Continuation: cont, Preroll: []float32{0.1, 0.2}})
+	if result.Status != "success" || !result.InCall {
+		t.Fatalf("result = %+v", result)
+	}
+	if want := []float32{0.1, 0.2, 0.3, 0.4}; len(asr.samples) != len(want) || asr.samples[0] != 0.1 || asr.samples[3] != 0.4 {
+		t.Fatalf("transcribed %v, want %v", asr.samples, want)
+	}
+	line.mu.Lock()
+	defer line.mu.Unlock()
+	if line.holds != 1 || line.held || len(line.clips) != 1 {
+		t.Fatalf("holds = %d, held = %v, clips = %d: want one hold and the stop chime only", line.holds, line.held, len(line.clips))
+	}
+	if n := b.Sessions().ActiveCount("test"); n != 0 {
+		t.Fatalf("%d sessions left on the node", n)
+	}
+	if p.GetState() != node.StateIntercom {
+		t.Fatalf("the ask changed the node's state to %s", p.GetState())
 	}
 }

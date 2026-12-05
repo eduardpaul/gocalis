@@ -56,7 +56,8 @@ type Config struct {
 	// chime and no capture delay, it listens on until the speaker pauses, and
 	// transcribes Preroll (the audio before the detection, holding the wake
 	// word) followed by everything Continuation captured. The ask removes
-	// Continuation from the brain's sessions when it ends. Not with InCall.
+	// Continuation from the brain's sessions when it ends. With InCall, the
+	// node is set aside from the call while the ask listens on.
 	Continuation *session.Session
 	Preroll      []float32
 
@@ -124,7 +125,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	if err := cfg.Validate(); err != nil {
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
 	}
-	if cfg.Continuation == nil && cfg.InCall {
+	if cfg.InCall {
 		if line := e.Brain.CallLine(cfg.NodeID); line != nil {
 			return e.runInCall(ctx, cfg, line)
 		}
@@ -559,6 +560,10 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 		return result("error", err.Error())
 	}
 
+	if cfg.Continuation != nil {
+		return e.continueInCall(ctx, request, cfg, handle, hold, failed)
+	}
+
 	sess, closeSession := e.openSession(cfg)
 	defer closeSession()
 
@@ -594,12 +599,38 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	if ctx.Err() != nil {
 		return failed(ctx.Err())
 	}
+	return e.endInCall(request, cfg, handle, hold, sess, captured, failed)
+}
+
+// continueInCall is runInCall for a command said in one breath with the wake
+// word: the node is set aside and the ask listens on in cfg.Continuation, with
+// no prompt, chime or delay, until the speaker pauses.
+func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle *brain.NodeHandle, hold brain.CallHold, failed func(error) Result) Result {
+	sess := cfg.Continuation
+	sess.ToListening()
+	timeout, postSpeechSilence := listenWindow(cfg, handle)
+	waitForEndpoint(ctx, sess, timeout, postSpeechSilence)
+	captured := sess.StopCapture()
+	if len(captured) > 0 {
+		captured = withPreroll(cfg.Preroll, captured)
+	}
+	if ctx.Err() != nil {
+		return failed(ctx.Err())
+	}
+	return e.endInCall(request, cfg, handle, hold, sess, captured, failed)
+}
+
+// endInCall closes an in-call ask's listening: the "stop" chime, the node back
+// in its call, and what it said worked out.
+func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHandle, hold brain.CallHold, sess *session.Session, captured []float32, failed func(error) Result) Result {
+	result := func(status, message string) Result {
+		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: message, InCall: true}
+	}
 	if err := hold.Play(chimePCM(chimeStop), chimeSampleRate); err != nil {
 		return failed(err)
 	}
 	// The node goes back to its call while what it said is worked out.
 	hold.Release()
-	ctx = request
 	sess.ToProcessing()
 
 	if len(captured) == 0 {

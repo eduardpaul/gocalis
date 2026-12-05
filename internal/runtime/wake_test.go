@@ -140,7 +140,6 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 			sessions.FeedPCM(testNode, make([]float32, chunk), setup.speech(ms))
 		}
 	}
-	callAudio := make([]float32, wakeflow.SecondsToSamples(0.5))
 	turn := &wakeTurn{
 		node:      nodeCfg,
 		lang:      "es",
@@ -148,8 +147,6 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		pre:       pre,
 		follow:    follow,
 		inCall:    setup.inCall,
-		callHeard: func() int { return len(callAudio) },
-		callAfter: func() []float32 { return callAudio },
 		verifier:  ai.NewWakeVerifier(&fakeASR{text: setup.heard, err: setup.asrErr}, nodeCfg.KWS.Verify, "es", 10),
 		postroll:  wakeflow.SecondsToSamples(nodeCfg.KWS.Verify.PostRollSeconds),
 		oneBreath: setup.oneBreath,
@@ -225,6 +222,24 @@ func TestWakeTurnOneBreath(t *testing.T) {
 	}
 }
 
+// In an intercom call a command said in one breath with the wake word is
+// taken as outside one: the turn takes over the follow capture, in the call.
+func TestWakeTurnOneBreathInCall(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{
+		verify: true, heard: "ambrosio quita el salón", oneBreath: true, speech: commandAt, inCall: true,
+		results: []ask.Result{{Status: "success", Transcription: "Ambrosio, quita el salón.", InCall: true}},
+	})
+	follow := turn.follow
+	turn.run(context.Background())
+
+	if len(asker.calls) != 1 || asker.calls[0].Continuation != follow || !asker.calls[0].InCall {
+		t.Fatalf("turns = %+v, want the one-breath turn in the call", asker.calls)
+	}
+	if ev := events.last(); ev.Text != "quita el salón." || !ev.InCall {
+		t.Fatalf("wake = %+v", ev)
+	}
+}
+
 func TestWakeTurnOneBreathWithoutACommandReplies(t *testing.T) {
 	turn, asker, events, _ := newTurn(t, turnSetup{
 		verify: true, heard: "hey ambrosio", oneBreath: true, speech: commandAt,
@@ -291,7 +306,7 @@ func TestWakeTurnWithoutTheOptions(t *testing.T) {
 // TestWakeTurnInCallRefused checks the second opinion in an intercom call,
 // where it hears the ring instead of a follow capture.
 func TestWakeTurnInCallRefused(t *testing.T) {
-	turn, asker, events, _ := newTurn(t, turnSetup{verify: true, heard: "mira el frente", inCall: true})
+	turn, asker, events, _ := newTurn(t, turnSetup{verify: true, heard: "mira el frente", inCall: true, speech: pause})
 	turn.run(context.Background())
 	if ev := events.last(); !slices.Equal(events.names(), []string{"wake_rejected"}) || !ev.InCall || len(asker.calls) != 0 {
 		t.Fatalf("events = %v, last = %+v, turns = %d", events.names(), ev, len(asker.calls))
