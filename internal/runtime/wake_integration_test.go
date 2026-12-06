@@ -89,7 +89,8 @@ func startWakeNode(t *testing.T, models string, kws config.KWSConfig) *wakeHarne
 
 	h := &wakeHarness{t: t, stub: &audionode.Stub{}, events: &eventLog{ch: make(chan protocol.Response, 8)}, tts: &recordingTTS{}, done: make(chan struct{})}
 	b := brain.New(h.tts)
-	nodeCfg := config.NodeConfig{NodeID: "door", Type: "rtc_stream", KWS: kws}
+	nodeCfg := config.NodeConfig{NodeID: "door", Type: "rtc_stream"}
+	nodeCfg.KWS = kws
 	nodeCfg.RTCStream.ApiURL = "http://127.0.0.1:1984"
 	nodeCfg.RTCStream.StreamName = "door"
 	nodeCfg.RTCStream.EchoCancellation = true // the stub plays nothing back into the microphone

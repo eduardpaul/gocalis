@@ -88,3 +88,21 @@ func (s *SliceSource) ReadPCM16(ctx context.Context, size int) ([]int16, error) 
 	s.offset = end
 	return chunk, nil
 }
+
+// EchoFree is implemented by the audio node of an endpoint whose capture never
+// carries what gocalis plays on it: the far side cancels its own echo, or the
+// transport sends each member only the others (a conference). Such a node is
+// listened to while it plays (full duplex), and what it captures right after
+// an intercom call is not held back as the call's echo. A node that does not
+// implement it is taken to hear itself, unless its configuration says
+// otherwise (rtc_stream.echo_cancellation).
+type EchoFree interface {
+	EchoFree() bool
+}
+
+// IsEchoFree tells whether the node declares its capture free of its own
+// playback.
+func IsEchoFree(n AudioNode) bool {
+	e, ok := n.(EchoFree)
+	return ok && e.EchoFree()
+}

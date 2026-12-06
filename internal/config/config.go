@@ -19,27 +19,39 @@ import (
 
 // Config holds the main application configuration.
 type Config struct {
-	GlobalNumThreads int            `yaml:"global_num_threads"`
-	Models           ModelsConfig   `yaml:"models"`
-	MQTT             MQTTConfig     `yaml:"mqtt"`
-	Security         SecurityConfig `yaml:"security"`
-	Intercom         IntercomConfig `yaml:"intercom"`
-	Plugins          []PluginConfig `yaml:"plugins"`
-	Nodes            []NodeConfig   `yaml:"nodes"`
+	GlobalNumThreads int `yaml:"global_num_threads"`
+	// LogLevel is "info" (the default) or "debug", which adds what is only of
+	// use when looking for a fault: per-stream audio levels, the transcripts
+	// the wake word's checks read, what the recognizer made of each utterance.
+	LogLevel string `yaml:"log_level"`
+	// StateFile keeps what the "set" command changed (a node's wake word
+	// switched off, ...) across restarts. Empty: nothing is kept, and gocalis
+	// starts every node from this configuration.
+	StateFile string         `yaml:"state_file"`
+	Models    ModelsConfig   `yaml:"models"`
+	MQTT      MQTTConfig     `yaml:"mqtt"`
+	Security  SecurityConfig `yaml:"security"`
+	Intercom  IntercomConfig `yaml:"intercom"`
+	Plugins   []PluginConfig `yaml:"plugins"`
+	Nodes     []NodeConfig   `yaml:"nodes"`
 }
 
 // PluginConfig switches one plugin on. ID is how API requests address it; Type
 // selects the plugin code compiled into this build; Settings belong to that
-// type, which reads them with DecodeSettings. KWS gives the node the plugin
-// adds a wake word, as a configured node's kws does.
+// type, which reads them with DecodeSettings. Node is what the node the plugin
+// adds is set up with, the same block a configured node has (kws,
+// diagnostics): whatever the transport, a node is run the same way.
 type PluginConfig struct {
-	ID       string    `yaml:"id"`
-	Type     string    `yaml:"type"`
-	Settings yaml.Node `yaml:"settings"`
-	KWS      KWSConfig `yaml:"kws"`
-	// Diagnostics, as a node's: for the plugin's node, which runs only with a
-	// wake word.
-	Diagnostics DiagnosticsConfig `yaml:"diagnostics"`
+	ID       string       `yaml:"id"`
+	Type     string       `yaml:"type"`
+	Settings yaml.Node    `yaml:"settings"`
+	Node     NodeSettings `yaml:"node"`
+}
+
+// NodeConfig is the configuration of the node the plugin adds: the plugin's
+// id and type, and its node block.
+func (p PluginConfig) NodeConfig() NodeConfig {
+	return NodeConfig{NodeID: p.ID, Type: p.Type, NodeSettings: p.Node}
 }
 
 // DecodeSettings reads the plugin's settings into its own struct. Like the
@@ -262,20 +274,29 @@ type CacheConfig struct {
 	PreGenerate []string `yaml:"pre_generate"`
 }
 
-// NodeConfig holds configuration for a specific audio node/channel.
 // DiagnosticsConfig is opt-in; recording_dir retains two bounded WAVs per node.
 type DiagnosticsConfig struct {
 	Enabled      bool   `yaml:"enabled"`
 	RecordingDir string `yaml:"recording_dir"`
 }
 
-type NodeConfig struct {
-	Diagnostics DiagnosticsConfig `yaml:"diagnostics"`
-	NodeID      string            `yaml:"node_id"`
-	Type        string            `yaml:"type"` // "local" or "rtc_stream"
-	Audio       AudioConfig       `yaml:"audio"`
-	RTCStream   RTCStreamConfig   `yaml:"rtc_stream"`
+// NodeSettings is what a node is set up with whatever its transport: a
+// configured node has these keys beside its transport's, and a plugin's entry
+// has them under "node:" for the node the plugin adds.
+type NodeSettings struct {
 	KWS         KWSConfig         `yaml:"kws"`
+	Diagnostics DiagnosticsConfig `yaml:"diagnostics"`
+}
+
+// NodeConfig holds the configuration of one audio node: its transport ("local"
+// or "rtc_stream" for a configured node; a plugin's node has the plugin's
+// type) and the settings every node has.
+type NodeConfig struct {
+	NodeID       string          `yaml:"node_id"`
+	Type         string          `yaml:"type"` // "local" or "rtc_stream"
+	Audio        AudioConfig     `yaml:"audio"`
+	RTCStream    RTCStreamConfig `yaml:"rtc_stream"`
+	NodeSettings `yaml:",inline"`
 }
 
 // AudioConfig holds settings for local audio hardware.
@@ -300,31 +321,34 @@ type RTCStreamConfig struct {
 	StreamName   string      `yaml:"stream_name"`
 	OutputGainDb float32     `yaml:"output_gain_db"`
 
-	// TalkbackStream, when set, routes outbound TTS to a HomeKit doorbell
-	// backchannel via the go2rtc streams API (an ffmpeg "#audio=eld" producer
-	// posted to this stream) instead of sending Opus over the WebRTC track.
-	// The Aqara G4 (and other HomeKit doorbells) only accept AAC-ELD talkback on
-	// their raw HomeKit stream, e.g. "doorbell_raw_homekit"; Opus over WebRTC is
-	// silently dropped. The WebRTC connection is then used for receive only.
+	// TalkbackStream, when set, routes outbound audio to a device's
+	// backchannel via the go2rtc streams API (an ffmpeg source transcoding to
+	// TalkbackCodec, posted to this stream) instead of sending Opus over the
+	// WebRTC track. HomeKit doorbells only accept AAC-ELD talkback on their raw
+	// HomeKit stream (e.g. "doorbell_raw_homekit"), and many cameras only
+	// G.711 on theirs; Opus over WebRTC is silently dropped by both. The
+	// WebRTC connection is then used for receive only.
 	TalkbackStream string `yaml:"talkback_stream"`
 
-	// TalkbackInStream is the intermediate go2rtc stream that the outbound TTS is
-	// pushed into over a WebRTC WHIP producer before go2rtc transcodes it to
-	// AAC-ELD for TalkbackStream. Defaults to "talkback_in" when empty.
+	// TalkbackInStream is the intermediate go2rtc stream that the outbound audio
+	// is pushed into over a WebRTC WHIP producer before go2rtc transcodes it
+	// for TalkbackStream. Defaults to "talkback_in" when empty.
 	TalkbackInStream string `yaml:"talkback_in_stream"`
 
 	// TalkbackCodec is the go2rtc ffmpeg audio preset the talkback is
-	// transcoded to for TalkbackStream's backchannel: "eld" (AAC-ELD, HomeKit
-	// doorbells; the default when empty), "pcma" (G.711 A-law 8 kHz, e.g. TP-Link
-	// Tapo through a tapo:// source), "pcmu", "opus"... (go2rtc's presets).
+	// transcoded to for TalkbackStream's backchannel: whatever the device
+	// takes. Empty: "eld" (AAC-ELD, what HomeKit doorbells take). "pcma" is
+	// G.711 A-law at 8 kHz (many IP cameras), and "pcmu", "opus"... are
+	// go2rtc's other presets.
 	TalkbackCodec string `yaml:"talkback_codec"`
 
 	// TalkbackIdleSeconds, when above 0, opens the talkback backchannel only to
 	// play and closes it this long after the last sound. 0 (the default) keeps
-	// it open, fed with silence, as long as the node is connected: a HomeKit
-	// doorbell's AAC-ELD bridge needs that. A camera whose speaker makes a noise
-	// while its backchannel is open (a Tapo) sets it; the cost is the route's
-	// set-up, about half a second, before the first sound after the close.
+	// it open, fed with silence, as long as the node is connected, which a
+	// bridge that is slow to start needs (AAC-ELD to a HomeKit doorbell). Set
+	// it for a device whose speaker makes a noise while its backchannel is
+	// open; the cost is the route's set-up, about half a second, before the
+	// first sound after the close.
 	TalkbackIdleSeconds float64 `yaml:"talkback_idle_seconds"`
 
 	// EchoCancellation indicates the device (or transport) performs acoustic echo
@@ -353,14 +377,6 @@ type RTCStreamConfig struct {
 	// ReadyTimeoutSeconds bounds how long a request on an on-demand node waits
 	// for the node to connect before it fails. Defaults to 20 s.
 	ReadyTimeoutSeconds float64 `yaml:"ready_timeout_seconds"`
-}
-
-// GetTalkbackCodec is the go2rtc audio preset of the talkback route ("eld" when unset).
-func (r RTCStreamConfig) GetTalkbackCodec() string {
-	if r.TalkbackCodec == "" {
-		return "eld"
-	}
-	return r.TalkbackCodec
 }
 
 // GetAutoWake reports whether the node is connected from start to shutdown
@@ -454,27 +470,68 @@ type KWSConfig struct {
 	// recognizer hears is unchanged.
 	VADGain bool `yaml:"vad_gain"`
 
-	// ASRFallback makes the speech recognizer a second spotter, for audio the
-	// keyword spotter hears badly (an 8 kHz camera microphone, say): every
-	// utterance the voice activity detector hears while the node is idle and its
-	// wake word is on, and the spotter did not fire on, is transcribed (its first
-	// ASRFallbackMaxSeconds) and judged like the second opinion judges a
-	// detection (verify.phrases, confusables, min_similarity). A wake phrase in
-	// it starts the turn: with the command in the same utterance ("Ambrosio, qué
-	// hora es") the stop chime plays and the wake event carries it at once;
-	// with the wake phrase alone the turn replies and listens, as after the
-	// spotter. It costs a recognizer
-	// run per utterance said near the node, and the turn starts when the
-	// utterance ends. Needs verify.enabled with phrases.
-	ASRFallback bool `yaml:"asr_fallback"`
-	// ASRFallbackMaxSeconds is the longest utterance transcribed, its 0.6 s
-	// before the onset included: a longer one is cut there and the rest is
-	// judged as the next utterance. Default 6.
-	ASRFallbackMaxSeconds float64 `yaml:"asr_fallback_max_seconds"`
+	// ASRFallback makes the speech recognizer a second spotter, for a
+	// microphone the keyword spotter hears badly. Off unless enabled.
+	ASRFallback ASRFallbackConfig `yaml:"asr_fallback"`
 
 	Priority      int      `yaml:"priority"`
 	WakeResponses []string `yaml:"wake_responses"`
 	NumThreads    int      `yaml:"num_threads"`
+}
+
+// ASRFallbackConfig configures the recognizer as a second spotter
+// (kws.asr_fallback), for audio the keyword spotter hears badly (a narrowband
+// camera microphone, say): every utterance the voice activity detector hears
+// while the node is idle and its wake word is on, and the spotter did not fire
+// on, is transcribed and judged like the second opinion judges a detection
+// (verify.phrases, confusables, min_similarity). A wake phrase in it starts
+// the turn: with a command in the same utterance the stop chime plays and the
+// wake event carries the command at once; with the wake phrase alone the turn
+// replies and listens, as after the spotter. It costs a recognizer run per
+// utterance said near the node, it transcribes whoever speaks there, and the
+// turn starts when the utterance ends. Needs verify.enabled with phrases.
+type ASRFallbackConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	// MaxSeconds is the longest utterance transcribed, the audio before its
+	// onset included: a longer one is cut there and the rest is judged as the
+	// next utterance. Default 6.
+	MaxSeconds float64 `yaml:"max_seconds"`
+
+	// EndSilenceSeconds is the silence that ends an utterance. Default 0.7.
+	EndSilenceSeconds float64 `yaml:"end_silence_seconds"`
+
+	// PreRollSeconds is how much audio before the voice activity detector's
+	// onset an utterance keeps: the detector reports speech a moment in, and
+	// the wake word's first syllable must not be lost. Default 0.6.
+	PreRollSeconds float64 `yaml:"pre_roll_seconds"`
+
+	// MinSpeechSeconds is the least speech worth a recognizer run: anything
+	// shorter (a door, a cough) is dropped. Default 0.3.
+	MinSpeechSeconds float64 `yaml:"min_speech_seconds"`
+}
+
+// Normalize fills in defaults and bounds the fallback's settings.
+func (a *ASRFallbackConfig) Normalize() error {
+	defaults := []struct {
+		value       *float64
+		def, lo, hi float64
+		name        string
+	}{
+		{&a.MaxSeconds, 6, 1, 30, "max_seconds"},
+		{&a.EndSilenceSeconds, 0.7, 0.1, 5, "end_silence_seconds"},
+		{&a.PreRollSeconds, 0.6, 0.1, 3, "pre_roll_seconds"},
+		{&a.MinSpeechSeconds, 0.3, 0.05, 5, "min_speech_seconds"},
+	}
+	for _, d := range defaults {
+		if *d.value == 0 {
+			*d.value = d.def
+		}
+		if !validNumber(*d.value, d.lo, d.hi) {
+			return fmt.Errorf("%s must be in [%g,%g]", d.name, d.lo, d.hi)
+		}
+	}
+	return nil
 }
 
 // WakeVerifyConfig configures the recognizer's second opinion on the wake
@@ -562,11 +619,11 @@ func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 			return fmt.Errorf("%s: invalid KWS threshold", owner)
 		}
 	}
-	if k.ASRFallback && (!k.Enabled || !k.Verify.Enabled || len(k.Verify.Phrases) == 0) {
+	if k.ASRFallback.Enabled && (!k.Enabled || !k.Verify.Enabled || len(k.Verify.Phrases) == 0) {
 		return fmt.Errorf("%s: kws.asr_fallback needs kws.enabled and kws.verify.enabled with phrases", owner)
 	}
-	if !validNumber(k.ASRFallbackMaxSeconds, 0, 30) {
-		return fmt.Errorf("%s: kws.asr_fallback_max_seconds must be in [0,30]", owner)
+	if err := k.ASRFallback.Normalize(); err != nil {
+		return fmt.Errorf("%s: kws.asr_fallback: %w", owner, err)
 	}
 	if k.NumThreads < 0 || k.NumThreads > c.GlobalNumThreads {
 		return fmt.Errorf("%s: KWS threads exceed global thread budget", owner)
@@ -612,15 +669,6 @@ func (n *NodeConfig) GetAutoAskCaptureDelaySeconds(defaultVal float64) float64 {
 		return defaultVal
 	}
 	return n.KWS.AutoAskCaptureDelaySeconds
-}
-
-// GetASRFallbackMaxSeconds is the longest utterance kws.asr_fallback
-// transcribes (6 s when unset).
-func (n *NodeConfig) GetASRFallbackMaxSeconds() float64 {
-	if n.KWS.ASRFallbackMaxSeconds > 0 {
-		return n.KWS.ASRFallbackMaxSeconds
-	}
-	return 6
 }
 
 // GetPostSpeechSilenceSeconds returns the node-specific trailing silence needed
@@ -715,6 +763,13 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if c.GlobalNumThreads < 1 || c.GlobalNumThreads > 256 {
 		return fmt.Errorf("global_num_threads must be in [1,256]")
+	}
+	switch c.LogLevel {
+	case "":
+		c.LogLevel = "info"
+	case "info", "debug":
+	default:
+		return fmt.Errorf("log_level must be info or debug")
 	}
 	switch c.Models.ASR.Engine {
 	case "whisper", "moonshine", "nemo_transducer":
@@ -852,7 +907,7 @@ func (c *Config) normalizeAndValidate() error {
 		if p.Type == "" {
 			return fmt.Errorf("plugin %s: type is required", p.ID)
 		}
-		if err := c.validateKWS("plugin "+p.ID, &p.KWS); err != nil {
+		if err := c.validateKWS("plugin "+p.ID+": node", &p.Node.KWS); err != nil {
 			return err
 		}
 	}
@@ -919,6 +974,34 @@ func (c *Config) validateClients(nodeIDs, pluginIDs map[string]bool) error {
 	return nil
 }
 
+// CaptureNodes is how many nodes run capture models of their own (the voice
+// activity detector, the wake word): the configured nodes and the nodes of
+// plugins that have a wake word. The thread budget is shared among them.
+func (c *Config) CaptureNodes() int {
+	n := len(c.Nodes)
+	for _, p := range c.Plugins {
+		if p.Node.KWS.Enabled {
+			n++
+		}
+	}
+	return max(n, 1)
+}
+
+// WakeNodes lists the ids of the nodes that have a wake word, the ones
+// plugins add included.
+func (c *Config) WakeNodes() map[string]bool {
+	ids := map[string]bool{}
+	for _, n := range c.Nodes {
+		ids[n.NodeID] = n.KWS.Enabled
+	}
+	for _, p := range c.Plugins {
+		if p.Node.KWS.Enabled {
+			ids[p.ID] = true
+		}
+	}
+	return ids
+}
+
 func validNumber(value, lo, hi float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= lo && value <= hi
 }
@@ -971,8 +1054,8 @@ func (c *Config) ValidateModelFiles(mode, nodeID string) error {
 		}
 	}
 	for _, p := range c.Plugins {
-		if kws && p.KWS.Enabled && mode == "webrtc" {
-			files = append(files, p.KWS.Encoder, p.KWS.Decoder, p.KWS.Joiner, p.KWS.Tokens, p.KWS.KeywordsFile)
+		if k := p.Node.KWS; kws && k.Enabled && mode == "webrtc" {
+			files = append(files, k.Encoder, k.Decoder, k.Joiner, k.Tokens, k.KeywordsFile)
 		}
 	}
 	for _, path := range files {

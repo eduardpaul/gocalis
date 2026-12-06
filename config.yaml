@@ -1,4 +1,12 @@
 global_num_threads: 4
+# "info" (default) or "debug": debug adds what is only of use when looking for
+# a fault (per-stream audio levels, the transcripts the wake word's checks
+# read, what asr_fallback made of each utterance).
+# log_level: info
+# Keeps what the "set" command changed (a node's wake word switched off) across
+# restarts. Put it on a volume that outlives the container. Left out, nothing
+# is kept and every node starts from this file.
+# state_file: "./state/gocalis.json"
 # Transport hardening for the HTTP / WebSocket control plane.
 # A token protects control requests and transcript/recording event streams.
 security:
@@ -130,6 +138,26 @@ models:
 #       title: "Timbre"                # name of a voice chat the plugin starts
 #       ring_seconds: 60               # how long it waits for somebody to come in
 #       idle_seconds: 15               # how long it stays after a tts/ask, for a reply
+#       # Once answered, stay until everybody has left the voice chat (or
+#       # "hangup"): the end of a turn or of an intercom call does not take
+#       # gocalis out.
+#       # stay_while_occupied: true
+#       # Join by itself, without ringing, whenever somebody of the group is in
+#       # the voice chat (implies stay_while_occupied). It looks every
+#       # standby_poll_seconds, and at once when Telegram reports a change.
+#       # standby: true
+#       # standby_poll_seconds: 10
+#     # The node the plugin adds takes the settings every node has (kws,
+#     # diagnostics), as under a configured node: a wake word said in the voice
+#     # chat, for instance.
+#     # node:
+#     #   kws:
+#     #     enabled: true
+#     #     wake_in_call: true         # also during an intercom call
+#     #     # ...models, keywords_file, verify: as on a configured node
+#     #   diagnostics:
+#     #     enabled: true
+#     #     recording_dir: ./recordings
 
 mqtt:
   enabled: false
@@ -177,8 +205,9 @@ nodes:
         enabled: true
         # Spellings the ASR may write for each keyword (its @label in
         # keywords_file). Without an entry the keyword's own text is used.
-        # Moonshine-es writes "Hey Ambrosio" as "ella en procio" in the check
-        # window; without that spelling a quarter of the wake words are refused.
+        # List what your recognizer really writes: Moonshine-es writes "Hey
+        # Ambrosio" as "ella en procio" in the check window, and without that
+        # spelling a quarter of the wake words are refused.
         phrases:
           AMBROSIO: ["hey ambrosio", "ambrosio", "ella en procio"]
         # Refused when the ASR hears this rather than the wake word.
@@ -189,10 +218,17 @@ nodes:
       # The turn's VAD hears a quiet speaker at the wake word's level. Off:
       # it made no measurable difference (docs/wake-word.md).
       vad_gain: false
-      # The recognizer also listens for the wake phrase in every utterance the
-      # spotter missed, for a microphone it hears badly (an 8 kHz camera).
-      # It transcribes all speech near the node (docs/wake-word.md).
-      # asr_fallback: false
+      # The recognizer as a second spotter, for a microphone the keyword
+      # spotter hears badly (a narrowband camera): every utterance the spotter
+      # did not fire on is transcribed, and a wake phrase in it (verify.phrases)
+      # starts the turn. It transcribes all speech near the node
+      # (docs/wake-word.md). The other keys say how utterances are cut.
+      # asr_fallback:
+      #   enabled: true
+      #   max_seconds: 6            # longest utterance transcribed
+      #   end_silence_seconds: 0.7  # silence that ends an utterance
+      #   pre_roll_seconds: 0.6     # audio kept before the speech onset
+      #   min_speech_seconds: 0.3   # less speech than this is not transcribed
       priority: 10
       wake_responses: []
       num_threads: 1
@@ -203,19 +239,20 @@ nodes:
       api_url: "http://192.168.50.5:1984"
       stream_name: "doorbell"
       output_gain_db: 6.0
-      # Route outbound TTS to the Aqara G4 HomeKit backchannel via go2rtc:
-      # gocalis pushes Opus over a WebRTC WHIP producer into talkback_in_stream,
-      # then go2rtc transcodes it to AAC-ELD into talkback_stream. Inbound
-      # doorbell mic audio (wake/ASR) keeps flowing over the receive WebRTC
-      # connection to stream_name.
+      # Route outbound audio to the device's backchannel via go2rtc (here a
+      # HomeKit doorbell's): gocalis pushes Opus over a WebRTC WHIP producer
+      # into talkback_in_stream, then go2rtc transcodes it to talkback_codec
+      # into talkback_stream. Inbound microphone audio (wake/ASR) keeps flowing
+      # over the receive WebRTC connection to stream_name.
       talkback_stream: "doorbell_raw_homekit"
       talkback_in_stream: "talkback_in"
-      # go2rtc audio preset the talkback is transcoded to: "eld" (AAC-ELD, HomeKit;
-      # the default), "pcma" for a TP-Link Tapo camera through a tapo:// source.
+      # go2rtc audio preset the talkback is transcoded to, whatever the device
+      # takes: "eld" (AAC-ELD, HomeKit doorbells; the default), "pcma" (G.711
+      # A-law, many IP cameras), "pcmu", "opus"...
       # talkback_codec: "eld"
       # Open the talkback only to play and close it this many seconds after the
       # last sound; 0 (default) keeps it open, fed with silence, while connected.
-      # For a camera whose speaker hisses while its backchannel is open (a Tapo).
+      # For a device whose speaker makes a noise while its backchannel is open.
       # talkback_idle_seconds: 0
       # Set true only if the device/transport performs acoustic echo cancellation.
       # When false (default), the brain runs a half-duplex gate: the mic capture

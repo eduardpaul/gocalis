@@ -3,13 +3,11 @@ package webrtc
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +18,7 @@ import (
 
 	"gocalis/internal/audio"
 	"gocalis/internal/config"
+	"gocalis/internal/go2rtc"
 )
 
 // talkbackBitrate is the Opus bitrate for the WHIP producer feeding go2rtc. It is
@@ -63,7 +62,7 @@ type talkbackSender struct {
 	apiBaseURL string
 	inStream   string // go2rtc stream fed by the WHIP producer (e.g. talkback_in)
 	dstStream  string // HomeKit backchannel stream (e.g. doorbell_raw_homekit)
-	codec      string // go2rtc audio preset of the route: "" or "eld" (AAC-ELD), "pcma"...
+	codec      string // go2rtc audio preset of the route ("": go2rtc.DefaultAudioPreset)
 
 	pc    *webrtc.PeerConnection
 	track *webrtc.TrackLocalStaticSample
@@ -192,7 +191,7 @@ func newTalkbackSender(setupCtx context.Context, apiBaseURL, inStream, dstStream
 	})
 
 	// WHIP: push the Opus producer into the go2rtc inStream (?dst=inStream).
-	endpoint, err := webrtcInputURL(apiBaseURL, inStream)
+	endpoint, err := go2rtc.API{BaseURL: apiBaseURL}.WHIPURL(inStream)
 	if err != nil {
 		pc.Close()
 		return nil, err
@@ -262,12 +261,7 @@ func (t *talkbackSender) waitFramesSent(ctx context.Context, n uint64) error {
 // live bridge and pays a new ffmpeg start. Call it only when the bridge is known
 // to be missing (see ensureRoute) or right after a new WHIP producer came up.
 func (t *talkbackSender) assertRoute(ctx context.Context) error {
-	source := t.routeSource()
-	routeURL, err := streamsURL(t.apiBaseURL, t.dstStream, source)
-	if err != nil {
-		return err
-	}
-	err = postStreams(ctx, routeURL)
+	err := t.go2rtc().SetSource(ctx, t.dstStream, t.routeSource())
 	t.mu.Lock()
 	if err != nil {
 		t.routeFailures++
@@ -279,15 +273,14 @@ func (t *talkbackSender) assertRoute(ctx context.Context) error {
 }
 
 // routeSource is the go2rtc source of the route: inStream transcoded by ffmpeg
-// to the backchannel's codec, AAC-ELD unless the node set another
-// (rtc_stream.talkback_codec, e.g. "pcma" for a Tapo camera).
+// to the backchannel's codec (rtc_stream.talkback_codec; go2rtc's default
+// preset when the node set none).
 func (t *talkbackSender) routeSource() string {
-	codec := t.codec
-	if codec == "" {
-		codec = "eld"
-	}
-	return "ffmpeg:" + t.inStream + "#audio=" + codec
+	return go2rtc.FFmpegAudio(t.inStream, t.codec)
 }
+
+// go2rtc is the API of the go2rtc server the sender talks to.
+func (t *talkbackSender) go2rtc() go2rtc.API { return go2rtc.API{BaseURL: t.apiBaseURL} }
 
 // routeSettling reports whether the route was posted less than the grace period
 // ago (see routeSettleGrace): go2rtc may still be bringing the bridge up, so
@@ -509,15 +502,11 @@ func (t *talkbackSender) close() {
 			_ = t.pc.Close()
 		}
 		<-t.done
-		if clearURL, err := streamsURL(t.apiBaseURL, t.dstStream, ""); err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = postStreams(ctx, clearURL)
-			cancel()
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = t.go2rtc().SetSource(ctx, t.dstStream, "")
+		cancel()
 	})
 }
-
-// --- go2rtc HTTP control plane helpers (mirrors pocwebrtc) ---
 
 // exchangeSDPHTTP gathers ICE, posts the SDP offer to a go2rtc endpoint and
 // returns the SDP answer.
@@ -561,131 +550,13 @@ func exchangeSDPHTTP(ctx context.Context, pc *webrtc.PeerConnection, endpoint st
 	return string(body), nil
 }
 
-// webrtcInputURL builds the WHIP producer endpoint (?dst=...): go2rtc adds the
-// posted WebRTC connection as a producer feeding the named stream.
-func webrtcInputURL(baseURL, stream string) (string, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("parse go2rtc URL: %w", err)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/webrtc"
-	q := u.Query()
-	q.Set("dst", stream)
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-// routeActive reports whether go2rtc lists the AAC-ELD bridge as a producer of
-// the HomeKit backchannel stream AND the doorbell's backchannel is attached to
-// it: some other producer (the HomeKit session) has a sender whose parent is one
-// of the bridge's receivers. go2rtc accepts a route POST even when the bridge
-// dies right after (e.g. while the HomeKit session is still coming up after a
-// restart), so the POST result alone proves nothing. And when the HomeKit
-// session reconnects, the old bridge stays listed but feeds nobody: its audio
-// goes nowhere until the route is posted again.
+// routeActive reports whether go2rtc lists the route's bridge as a producer of
+// the backchannel stream and the device's backchannel is attached to it (see
+// go2rtc.Stream.Feeds).
 func (t *talkbackSender) routeActive(ctx context.Context) (bool, error) {
-	u, err := url.Parse(t.apiBaseURL)
+	stream, err := t.go2rtc().Stream(ctx, t.dstStream)
 	if err != nil {
 		return false, err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/streams"
-	u.RawQuery = url.Values{"src": {t.dstStream}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return false, err
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("go2rtc returned %s", res.Status)
-	}
-	var stream struct {
-		Producers []struct {
-			URL       string `json:"url"`
-			Receivers []struct {
-				ID uint32 `json:"id"`
-			} `json:"receivers"`
-			Senders []struct {
-				Parent uint32 `json:"parent"`
-			} `json:"senders"`
-		} `json:"producers"`
-		// A backchannel go2rtc dialed only for the route (a tapo:// source that
-		// is not otherwise streaming) is an internal consumer of the stream: its
-		// sender is listed here, not under the producers.
-		Consumers []struct {
-			Senders []struct {
-				Parent uint32 `json:"parent"`
-			} `json:"senders"`
-		} `json:"consumers"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&stream); err != nil {
-		return false, err
-	}
-	// A bridge added via ?dst= is listed as an rtsp producer whose url is its
-	// input, e.g. rtsp://127.0.0.1:8554/talkback_in?audio&source=ffmpeg:talkback_in%23audio%3Deld;
-	// a bridge declared in go2rtc.yaml is listed with the ffmpeg: url itself.
-	source := t.routeSource()
-	bridgeTracks := map[uint32]bool{}
-	for _, p := range stream.Producers {
-		isBridge := p.URL == source
-		if pu, err := url.Parse(p.URL); err == nil && pu.Query().Get("source") == source {
-			isBridge = true
-		}
-		if isBridge {
-			for _, r := range p.Receivers {
-				bridgeTracks[r.ID] = true
-			}
-		}
-	}
-	for _, p := range stream.Producers {
-		for _, s := range p.Senders {
-			if bridgeTracks[s.Parent] {
-				return true, nil
-			}
-		}
-	}
-	for _, c := range stream.Consumers {
-		for _, s := range c.Senders {
-			if bridgeTracks[s.Parent] {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}
-
-func streamsURL(baseURL, dst, src string) (string, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("parse go2rtc URL: %w", err)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/streams"
-	q := u.Query()
-	q.Set("dst", dst)
-	q.Set("src", src)
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-func postStreams(ctx context.Context, endpoint string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
-	if err != nil {
-		return err
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return err
-	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return fmt.Errorf("go2rtc returned %s: %s", res.Status, strings.TrimSpace(string(body)))
-	}
-	return nil
+	return stream.Feeds(t.routeSource()), nil
 }

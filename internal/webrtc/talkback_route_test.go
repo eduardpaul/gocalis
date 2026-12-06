@@ -107,12 +107,12 @@ func TestTalkbackRouteTapo(t *testing.T) {
 		}
 		switch r.Method {
 		case http.MethodGet:
-			if r.URL.Query().Get("src") != "camara-patio-trasero-talk" {
+			if r.URL.Query().Get("src") != "yard_cam_talk" {
 				t.Errorf("unexpected listing %s", r.URL)
 			}
 			_, _ = w.Write([]byte(listing))
 		case http.MethodPost:
-			if r.URL.Query().Get("dst") != "camara-patio-trasero-talk" {
+			if r.URL.Query().Get("dst") != "yard_cam_talk" {
 				t.Errorf("unexpected route POST %s", r.URL)
 			}
 			posted = r.URL.Query().Get("src")
@@ -121,27 +121,27 @@ func TestTalkbackRouteTapo(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tb := &talkbackSender{apiBaseURL: srv.URL, inStream: "camara-patio-trasero-talkback-in", dstStream: "camara-patio-trasero-talk", codec: "pcma"}
-	if got := tb.routeSource(); got != "ffmpeg:camara-patio-trasero-talkback-in#audio=pcma" {
+	tb := &talkbackSender{apiBaseURL: srv.URL, inStream: "yard_cam_talkback_in", dstStream: "yard_cam_talk", codec: "pcma"}
+	if got := tb.routeSource(); got != "ffmpeg:yard_cam_talkback_in#audio=pcma" {
 		t.Fatalf("routeSource = %q", got)
 	}
 	if err := tb.assertRoute(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if posted != "ffmpeg:camara-patio-trasero-talkback-in#audio=pcma" {
+	if posted != "ffmpeg:yard_cam_talkback_in#audio=pcma" {
 		t.Errorf("posted src = %q", posted)
 	}
 
-	bridge := `{"id":5,"url":"rtsp://127.0.0.1:8554/camara-patio-trasero-talkback-in?audio&source=ffmpeg:camara-patio-trasero-talkback-in%23audio%3Dpcma","receivers":[{"id":6}]}`
+	bridge := `{"id":5,"url":"rtsp://127.0.0.1:8554/yard_cam_talkback_in?audio&source=ffmpeg:yard_cam_talkback_in%23audio%3Dpcma","receivers":[{"id":6}]}`
 	cases := []struct {
 		name    string
 		listing string
 		want    bool
 	}{
-		{"tapo backchannel attached as a consumer", `{"producers":[{"url":"tapo://***@192.168.50.14"},` + bridge + `],"consumers":[{"format_name":"tapo","senders":[{"id":7,"parent":6}]}]}`, true},
-		{"bridge listed, tapo gone", `{"producers":[{"url":"tapo://***@192.168.50.14"},` + bridge + `],"consumers":[]}`, false},
-		{"consumer fed by something else", `{"producers":[{"url":"tapo://***@192.168.50.14"},` + bridge + `],"consumers":[{"format_name":"tapo","senders":[{"id":9,"parent":8}]}]}`, false},
-		{"an eld bridge is not this route", `{"producers":[{"url":"rtsp://127.0.0.1:8554/camara-patio-trasero-talkback-in?audio&source=ffmpeg:camara-patio-trasero-talkback-in%23audio%3Deld","receivers":[{"id":6}]}],"consumers":[{"senders":[{"id":7,"parent":6}]}]}`, false},
+		{"tapo backchannel attached as a consumer", `{"producers":[{"url":"tapo://***@192.0.2.14"},` + bridge + `],"consumers":[{"format_name":"tapo","senders":[{"id":7,"parent":6}]}]}`, true},
+		{"bridge listed, tapo gone", `{"producers":[{"url":"tapo://***@192.0.2.14"},` + bridge + `],"consumers":[]}`, false},
+		{"consumer fed by something else", `{"producers":[{"url":"tapo://***@192.0.2.14"},` + bridge + `],"consumers":[{"format_name":"tapo","senders":[{"id":9,"parent":8}]}]}`, false},
+		{"an eld bridge is not this route", `{"producers":[{"url":"rtsp://127.0.0.1:8554/yard_cam_talkback_in?audio&source=ffmpeg:yard_cam_talkback_in%23audio%3Deld","receivers":[{"id":6}]}],"consumers":[{"senders":[{"id":7,"parent":6}]}]}`, false},
 	}
 	for _, c := range cases {
 		listing = c.listing
