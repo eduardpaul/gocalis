@@ -50,8 +50,10 @@ To do:
    the directory must be writable by the container). Without `state_file`
    nothing is kept across restarts, as before.
 3. Add `log_level: debug` if you still read the lines listed in section 4.
-4. Check the file before deploying: `gocalis -config config.yaml -channel
-   asr-file` stops at the first key it does not know.
+4. Rebuild the image (the dashboard is built into it). A key gocalis does
+   not know stops it at start with `Failed to load configuration: ... field
+   <key> not found in type ...`, naming the line: fix the file until it
+   starts.
 
 ## 2. The `wake` command is now `set`
 
