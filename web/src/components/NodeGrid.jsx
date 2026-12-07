@@ -1,4 +1,20 @@
-function NodeGrid({ nodes }) {
+// What the "set" command can change on a node, shown when the node has it.
+function WakeSwitch({ node, onSet }) {
+  const wake = node.settings?.wake
+  if (wake === undefined || wake === null) return null
+  return (
+    <button
+      type="button"
+      className={`node-setting ${wake ? 'on' : 'off'}`}
+      title={wake ? 'The wake word is on: switch it off' : 'The wake word is off: switch it on'}
+      onClick={() => onSet(node.node_id, { wake: !wake })}
+    >
+      Wake word: {wake ? 'on' : 'off'}
+    </button>
+  )
+}
+
+function NodeGrid({ nodes, onSet }) {
   if (!nodes || nodes.length === 0) {
     return (
       <div className="card">
@@ -22,6 +38,7 @@ function NodeGrid({ nodes }) {
               Type: {node.type || 'unknown'}
               {node.answer === 'call' ? ' (has to be answered)' : ''}
             </span>
+            <WakeSwitch node={node} onSet={onSet} />
           </div>
         ))}
       </div>

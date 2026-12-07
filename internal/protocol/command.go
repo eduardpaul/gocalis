@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,6 +58,7 @@ func NewExecutor(ctx context.Context, brain *brain.Brain, asr ai.Transcriber, sp
 	// translate its events onto the shared event bus.
 	e.IntercomEngine = intercom.NewEngine(brain, intercomCfg, func(ev intercom.Event) {
 		e.Publisher.Publish(Response{
+			StateKey:         intercomStateKey,
 			Event:            ev.Event,
 			CallID:           ev.CallID,
 			NodeIDs:          ev.NodeIDs,
@@ -74,7 +77,7 @@ func NewExecutor(ctx context.Context, brain *brain.Brain, asr ai.Transcriber, sp
 // StartPlugins builds the configured plugins and runs them until ctx ends. They
 // report on this executor's event bus; addNode registers the nodes they bring
 // (see plugin.Services).
-func (e *Executor) StartPlugins(ctx context.Context, cfgs []config.PluginConfig, addNode func(id, typeName string, audio audionode.AudioNode) (func(), error)) error {
+func (e *Executor) StartPlugins(ctx context.Context, cfgs []config.PluginConfig, addNode func(cfg config.NodeConfig, audio audionode.AudioNode) (func(), error)) error {
 	if len(cfgs) == 0 {
 		return nil
 	}
@@ -130,6 +133,42 @@ func (e *Executor) resolveAudioFile(audioFile string) (string, error) {
 	return resolved, nil
 }
 
+// action is one command of the API.
+type action struct {
+	// control marks a command that only changes state at once (a setting):
+	// Submit runs it before it returns, so two of them take effect in the
+	// order they were sent. The others are work (speech, a call), which
+	// Submit queues.
+	control bool
+	run     func(e *Executor, ctx context.Context, req Request)
+}
+
+// actions is every command, by the name requests and MQTT topics use.
+var actions = map[string]action{
+	"tts":            {run: (*Executor).executeTTS},
+	"asr":            {run: (*Executor).executeASR},
+	"speaker_id":     {run: (*Executor).executeSpeakerID},
+	"ask":            {run: (*Executor).executeAsk},
+	"play":           {run: (*Executor).executePlay},
+	"intercom":       {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercom(req) }},
+	"intercom_leave": {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomLeave(req) }},
+	"intercom_stop":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomStop(req) }},
+	"plugin":         {run: (*Executor).executePlugin},
+	"set":            {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
+	"sound":          {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
+}
+
+// Actions lists the commands of the API, sorted: what a transport that has
+// one address per command (an MQTT topic) listens on.
+func Actions() []string {
+	names := make([]string, 0, len(actions))
+	for name := range actions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // Execute dispatches a request to the appropriate handler based on Action.
 func (e *Executor) Execute(ctx context.Context, req Request) {
 	if err := req.Validate(); err != nil {
@@ -140,32 +179,8 @@ func (e *Executor) Execute(ctx context.Context, req Request) {
 		e.publishError(req.NodeID, err.Error())
 		return
 	}
-	switch req.Action {
-	case "tts":
-		e.executeTTS(ctx, req)
-	case "asr":
-		e.executeASR(ctx, req)
-	case "speaker_id":
-		e.executeSpeakerID(ctx, req)
-	case "ask":
-		e.executeAsk(ctx, req)
-	case "play":
-		e.executePlay(ctx, req)
-	case "intercom":
-		e.executeIntercom(req)
-	case "intercom_leave":
-		e.executeIntercomLeave(req)
-	case "intercom_stop":
-		e.executeIntercomStop(req)
-	case "plugin":
-		e.executePlugin(ctx, req)
-	case "wake":
-		e.executeWake(req)
-	case "sound":
-		e.executeSound(req)
-	default:
-		e.publishError(req.NodeID, fmt.Sprintf("unknown action: %s", req.Action))
-	}
+	// Validate refused an action that is not in the table.
+	actions[req.Action].run(e, ctx, req)
 }
 
 func (e *Executor) executeTTS(ctx context.Context, req Request) {
@@ -303,44 +318,84 @@ func (e *Executor) executeASR(ctx context.Context, req Request) {
 	})
 }
 
-// executeWake switches the wake word of a node (or of every node that has one,
-// node_id "all") on or off, and says so in a "wake_state" event per node.
-func (e *Executor) executeWake(req Request) {
+// executeSet changes settings of a node (or of every node that has them,
+// node_id "all") and answers with a "settings_changed" event per node, which
+// carries the node's settings now.
+func (e *Executor) executeSet(req Request) {
 	if e.Brain == nil {
 		e.publishError(req.NodeID, "no nodes")
 		return
 	}
-	var ids []string
-	if req.NodeID == "all" {
-		for _, n := range e.Brain.ListNodes() {
-			if n.Wake != nil {
-				ids = append(ids, n.NodeID)
-			}
-		}
-		if len(ids) == 0 {
-			e.publishError(req.NodeID, "no node has a wake word (yet)")
-			return
-		}
-	} else {
-		h := e.Brain.GetNodeHandle(req.NodeID)
-		if h == nil {
-			e.publishError(req.NodeID, fmt.Sprintf("unknown node %q", req.NodeID))
-			return
-		}
-		if !h.Config.KWS.Enabled {
-			e.publishError(req.NodeID, "the node has no wake word (kws.enabled is false)")
-			return
-		}
-		ids = []string{req.NodeID}
+	change, err := req.nodeSettings()
+	if err != nil {
+		e.publishError(req.NodeID, err.Error())
+		return
 	}
-	on := *req.Enabled
-	for _, id := range ids {
-		if h := e.Brain.GetNodeHandle(id); h != nil {
-			h.SetWake(on)
-			log.Printf("[Executor] Wake word on %s: %v\n", id, on)
-			e.Publisher.Publish(Response{Event: "wake_state", NodeID: id, Status: "success", Enabled: &on})
+	changed, err := e.Brain.Set(req.NodeID, change)
+	if err != nil {
+		e.publishError(req.NodeID, err.Error())
+		return
+	}
+	for _, n := range changed {
+		log.Printf("[Executor] Settings of '%s' (ready: %v): %s\n", n.NodeID, n.Ready, mustJSON(n.Settings))
+		e.Publisher.Publish(NodeEvent("settings_changed", n.NodeID, n.Settings))
+	}
+}
+
+// NodeEvent is an event about a node itself ("node_ready", "node_gone",
+// "settings_changed"): it carries the node's settings and tells the transports
+// that the node's retained state changed.
+func NodeEvent(event, nodeID string, settings brain.NodeSettings) Response {
+	return Response{Event: event, NodeID: nodeID, Status: "success", Settings: &settings, StateKey: NodeStateKey(nodeID)}
+}
+
+// The retained states (see Response.StateKey): the intercom calls in
+// progress, and each node.
+const intercomStateKey = "intercom"
+
+// NodeStateKey is the key of a node's retained state.
+func NodeStateKey(nodeID string) string { return "node/" + nodeID }
+
+// StateKeys lists the retained states there are now.
+func (e *Executor) StateKeys() []string {
+	keys := []string{intercomStateKey}
+	if e.Brain != nil {
+		for _, id := range e.Brain.NodeIDs() {
+			keys = append(keys, NodeStateKey(id))
 		}
 	}
+	return keys
+}
+
+// State is the value of a retained state now: the calls in progress
+// ({"calls": [...]}) for "intercom", the node ({"node_id", "ready",
+// "settings"}) for "node/<id>". ok is false for a key there is no state for.
+func (e *Executor) State(key string) (value any, ok bool) {
+	if key == intercomStateKey {
+		calls := []intercom.CallInfo{}
+		if e.IntercomEngine != nil {
+			calls = append(calls, e.IntercomEngine.Calls()...)
+		}
+		return map[string]any{"calls": calls}, true
+	}
+	if id, isNode := strings.CutPrefix(key, "node/"); isNode && e.Brain != nil {
+		return e.Brain.NodeStatus(id)
+	}
+	return nil, false
+}
+
+// OfflineState is what a retained state is left as when gocalis goes away: no
+// calls, and no state at all (nil) for a node.
+func (e *Executor) OfflineState(key string) any {
+	if key == intercomStateKey {
+		return map[string]any{"calls": []intercom.CallInfo{}}
+	}
+	return nil
+}
+
+func mustJSON(v any) string {
+	data, _ := json.Marshal(v)
+	return string(data)
 }
 
 const defaultSoundSeconds, maxSoundSeconds = 600, 4 * 3600
@@ -517,10 +572,9 @@ func (e *Executor) Submit(req Request) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	if req.Action == "wake" || req.Action == "sound" {
+	if actions[req.Action].control {
 		// Done here, in the order the commands came: an "off" followed by an
-		// "on" must not end off because their goroutines swapped places. It
-		// only flips a flag and publishes.
+		// "on" must not end off because their goroutines swapped places.
 		ctx, finish, err := e.Tasks.Start(context.Background())
 		if err != nil {
 			return err
@@ -571,6 +625,24 @@ func (e *Executor) AskConfig(req Request) ask.Config {
 		}
 	}
 	return cfg
+}
+
+// nodeSettings reads the settings of a "set" request. A key that is not a
+// setting is an error, so a misspelled one is not silently ignored.
+func (r Request) nodeSettings() (brain.NodeSettings, error) {
+	var settings brain.NodeSettings
+	if len(bytes.TrimSpace(r.Settings)) == 0 {
+		return settings, fmt.Errorf("set requires node_id and settings")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r.Settings))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&settings); err != nil {
+		return settings, fmt.Errorf("invalid settings: %w", err)
+	}
+	if settings.Empty() {
+		return settings, fmt.Errorf("settings has nothing to change")
+	}
+	return settings, nil
 }
 
 func (r Request) Validate() error {
@@ -636,9 +708,12 @@ func (r Request) Validate() error {
 		if r.NodeID == "" {
 			return fmt.Errorf("%s requires node_id", r.Action)
 		}
-	case "wake":
-		if r.NodeID == "" || r.Enabled == nil {
-			return fmt.Errorf("wake requires node_id and enabled")
+	case "set":
+		if r.NodeID == "" {
+			return fmt.Errorf("set requires node_id and settings")
+		}
+		if _, err := r.nodeSettings(); err != nil {
+			return err
 		}
 	case "sound":
 		if r.NodeID == "" || r.Enabled == nil {

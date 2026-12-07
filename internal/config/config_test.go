@@ -216,8 +216,10 @@ func TestRejectInvalidPlugins(t *testing.T) {
 		"id of a node":  "plugins:\n  - id: room\n    type: example\n",
 		"id all":        "plugins:\n  - id: all\n    type: example\n",
 		// The node a plugin adds is held to a configured node's wake word rules.
-		"kws without models":          "plugins:\n  - id: door\n    type: example\n    kws:\n      enabled: true\n",
-		"asr_fallback without verify": "plugins:\n  - id: door\n    type: example\n    kws:\n      asr_fallback: true\n",
+		"kws without models":          "plugins:\n  - id: door\n    type: example\n    node:\n      kws:\n        enabled: true\n",
+		"asr_fallback without verify": "plugins:\n  - id: door\n    type: example\n    node:\n      kws:\n        asr_fallback:\n          enabled: true\n",
+		// A node's settings go under "node:", not beside the plugin's own.
+		"kws beside settings": "plugins:\n  - id: door\n    type: example\n    kws:\n      enabled: false\n",
 	} {
 		if _, err := loadText(t, minimalConfig+plugins); err == nil {
 			t.Errorf("%s: expected the configuration to be refused", name)
@@ -229,21 +231,28 @@ func TestPluginWakeWord(t *testing.T) {
 	cfg, err := loadText(t, minimalConfig+`plugins:
   - id: door
     type: example
-    kws:
-      enabled: true
-      encoder: e.onnx
-      decoder: d.onnx
-      joiner: j.onnx
-      tokens: tokens.txt
-      keywords_file: keywords.txt
-      wake_in_call: true
+    node:
+      kws:
+        enabled: true
+        encoder: e.onnx
+        decoder: d.onnx
+        joiner: j.onnx
+        tokens: tokens.txt
+        keywords_file: keywords.txt
+        wake_in_call: true
+      diagnostics:
+        enabled: true
+        recording_dir: ./recordings
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kws := cfg.Plugins[0].KWS
-	if !kws.Enabled || !kws.WakeInCall || kws.Threshold != 0.25 {
-		t.Fatalf("plugin kws = %+v; want it enabled, armed in calls, with the default threshold", kws)
+	n := cfg.Plugins[0].NodeConfig()
+	if n.NodeID != "door" || n.Type != "example" || !n.KWS.Enabled || !n.KWS.WakeInCall || n.KWS.Threshold != 0.25 || !n.Diagnostics.Enabled {
+		t.Fatalf("plugin node = %+v; want the plugin's id and type, its wake word armed in calls with the default threshold, and diagnostics", n)
+	}
+	if cfg.CaptureNodes() != 2 || !cfg.WakeNodes()["door"] || cfg.WakeNodes()["room"] {
+		t.Fatalf("capture nodes %d, wake nodes %v", cfg.CaptureNodes(), cfg.WakeNodes())
 	}
 }
 
@@ -378,15 +387,16 @@ func TestTalkbackCodec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Nodes[1].RTCStream.GetTalkbackCodec(); got != "eld" {
-		t.Errorf("default talkback codec = %q, want eld", got)
+	// Unset: the transport's default (go2rtc.DefaultAudioPreset).
+	if got := cfg.Nodes[1].RTCStream.TalkbackCodec; got != "" {
+		t.Errorf("unset talkback codec = %q, want it left empty", got)
 	}
 	for _, codec := range []string{"pcma", "pcmu/16000", "opus"} {
 		cfg, err := loadText(t, rtcConfig("      talkback_codec: "+codec+"\n"))
 		if err != nil {
 			t.Fatalf("%s: %v", codec, err)
 		}
-		if got := cfg.Nodes[1].RTCStream.GetTalkbackCodec(); got != codec {
+		if got := cfg.Nodes[1].RTCStream.TalkbackCodec; got != codec {
 			t.Errorf("talkback codec = %q, want %q", got, codec)
 		}
 	}
@@ -420,20 +430,44 @@ func TestTalkbackIdleSeconds(t *testing.T) {
 }
 
 func TestASRFallbackNeedsTheWakePhrases(t *testing.T) {
-	kws := "    kws:\n      enabled: true\n      encoder: e\n      decoder: d\n      joiner: j\n      tokens: t\n      keywords_file: k\n      asr_fallback: true\n"
-	if _, err := loadText(t, minimalConfig+kws); err == nil {
+	kws := "    kws:\n      enabled: true\n      encoder: e\n      decoder: d\n      joiner: j\n      tokens: t\n      keywords_file: k\n"
+	fallback := "      asr_fallback:\n        enabled: true\n"
+	if _, err := loadText(t, minimalConfig+kws+fallback); err == nil {
 		t.Error("asr_fallback without verify.phrases accepted")
 	}
 	verify := "      verify:\n        enabled: true\n        phrases:\n          AMBROSIO: [ambrosio]\n"
-	cfg, err := loadText(t, minimalConfig+kws+verify)
+	cfg, err := loadText(t, minimalConfig+kws+verify+fallback)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := cfg.Nodes[0]; !n.KWS.ASRFallback || n.GetASRFallbackMaxSeconds() != 6 {
-		t.Errorf("asr_fallback %v, max %v s", n.KWS.ASRFallback, n.GetASRFallbackMaxSeconds())
+	want := ASRFallbackConfig{Enabled: true, MaxSeconds: 6, EndSilenceSeconds: 0.7, PreRollSeconds: 0.6, MinSpeechSeconds: 0.3}
+	if got := cfg.Nodes[0].KWS.ASRFallback; got != want {
+		t.Errorf("asr_fallback defaults: %+v, want %+v", got, want)
 	}
-	if _, err := loadText(t, minimalConfig+kws+verify+"      asr_fallback_max_seconds: 60\n"); err == nil {
-		t.Error("asr_fallback_max_seconds 60 accepted")
+	for _, bad := range []string{"max_seconds: 60", "end_silence_seconds: -1", "pre_roll_seconds: 9", "min_speech_seconds: .nan"} {
+		if _, err := loadText(t, minimalConfig+kws+verify+fallback+"        "+bad+"\n"); err == nil {
+			t.Errorf("asr_fallback %s accepted", bad)
+		}
+	}
+	// The flat keys of before are refused, not ignored.
+	if _, err := loadText(t, minimalConfig+kws+verify+"      asr_fallback: true\n"); err == nil {
+		t.Error("asr_fallback: true (not a block) accepted")
+	}
+}
+
+func TestLogLevelAndStateFile(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogLevel != "info" || cfg.StateFile != "" {
+		t.Errorf("defaults: log_level %q, state_file %q", cfg.LogLevel, cfg.StateFile)
+	}
+	if cfg, err = loadText(t, "log_level: debug\nstate_file: state.json\n"+minimalConfig); err != nil || cfg.LogLevel != "debug" || cfg.StateFile != "state.json" {
+		t.Errorf("log_level debug, state_file: %+v, %v", cfg, err)
+	}
+	if _, err := loadText(t, "log_level: loud\n"+minimalConfig); err == nil {
+		t.Error("log_level loud accepted")
 	}
 }
 

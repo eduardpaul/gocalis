@@ -33,8 +33,9 @@ type NodeHandle struct {
 	// so a lower-priority speak waits for an in-progress higher-priority ask
 	// instead of cutting into it. Assigned by RegisterNode.
 	queue *nodeQueue
-	// wakeOff: the wake word was switched off at runtime (the "wake" command).
-	// Not kept across restarts: the node starts with its configuration's.
+	// wakeOff: the wake word was switched off (the "set" command). The brain
+	// keeps what was set by node id and applies it here when the node
+	// registers and on every change; the audio path reads it.
 	wakeOff atomic.Bool
 	// soundUntil: the sound meter is on until then (unix ms; the "sound"
 	// command). Not kept across restarts.
@@ -61,9 +62,20 @@ func (h *NodeHandle) StopSound(untilMs int64) bool { return h.soundUntil.Compare
 // and not switched off.
 func (h *NodeHandle) WakeOn() bool { return h.Config.KWS.Enabled && !h.wakeOff.Load() }
 
-// SetWake switches the node's wake word on or off. Off, its detections are
-// ignored: no reply, no chime, no event.
-func (h *NodeHandle) SetWake(on bool) { h.wakeOff.Store(!on) }
+// apply takes the settings that differ from the node's configuration.
+func (h *NodeHandle) apply(override NodeSettings) {
+	h.wakeOff.Store(override.Wake != nil && !*override.Wake)
+}
+
+// Settings is what is set on the node now.
+func (h *NodeHandle) Settings() NodeSettings {
+	var settings NodeSettings
+	if h.Config.KWS.Enabled {
+		on := h.WakeOn()
+		settings.Wake = &on
+	}
+	return settings
+}
 
 // NodeInfo is a read-only snapshot of a registered node for dashboards/APIs.
 type NodeInfo struct {
@@ -73,8 +85,9 @@ type NodeInfo struct {
 	// Answer is "auto" for a node that is always there (a speaker, a doorbell)
 	// and "call" for one somebody has to answer before anything plays on it.
 	Answer string `json:"answer"`
-	// Wake: whether its wake word is on; absent on a node without one.
-	Wake *bool `json:"wake,omitempty"`
+	// Settings is what the "set" command can change on the node, as it is
+	// now: "wake", whether its wake word is on, absent on a node without one.
+	Settings NodeSettings `json:"settings"`
 	// Sound: whether its sound meter is on; absent on a node without one.
 	Sound       *bool `json:"sound,omitempty"`
 	Diagnostics any   `json:"diagnostics,omitempty"`
@@ -92,6 +105,10 @@ type Brain struct {
 	// = the node is in no call, and zero overhead on the hot capture path.
 	calls   map[string]callSeat
 	callsMu sync.RWMutex
+
+	// settings is what the "set" command changed, by node id. Its lock is
+	// taken before nodesMutex.
+	settings settingsStore
 }
 
 // New creates a new Brain backed by the given TTS engine.
@@ -101,6 +118,7 @@ func New(ttsEngine ai.Synthesizer) *Brain {
 		nodes:     make(map[string]*NodeHandle),
 		sessions:  session.NewRegistry(),
 		calls:     make(map[string]callSeat),
+		settings:  settingsStore{declared: make(map[string]bool), set: make(map[string]NodeSettings)},
 	}
 }
 
@@ -116,11 +134,16 @@ func (b *Brain) FeedAudio(nodeID string, samples []float32) {
 	b.sessions.Feed(nodeID, samples)
 }
 
-// RegisterNode registers a physical node so the brain can route commands to it.
+// RegisterNode registers a physical node so the brain can route commands to
+// it. The node starts with what was set on its id (see Set).
 func (b *Brain) RegisterNode(nodeID string, handle *NodeHandle) {
 	if handle.queue == nil {
 		handle.queue = newNodeQueue()
 	}
+	b.settings.mu.Lock()
+	defer b.settings.mu.Unlock()
+	b.settings.declared[nodeID] = handle.Config.KWS.Enabled
+	handle.apply(b.settings.set[nodeID])
 	b.nodesMutex.Lock()
 	defer b.nodesMutex.Unlock()
 	b.nodes[nodeID] = handle
@@ -161,11 +184,6 @@ func (b *Brain) ListNodes() []NodeInfo {
 		if provider, ok := h.Audio.(interface{ Diagnostics() any }); ok && h.Config.Diagnostics.Enabled {
 			diagnostics = provider.Diagnostics()
 		}
-		var wake *bool
-		if h.Config.KWS.Enabled {
-			on := h.WakeOn()
-			wake = &on
-		}
 		var sound *bool
 		if h.Config.Sound.Enabled {
 			on := h.SoundOn(time.Now().UnixMilli())
@@ -176,7 +194,7 @@ func (b *Brain) ListNodes() []NodeInfo {
 			Type:        h.Node.Type,
 			State:       string(h.Node.GetState()),
 			Answer:      h.answer(),
-			Wake:        wake,
+			Settings:    h.Settings(),
 			Sound:       sound,
 			Diagnostics: diagnostics,
 		})

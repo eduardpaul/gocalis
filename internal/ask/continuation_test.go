@@ -110,10 +110,10 @@ func TestWithPrerollStaysWithinTheRecognizersLimit(t *testing.T) {
 	}
 }
 
-// A command the recognizer already heard with the wake word (kws.asr_fallback):
-// the ask plays the stop chime, as after one breath, and returns it without
-// prompting, listening or transcribing again.
-func TestHeardPlaysTheStopChimeOnly(t *testing.T) {
+// An utterance already in hand with its transcript (kws.asr_fallback found the
+// wake word and a command in it): the ask plays the stop chime, as after one
+// breath, and returns it without prompting, listening or transcribing again.
+func TestCapturedPlaysTheStopChimeOnly(t *testing.T) {
 	b := brain.New(testTTS{err: errorPromptNotExpected{}})
 	asr := &testASR{}
 	p := node.NewPhysicalNode("test", "local")
@@ -124,7 +124,7 @@ func TestHeardPlaysTheStopChimeOnly(t *testing.T) {
 	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
 
 	utt := []float32{0.1, 0.2, 0.3}
-	result := e.Run(context.Background(), Config{NodeID: "test", TTSText: "¿Qué desea?", Heard: "qué hora es", Preroll: utt})
+	result := e.Run(context.Background(), Config{NodeID: "test", TTSText: "¿Qué desea?", Captured: utt, Transcript: "qué hora es"})
 	if result.Status != "success" || result.Transcription != "qué hora es" || len(result.Audio) != len(utt) || result.SampleRate != 16000 {
 		t.Fatalf("result = %+v", result)
 	}
@@ -136,5 +136,34 @@ func TestHeardPlaysTheStopChimeOnly(t *testing.T) {
 	}
 	if p.GetState() != node.StateIdle {
 		t.Errorf("terminal state = %s", p.GetState())
+	}
+}
+
+// An utterance in hand without a transcript goes through the recognizer like
+// speech the ask captured itself; a transcript without its utterance, or an
+// utterance in a call, is refused.
+func TestCapturedWithoutTranscriptIsTranscribed(t *testing.T) {
+	b := brain.New(testTTS{err: errorPromptNotExpected{}})
+	asr := &testASR{}
+	p := node.NewPhysicalNode("test", "local")
+	defer p.Close()
+	stub := &audionode.Stub{}
+	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	defer b.UnregisterNode("test")
+	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
+
+	utt := []float32{0.1, 0.2, 0.3}
+	result := e.Run(context.Background(), Config{NodeID: "test", Captured: utt})
+	if result.Status != "success" || len(asr.samples) != len(utt) || len(stub.Played) != 1 {
+		t.Fatalf("result = %+v, transcribed %d samples, played %d clips", result, len(asr.samples), len(stub.Played))
+	}
+	for name, cfg := range map[string]Config{
+		"transcript alone":  {NodeID: "test", Transcript: "hola"},
+		"captured in call":  {NodeID: "test", Captured: utt, InCall: true},
+		"with continuation": {NodeID: "test", Captured: utt, Continuation: session.New("s", "test")},
+	} {
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"sync"
 
+	"gocalis/internal/brain"
 	"gocalis/internal/sound"
 )
 
 // Request defines the structure of incoming commands from any transport.
 type Request struct {
-	Action    string `json:"action"` // "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "wake", "sound"
+	Action    string `json:"action"` // one of Actions(): "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "set", "sound"
 	NodeID    string `json:"node_id"`
 	Text      string `json:"text,omitempty"`       // For TTS
 	AudioFile string `json:"audio_file,omitempty"` // For ASR and Speaker ID
@@ -23,13 +24,17 @@ type Request struct {
 	// answer, which also repeats ContextID.
 	AudioBase64 string `json:"audio_base64,omitempty"`
 
-	// Enabled switches NodeID's wake word on or off (action == "wake"; NodeID
-	// "all": every node that has one). Off, detections are ignored: no reply,
-	// no chime, no event. It lasts until gocalis restarts.
-	Enabled *bool `json:"enabled,omitempty"`
+	// Settings changes settings of NodeID while gocalis runs (action ==
+	// "set"; NodeID "all": every node that has them): a JSON object with the
+	// keys of brain.NodeSettings, e.g. {"wake": false}. A key it does not
+	// know is an error. What is set is kept by node id: it can be sent before
+	// the node is up, and with state_file it is kept across restarts.
+	Settings json.RawMessage `json:"settings,omitempty"`
 
-	// Seconds: how long a node's sound meter stays on (action == "sound" with
-	// enabled true; default 600, at most 4 h). Sent again, it starts over.
+	// Enabled switches NodeID's sound meter on or off (action == "sound"), and
+	// Seconds says for how long it stays on (default 600, at most 4 h). Sent
+	// again, it starts over.
+	Enabled *bool   `json:"enabled,omitempty"`
 	Seconds float64 `json:"seconds,omitempty"`
 
 	// AudioWavBase64 carries a base64-encoded PCM16 WAV recording to play back on
@@ -77,10 +82,20 @@ type Request struct {
 
 // Response defines the structure of outgoing events and command responses.
 type Response struct {
-	Event          string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "wake_state", "sound", "sound_state", "error"
-	NodeID         string `json:"node_id"`
-	ContextID      string `json:"context_id,omitempty"`       // the request's context_id (asr)
-	Enabled        *bool  `json:"enabled,omitempty"`          // wake_state: the node's wake word is on
+	Event     string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "node_ready", "node_gone", "settings_changed", "sound", "sound_state", "error"
+	NodeID    string `json:"node_id"`
+	ContextID string `json:"context_id,omitempty"` // the request's context_id (asr)
+
+	// Settings is the node's settings now, on "node_ready" (the node is up
+	// and takes commands) and "settings_changed" (the answer to "set").
+	Settings *brain.NodeSettings `json:"settings,omitempty"`
+
+	// StateKey names the retained state this event changed, for a transport
+	// that keeps such states for clients that come and go (MQTT's
+	// <prefix>/state/<key>): it reads the state's value from Executor.State.
+	// Whoever raises the event sets it; transports do not go by event names.
+	StateKey string `json:"-"`
+
 	Status         string `json:"status,omitempty"`           // "success", "error"
 	Text           string `json:"text,omitempty"`             // For ASR result
 	AudioWavBase64 string `json:"audio_wav_base64,omitempty"` // base64 PCM16 WAV recording
@@ -89,6 +104,11 @@ type Response struct {
 	Message        string `json:"message,omitempty"`          // For error messages
 	AudioFile      string `json:"audio_file,omitempty"`       // For TTS output
 	State          string `json:"state,omitempty"`            // For NodeState updates ("RINGING": a turn waits for somebody to answer the node)
+
+	// Detector tells what heard the wake word of a "wake" or "wake_rejected"
+	// event: "spotter" (the keyword spotter) or "recognizer" (the speech
+	// recognizer, kws.asr_fallback).
+	Detector string `json:"detector,omitempty"`
 
 	// Combined wake event fields. When a wake word triggers AutoAsk, a single
 	// "wake" event carries the device (NodeID/Keyword) plus the captured ASR
@@ -136,9 +156,10 @@ type Response struct {
 	Data   map[string]any `json:"data,omitempty"`
 
 	// Sound is a reading of the node's sound meter (event == "sound"). The
-	// "sound_state" event answers the "sound" command: Enabled, and Seconds it
-	// stays on.
+	// "sound_state" event answers the "sound" command, and says when the
+	// meter's time ran out: Enabled, and Seconds it stays on.
 	Sound   *sound.Reading `json:"sound,omitempty"`
+	Enabled *bool          `json:"enabled,omitempty"`
 	Seconds float64        `json:"seconds,omitempty"`
 }
 

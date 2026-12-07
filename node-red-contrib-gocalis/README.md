@@ -61,6 +61,7 @@ A real-time listener node that triggers when the background wakeword detection l
     * `msg.transcription`: Decoded voice command.
     * `msg.node_id`: Originating physical node ID.
     * `msg.speaker`: Verified speaker name.
+  * `msg.payload.detector` on output 1 tells what heard the wake word: `"spotter"` (the keyword spotter) or `"recognizer"` (the speech recognizer, `kws.asr_fallback` on the server). Without `auto_ask`, output 2 still emits when the recognizer heard a command in the same utterance as the wake word.
   * Both messages carry `msg.in_call`: `true` when the wake word was said while the node was in an intercom call (the server enables that per node with `kws.wake_in_call`). A flow can use it to treat "Alfred, hang up" as a command about the call: send `msg.payload = "stop"` (or `"leave"`) with the same `msg.node_id` to a `gocalis intercom` node.
 
 ### 5. `gocalis intercom` (Live Calls)
@@ -87,7 +88,15 @@ Sends commands to a Gocalis plugin (an entry of the `plugins` list in the server
   * **Output 2 (Plugin events)**: Everything the plugin reports, whoever sent the command. `msg.event` is the event name, `msg.node_id` the node it is about, `msg.payload` the whole event (`status`, `reason`, `message`, and the plugin's own fields in `data`). A command the plugin refused arrives as the event `error`.
 * **The `telegram_call` plugin** makes a Telegram group a node (its id is the plugin's, e.g. `telegram`) that somebody has to answer, used with the regular nodes: `gocalis say`, `gocalis ask` and `gocalis intercom` with Node `telegram` ring the group and happen when somebody comes into its voice chat. To answer the door from Telegram, wire the doorbell press to a `gocalis intercom` node with Participants `front_door, telegram`. A say or play that nobody answers fails with `msg.reason` `unanswered`; an ask reports it as `msg.status` on its second output. This node's Output 2 gives `call_ringing` (the moment to notify the group), `call_answered` (`payload.data.answered` has the names) and `call_ended` (`payload.reason`: `unanswered`, `hung_up`, `completed`, `closed`, `cancelled`, `stopped`, `error`). Its one command is `hangup`.
 
-### 7. `gocalis stt` (Speech-to-Text on Files)
+### 7. `gocalis set` (Node Settings)
+Changes settings of a node while Gocalis runs, and reports what Gocalis says about its nodes. The one setting today is `wake`: the node's wake word on or off (quiet hours). Gocalis keeps what was set by node: it can be sent before the node is up, and with `state_file` in the server's `config.yaml` it is kept across restarts.
+* **Node**: The node ID, or `all` for every node that has the setting. Overridable via `msg.node_id`.
+* **Settings**: A JSON object, e.g. `{"wake": false}`. `msg.settings` goes on top of it; a boolean `msg.payload` is the wake word, on or off.
+* **Outputs**:
+  * **Output 1 (Command sent)**: The request as it went to Gocalis.
+  * **Output 2 (Node events)**: `node_ready` (the node is up), `node_gone` and `settings_changed`, of the configured node or of all, whoever caused them. `msg.settings` is the node's settings now (`{"wake": true}`; empty for a node without a wake word).
+
+### 8. `gocalis stt` (Speech-to-Text on Files)
 A stateless file transcription node.
 * **Audio Source**: Can be a file path string or a raw Buffer passed in `msg.payload` containing the audio file.
 * **Verify Speaker**: If enabled, runs biometric voice verification to check the speaker's identity on the file.
@@ -96,7 +105,7 @@ A stateless file transcription node.
   * `msg.transcription`: The transcribed text.
   * `msg.speaker`: The identified speaker (if verification was enabled).
 
-### 8. `gocalis tts` (Text-to-Speech to Files)
+### 9. `gocalis tts` (Text-to-Speech to Files)
 A stateless speech synthesis node.
 * **TTS Text**: The text to synthesize (can also be passed dynamically in `msg.payload`).
 * **Outputs**:

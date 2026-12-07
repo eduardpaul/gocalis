@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"gocalis/internal/config"
 	"gocalis/internal/diagnostics"
 	"gocalis/internal/localaudio"
+	"gocalis/internal/logx"
 	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
@@ -39,7 +41,21 @@ import (
 // injectable so tests can substitute a stub for the concrete WebRTC transport.
 type AudioNodeFactory func(cfg webrtc.Config) (audionode.AudioNode, error)
 
-// NodeRuntime drives a single physical audio node end to end.
+// SpeechGate tells speech from the rest of what a node captures.
+type SpeechGate interface {
+	// Speech takes the next chunk of audio (16 kHz mono) and tells whether
+	// somebody is speaking in it.
+	Speech(samples []float32) bool
+	// Reset forgets what it heard, before audio that does not follow on.
+	Reset()
+	Close()
+}
+
+// NodeRuntime drives a single audio node end to end, whatever its transport:
+// one it builds from the node's configuration ("local", "rtc_stream"), or one
+// somebody else brings and owns (a plugin's). What differs between transports
+// is what they declare (audionode.Callee, audionode.EchoFree, ...), not which
+// code runs the node.
 type NodeRuntime struct {
 	node    config.NodeConfig
 	global  *config.Config
@@ -49,15 +65,17 @@ type NodeRuntime struct {
 	threads int
 
 	newAudioNode AudioNodeFactory
+	newGate      func() (SpeechGate, error)
 
-	// audio is the transport of a node a plugin brings: given rather than
-	// built, and owned by the plugin, so Run neither connects nor closes it.
-	audio audionode.AudioNode
-	// registered, when set, is closed once the node is in the brain.
-	registered chan struct{}
+	// transport, when set, is the node's transport, given rather than built:
+	// its owner connects and closes it, and Run only listens to it.
+	transport audionode.AudioNode
+	// ready is closed once the node is in the brain and hears its transport.
+	ready chan struct{}
 }
 
-// New creates a NodeRuntime with the default WebRTC audio-node factory.
+// New creates the runtime of a configured node, which builds the node's
+// transport from its configuration.
 func New(
 	nodeCfg config.NodeConfig,
 	global *config.Config,
@@ -73,11 +91,34 @@ func New(
 		brain:   b,
 		ask:     askEngine,
 		threads: threads,
+		ready:   make(chan struct{}),
 		newAudioNode: func(cfg webrtc.Config) (audionode.AudioNode, error) {
 			return webrtc.NewClientWithConfig(cfg)
 		},
+		newGate: func() (SpeechGate, error) { return newSherpaGate(global, threads) },
 	}
 }
+
+// NewOnTransport creates the runtime of a node whose transport is somebody
+// else's (a plugin's): the runtime neither connects nor closes it, and no
+// audio may arrive from it once Run has returned.
+func NewOnTransport(
+	nodeCfg config.NodeConfig,
+	transport audionode.AudioNode,
+	global *config.Config,
+	events protocol.EventPublisher,
+	b *brain.Brain,
+	askEngine *ask.Engine,
+	threads int,
+) *NodeRuntime {
+	r := New(nodeCfg, global, events, b, askEngine, threads)
+	r.transport = transport
+	return r
+}
+
+// Ready is closed once the node is in the brain and hears its transport. It
+// stays open when Run returns before that (a model that does not load).
+func (r *NodeRuntime) Ready() <-chan struct{} { return r.ready }
 
 // signalingURL converts a go2rtc HTTP api URL + stream name into the WebSocket
 // signaling URL used to negotiate the WebRTC connection.
@@ -112,7 +153,7 @@ func rtcConfig(nodeCfg config.NodeConfig) (webrtc.Config, error) {
 		APIBaseURL:     nodeCfg.RTCStream.ApiURL,
 		TalkbackStream: nodeCfg.RTCStream.TalkbackStream,
 		TalkbackIn:     nodeCfg.RTCStream.TalkbackInStream,
-		TalkbackCodec:  nodeCfg.RTCStream.GetTalkbackCodec(),
+		TalkbackCodec:  nodeCfg.RTCStream.TalkbackCodec,
 		TalkbackIdle:   seconds(nodeCfg.RTCStream.TalkbackIdleSeconds),
 		OnDemand:       !nodeCfg.RTCStream.GetAutoWake(),
 		IdleTimeout:    seconds(nodeCfg.RTCStream.GetIdleTimeoutSeconds()),
@@ -139,9 +180,10 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		})
 	})
 
+	owned := r.transport == nil // the transport is built, connected and closed here
 	var rtcCfg webrtc.Config
-	if r.audio != nil {
-		// A plugin's node: its transport is the plugin's.
+	if !owned {
+		// The transport is its owner's.
 	} else if nodeCfg.Type == "rtc_stream" {
 		var err error
 		if rtcCfg, err = rtcConfig(nodeCfg); err != nil {
@@ -154,17 +196,18 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 
 	// Initialize VoiceActivityDetector (VAD Gate)
-	log.Printf("[Node:%s] Initializing VAD Gate (model: %s)...\n", nodeCfg.NodeID, r.global.Models.VAD.SileroOnnxPath)
-	vadConfig := vadModelConfig(r.global, r.threads)
-	vadGate := sherpa.NewVoiceActivityDetector(&vadConfig, 10.0)
-	if vadGate == nil {
-		log.Printf("[Node:%s] Failed to initialize VAD", nodeCfg.NodeID)
+	vadGate, err := r.newGate()
+	if err != nil {
+		log.Printf("[Node:%s] Failed to initialize the VAD gate: %v", nodeCfg.NodeID, err)
 		return
 	}
-	defer sherpa.DeleteVoiceActivityDetector(vadGate)
+	defer vadGate.Close()
 
-	// Initialize Wake Word Detector (Sherpa-ONNX streaming KWS from config)
-	log.Printf("[Node:%s] Loading Wake Word Detector (model: %s, keywords: %s)...\n", nodeCfg.NodeID, nodeCfg.KWS.Encoder, nodeCfg.KWS.KeywordsFile)
+	// Initialize Wake Word Detector (Sherpa-ONNX streaming KWS from config);
+	// a node without a wake word gets one that never fires.
+	if nodeCfg.KWS.Enabled {
+		log.Printf("[Node:%s] Loading Wake Word Detector (model: %s, keywords: %s)...\n", nodeCfg.NodeID, nodeCfg.KWS.Encoder, nodeCfg.KWS.KeywordsFile)
+	}
 	wakeDetector, err := ai.NewSherpaONNXWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(r.threads))
 	if err != nil {
 		log.Printf("[Node:%s] Failed to initialize Wake Word Detector: %v\n", nodeCfg.NodeID, err)
@@ -199,15 +242,19 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// recognizer, one at a time (one arriving while it is busy is dropped).
 	var cutter *utteranceCutter
 	asrTasks := taskgroup.New(ctx, 1)
-	if nodeCfg.KWS.ASRFallback && verifier != nil {
-		cutter = newUtteranceCutter(nodeCfg.GetPostSpeechSilenceSeconds(0.7), nodeCfg.GetASRFallbackMaxSeconds())
+	if fallback := nodeCfg.KWS.ASRFallback; fallback.Enabled && verifier != nil {
+		if err := fallback.Normalize(); err != nil {
+			log.Printf("[Node:%s] kws.asr_fallback: %v\n", nodeCfg.NodeID, err)
+			return
+		}
+		cutter = newUtteranceCutter(fallback)
 		log.Printf("[Node:%s] The recognizer also listens for the wake word (kws.asr_fallback)\n", nodeCfg.NodeID)
 	}
 
 	// Initialize the audio transport (WebRTC/go2rtc or local audio device).
 	var audioNode audionode.AudioNode
-	if r.audio != nil {
-		audioNode = r.audio
+	if !owned {
+		audioNode = r.transport
 	} else if nodeCfg.Type == "local" {
 		log.Printf("[Node:%s] Initializing local audio hardware transport...\n", nodeCfg.NodeID)
 		audioNode = localaudio.New(nodeCfg)
@@ -221,13 +268,18 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		}
 	}
 	var wakeStream ai.WakeStream
+	// audioMu is held while a chunk is taken in, so that the teardown of a
+	// transport that is not closed here can wait out the one under way.
+	var audioMu sync.Mutex
 	defer func() {
 		asrTasks.Close() // it may start a wake turn: before wakeTasks
 		wakeTasks.Close()
-		if r.audio != nil {
-			audioNode.OnAudio(nil)
-		} else {
+		if owned {
 			_ = audioNode.Close()
+		} else {
+			audioNode.OnAudio(nil)
+			audioMu.Lock()
+			audioMu.Unlock() //nolint:staticcheck // only waiting for the chunk under way
 		}
 		if wakeStream != nil {
 			wakeStream.Close()
@@ -244,19 +296,13 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		handle.Recorder = diagnostics.NewRecorder(nodeCfg.Diagnostics.RecordingDir, nodeCfg.NodeID)
 	}
 	r.brain.RegisterNode(nodeCfg.NodeID, handle)
-	defer r.brain.UnregisterNode(nodeCfg.NodeID)
-	// The node takes "wake" commands from now on, with its wake word on: say
-	// so, for <prefix>/state/wake and for whoever switches it off at night.
-	if nodeCfg.KWS.Enabled {
-		on := handle.WakeOn()
-		r.events.Publish(protocol.Response{Event: "wake_state", NodeID: nodeCfg.NodeID, Status: "success", Enabled: &on})
-	}
-	// Likewise its sound meter, off at start: whoever had switched it on before
-	// a restart knows to switch it on again.
-	if nodeCfg.Sound.Enabled {
-		off := false
-		r.events.Publish(protocol.Response{Event: "sound_state", NodeID: nodeCfg.NodeID, Status: "success", Enabled: &off})
-	}
+	// The node is up, with the settings that were set on its id (the "set"
+	// command, state_file): say so, and say when it is gone again.
+	r.events.Publish(protocol.NodeEvent("node_ready", nodeCfg.NodeID, handle.Settings()))
+	defer func() {
+		r.brain.UnregisterNode(nodeCfg.NodeID)
+		r.events.Publish(protocol.NodeEvent("node_gone", nodeCfg.NodeID, handle.Settings()))
+	}()
 
 	speak := func(ctx context.Context, text string) error {
 		return r.brain.Speak(ctx, nodeCfg.NodeID, text, nodeCfg.KWS.Priority, brain.CallNode)
@@ -268,7 +314,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		// Switched off at runtime (the "wake" command): nothing happens.
+		// Switched off (the "set" command): nothing happens.
 		if !handle.WakeOn() {
 			finish()
 			log.Printf("[Node:%s] Wake word '%s' ignored: the wake word is off\n", nodeCfg.NodeID, keyword)
@@ -326,17 +372,17 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		log.Printf("[Node:%s] Failed to create Wake Word Stream: %v\n", nodeCfg.NodeID, err)
 		return
 	}
-	// Whoever waits for the node has it now, wake word included: a failure
-	// before here took it out again, and is theirs to report.
-	if r.registered != nil {
-		close(r.registered)
-	}
 
 	// Subscribe incoming audio: wake word runs on the continuous stream while
 	// speaker ID and ask/capture are routed through the VAD Gate.
-	// A plugin's node never hears its own playback (a voice chat sends each
-	// member the others), so it stays full duplex.
-	halfDuplex := r.audio == nil && !nodeCfg.RTCStream.EchoCancellation
+	// A node hears its own playback unless its transport declares otherwise
+	// (audionode.EchoFree) or its configuration does (echo_cancellation).
+	echoFree := audionode.IsEchoFree(audioNode)
+	halfDuplex := !echoFree && !nodeCfg.RTCStream.EchoCancellation
+	// Without a wake word nothing listens to the node between turns: the
+	// gate then runs only while a turn is registered on the node.
+	lazyGate := !nodeCfg.KWS.Enabled
+	gateIdle := false
 	previousState := node.StateIdle
 	wakeActive := false // whether the wake stream is currently being fed
 	askInCall := false  // whether an ask was listening to the node on the last chunk of a call
@@ -352,6 +398,15 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	var gainBuf []float32
 	// It returns whether the VAD hears speech in the chunk.
 	feedSessions := func(samples []float32, state node.NodeState) bool {
+		if lazyGate && r.brain.Sessions().ActiveCount(nodeCfg.NodeID) == 0 {
+			gateIdle = true
+			return false
+		}
+		if gateIdle {
+			// What the gate last heard does not lead up to this.
+			vadGate.Reset()
+			gateIdle = false
+		}
 		heard := samples
 		// The gain is for the speaker the turn listens to: not for the reply,
 		// the chime or the capture delay, when the node hears itself.
@@ -361,12 +416,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			gainBuf = audio.Amplify(gainBuf, samples, gain)
 			heard = gainBuf
 		}
-		vadGate.AcceptWaveform(heard)
-		speech := vadGate.IsSpeech()
+		speech := vadGate.Speech(heard)
 		r.brain.Sessions().FeedPCM(nodeCfg.NodeID, samples, speech)
-		for !vadGate.IsEmpty() {
-			vadGate.Pop()
-		}
 		return speech
 	}
 	// asrWake transcribes an utterance the spotter did not fire on and, when it
@@ -375,7 +426,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	asrWake := func(utt []float32) {
 		err := asrTasks.Go(func(actx context.Context) {
 			started := time.Now()
-			text, err := r.ask.ASR.TranscribeSamples(actx, utt, 16000, ai.JobOptions{Priority: nodeCfg.KWS.Priority})
+			text, err := r.ask.ASR.TranscribeSamples(actx, utt, captureRate, ai.JobOptions{Priority: nodeCfg.KWS.Priority})
 			if err != nil {
 				log.Printf("[Node:%s] ASR wake: transcription failed: %v\n", nodeCfg.NodeID, err)
 				return
@@ -384,8 +435,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			elapsed := time.Since(started).Round(time.Millisecond)
 			if !ok {
 				// Not what was said: the node may hear anybody passing by.
-				log.Printf("[Node:%s] ASR wake: no wake phrase in %.1f s (%d words, %s, best %.2f, %s)\n", nodeCfg.NodeID,
-					float64(len(utt))/16000, len(wakematch.Words(text)), verdict.Reason, verdict.Similarity, elapsed)
+				logx.Debugf("[Node:%s] ASR wake: no wake phrase in %.1f s (%d words, %s, best %.2f, %s)\n", nodeCfg.NodeID,
+					samplesToSeconds(len(utt)), len(wakematch.Words(text)), verdict.Reason, verdict.Similarity, elapsed)
 				return
 			}
 			if !handle.WakeOn() || pNode.GetState() != node.StateIdle {
@@ -400,7 +451,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				finish() // the spotter got there first
 				return
 			}
-			log.Printf("[Node:%s] ASR wake: %q matched %q %.2f (%s)\n", nodeCfg.NodeID, text, verdict.Phrase, verdict.Similarity, elapsed)
+			log.Printf("[Node:%s] ASR wake: matched %q %.2f in %.1f s (%s)\n", nodeCfg.NodeID, verdict.Phrase, verdict.Similarity, samplesToSeconds(len(utt)), elapsed)
+			logx.Debugf("[Node:%s] ASR wake heard %q\n", nodeCfg.NodeID, text)
 			turn := &wakeTurn{
 				node:       nodeCfg,
 				lang:       lang,
@@ -422,7 +474,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}()
 		})
 		if errors.Is(err, taskgroup.ErrBusy) {
-			log.Printf("[Node:%s] ASR wake: the recognizer is still on the previous utterance; %.1f s dropped\n", nodeCfg.NodeID, float64(len(utt))/16000)
+			log.Printf("[Node:%s] ASR wake: the recognizer is still on the previous utterance; %.1f s dropped\n", nodeCfg.NodeID, samplesToSeconds(len(utt)))
 		}
 	}
 	// The sound meter (the "sound" command): what the mic hears, a reading every
@@ -435,6 +487,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		meter = sound.NewMeter(sound.Config{IntervalMs: nodeCfg.Sound.IntervalMs, QuietDB: nodeCfg.Sound.QuietDB, BurstDB: nodeCfg.Sound.BurstDB}, time.Now)
 	}
 	audioNode.OnAudio(func(samples []float32) {
+		audioMu.Lock()
+		defer audioMu.Unlock()
 		handle.Recorder.Add(samples)
 		if len(samples) == 0 {
 			return
@@ -459,11 +513,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 			if previousState == node.StateIntercom {
 				if nodeCfg.KWS.WakeInCall {
-					log.Printf("[Node:%s] In the call the wake word %s\n", nodeCfg.NodeID, callWake)
+					logx.Debugf("[Node:%s] In the call the wake word %s\n", nodeCfg.NodeID, callWake)
 				}
 				callWake = callWakeTally{}
-				// A plugin's node hears no echo of the call (see halfDuplex).
-				if r.audio == nil {
+				// A node that does not hear itself has no echo of the call
+				// to hold back.
+				if !echoFree {
 					intercomGuardUntil = time.Now().Add(intercomTail)
 				}
 			}
@@ -568,8 +623,13 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		}
 	})
 
-	if r.audio != nil {
-		log.Printf("[Node:%s] Wake word on the plugin's audio\n", nodeCfg.NodeID)
+	// Whoever waits for the node has it now: in the brain and listening to
+	// its transport. A failure before here took it out again, and is theirs
+	// to report.
+	close(r.ready)
+
+	if !owned {
+		log.Printf("[Node:%s] Registered (%s) on its owner's transport\n", nodeCfg.NodeID, nodeCfg.Type)
 		<-ctx.Done()
 		log.Printf("[Node:%s] Closing node handler...\n", nodeCfg.NodeID)
 		return
@@ -683,11 +743,44 @@ func (c *callWakeTally) add(samples []float32, listening, pending bool) {
 
 func (c callWakeTally) String() string {
 	return fmt.Sprintf("heard %.1f s (peak %.2f); not while a turn listened %.1f s, while a detection was checked %.1f s",
-		float64(c.heard)/16000, c.peak, float64(c.listening)/16000, float64(c.pending)/16000)
+		samplesToSeconds(c.heard), c.peak, samplesToSeconds(c.listening), samplesToSeconds(c.pending))
 }
+
+// captureRate is the sample rate of what every node captures: transports
+// deliver 16 kHz mono, which is what the models take.
+const captureRate = 16000
+
+func samplesToSeconds(n int) float64 { return float64(n) / captureRate }
 
 // seconds converts a configured number of seconds to a duration.
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+
+// sherpaGate is the Silero VAD as a SpeechGate.
+type sherpaGate struct {
+	vad *sherpa.VoiceActivityDetector
+}
+
+func newSherpaGate(global *config.Config, threads int) (SpeechGate, error) {
+	cfg := vadModelConfig(global, threads)
+	vad := sherpa.NewVoiceActivityDetector(&cfg, 10.0)
+	if vad == nil {
+		return nil, fmt.Errorf("failed to initialize the VAD (model: %s)", global.Models.VAD.SileroOnnxPath)
+	}
+	return &sherpaGate{vad: vad}, nil
+}
+
+func (g *sherpaGate) Speech(samples []float32) bool {
+	g.vad.AcceptWaveform(samples)
+	speech := g.vad.IsSpeech()
+	for !g.vad.IsEmpty() {
+		g.vad.Pop()
+	}
+	return speech
+}
+
+func (g *sherpaGate) Reset() { g.vad.Reset() }
+
+func (g *sherpaGate) Close() { sherpa.DeleteVoiceActivityDetector(g.vad) }
 
 // vadModelConfig is how every node's speech gate is set up.
 func vadModelConfig(global *config.Config, threads int) sherpa.VadModelConfig {
@@ -700,7 +793,7 @@ func vadModelConfig(global *config.Config, threads int) sherpa.VadModelConfig {
 			WindowSize:         512,
 			MaxSpeechDuration:  ai.MaxAudioSeconds,
 		},
-		SampleRate: 16000,
+		SampleRate: captureRate,
 		NumThreads: threads,
 		Provider:   "cpu",
 		Debug:      0,

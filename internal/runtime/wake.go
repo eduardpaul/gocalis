@@ -11,6 +11,7 @@ import (
 	"gocalis/internal/ask"
 	"gocalis/internal/audio"
 	"gocalis/internal/config"
+	"gocalis/internal/logx"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
@@ -63,6 +64,12 @@ type wakeTurn struct {
 	continuing *atomic.Bool
 }
 
+// What heard the wake word, as the "wake" and "wake_rejected" events tell it.
+const (
+	detectorSpotter    = "spotter"
+	detectorRecognizer = "recognizer"
+)
+
 // run plays the detection out: refused by the second opinion
 // ("wake_rejected"), or the turn it starts and its "wake" event.
 func (t *wakeTurn) run(wakeCtx context.Context) {
@@ -75,11 +82,11 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 	defer dropFollow()
+	detector := detectorSpotter
 	if t.heard != "" {
-		log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s' by the recognizer (heard %q)\n", t.node.NodeID, t.keyword, t.heard)
-	} else {
-		log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s'!\n", t.node.NodeID, t.keyword)
+		detector = detectorRecognizer
 	}
+	log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s' by the %s\n", t.node.NodeID, t.keyword, detector)
 
 	// The turn's VAD hears the node at the wake word's level.
 	if t.node.KWS.VADGain {
@@ -99,13 +106,16 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		if verdict.Err != nil {
 			log.Printf("[Node:%s] Wake check failed, accepting the detection: %v\n", t.node.NodeID, verdict.Err)
 		}
-		log.Printf("[Node:%s] Wake check: %s (heard %q, %q %.2f, rival %q %.2f, %s)\n", t.node.NodeID,
-			verdict.Reason, verdict.Transcript, verdict.Phrase, verdict.Similarity, verdict.Rival, verdict.RivalSimilarity, verdict.Elapsed.Round(time.Millisecond))
+		log.Printf("[Node:%s] Wake check: %s (%q %.2f, rival %q %.2f, %s)\n", t.node.NodeID,
+			verdict.Reason, verdict.Phrase, verdict.Similarity, verdict.Rival, verdict.RivalSimilarity, verdict.Elapsed.Round(time.Millisecond))
+		// What was said near the node is not for the log, unless asked for.
+		logx.Debugf("[Node:%s] Wake check heard %q\n", t.node.NodeID, verdict.Transcript)
 		if !verdict.Accepted {
 			t.events.Publish(protocol.Response{
 				Event:     "wake_rejected",
 				NodeID:    t.node.NodeID,
 				Keyword:   t.keyword,
+				Detector:  detector,
 				Reason:    verdict.Reason,
 				Text:      verdict.Transcript,
 				InCall:    t.inCall,
@@ -131,7 +141,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		dropFollow()
 	}
 
-	// Trigger Spanish TTS Reply over the WebRTC talkback backchannel. When no
+	// The spoken reply to the wake word, played on the node. When no
 	// wake_responses are configured, there is no spoken reply: the ask flow below
 	// still plays the listening chime, and the empty TTS pipeline is never run.
 	replyText := ""
@@ -168,7 +178,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				// As after one breath: the stop chime, then the event.
 				log.Printf("[Node:%s] AutoAsk: the command came in the same utterance as the wake word; no reply, no listening.\n", t.node.NodeID)
 				heardCfg := askCfg
-				heardCfg.Heard = t.command
+				heardCfg.Captured, heardCfg.Transcript = t.pre, t.command
 				result = t.ask.Run(wakeCtx, heardCfg)
 			} else if followed {
 				log.Printf("[Node:%s] AutoAsk: a command follows the wake word; listening on without a reply.\n", t.node.NodeID)
@@ -201,6 +211,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				Event:     "wake",
 				NodeID:    t.node.NodeID,
 				Keyword:   t.keyword,
+				Detector:  detector,
 				AutoAsk:   true,
 				Status:    result.Status,
 				Text:      result.Transcription,
@@ -219,7 +230,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				if t.node.KWS.AutoAskRecord && len(result.Audio) > 0 {
 					sr := result.SampleRate
 					if sr <= 0 {
-						sr = 16000
+						sr = captureRate
 					}
 					event.Recording = base64.StdEncoding.EncodeToString(audio.EncodeWAVFloat32(result.Audio, sr))
 					event.SampleRate = sr
@@ -235,14 +246,21 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		return
 	}
 
-	// No AutoAsk: raise the device-only wake event, then optionally play the reply.
-	t.events.Publish(protocol.Response{
+	// No AutoAsk: raise the device-only wake event, then optionally play the
+	// reply. A command the recognizer already heard with the wake word goes
+	// with the event rather than being lost: nothing will listen for it again.
+	wake := protocol.Response{
 		Event:     "wake",
 		NodeID:    t.node.NodeID,
 		Keyword:   t.keyword,
+		Detector:  detector,
 		InCall:    t.inCall,
 		Timestamp: time.Now().Unix(),
-	})
+	}
+	if inHand {
+		wake.Text = t.command
+	}
+	t.events.Publish(wake)
 
 	if replyText == "" {
 		return

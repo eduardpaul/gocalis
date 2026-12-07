@@ -76,7 +76,8 @@ ASR heard), and the node keeps listening for the wake word. Every check is
 logged:
 
 ```
-[Node:living_room] Wake check: no_match (heard "pon la alfombra", "alfred" 0.38, rival "" 0.00, 612ms)
+[Node:living_room] Wake check: no_match ("alfred" 0.38, rival "" 0.00, 612ms)
+[Node:living_room] Wake check heard "pon la alfombra"        (log_level: debug only)
 ```
 
 Home Assistant's lesson on phrases applies here: list every way the wake word
@@ -138,39 +139,48 @@ the silence count.
 ```yaml
 kws:
   verify: {enabled: true, phrases: {AMBROSIO: ["hey ambrosio", "ambrosio"]}}
-  asr_fallback: true
-  # asr_fallback_max_seconds: 6
+  asr_fallback:
+    enabled: true
+    # max_seconds: 6            # longest utterance transcribed
+    # end_silence_seconds: 0.7  # silence that ends an utterance
+    # pre_roll_seconds: 0.6     # audio kept before the speech onset
+    # min_speech_seconds: 0.3   # less speech than this is not transcribed
 ```
 
 For audio the keyword spotter hears badly. The spotter is an English model on
-16 kHz audio; the back yard's Tapo camera gives 8 kHz G.711, and there it
-fired on 3 of some 10 "Ambrosio"s, gain only made it worse and its threshold
-changed nothing (it never came close on the others). The recognizer, in the
-household's language, wrote "Ambrosio" in 7 of the 8 utterances.
+16 kHz audio; on a narrowband microphone (a camera's 8 kHz G.711) it misses
+most wake words, gain does not help and its threshold changes nothing, while
+the recognizer, in the language spoken, still writes them (the numbers from
+one such camera are in [field-notes.md](field-notes.md)).
 
 So, while the node is idle and its wake word is on, the VAD's verdicts cut its
-audio into utterances (0.6 s before the onset, ended by
-`post_speech_silence_seconds` of silence or cut at `asr_fallback_max_seconds`,
-dropped under 0.3 s of speech), and each one the spotter did not fire on is
+audio into utterances (`pre_roll_seconds` before the onset, ended by
+`end_silence_seconds` of silence or cut at `max_seconds`, dropped under
+`min_speech_seconds` of speech), and each one the spotter did not fire on is
 transcribed and judged as the second opinion judges (phrases, confusables,
 `min_similarity`); an empty text is no match. A wake phrase starts the turn
 the spotter would have started, without a second check:
 
 - with a command after it in the same utterance ("Ambrosio, qué hora es") the
   stop chime plays, as after one breath, and the wake event carries the
-  command: no reply, no listening;
+  command: no reply, no listening. The utterance goes through the rest of the
+  turn like speech the turn captured itself (the recording, the result).
+  Without `auto_ask` the `wake` event still carries the command in `text`,
+  since nothing will listen for it again;
 - with the wake phrase alone, the turn replies and listens as usual.
 
-One utterance is transcribed at a time; one arriving while the recognizer is
-busy is dropped (logged). A non-match logs its length, word count and best
-similarity, not its text: the node may hear anybody passing by. Switching the
-wake word off (`wake`) stops the transcriptions too.
+The `wake` event's `detector` is `recognizer` for these turns and `spotter`
+for the others, so a deployment can count which one is doing the work.
 
-On the back yard recording, the whole node (VAD, spotter, NeMo FastConformer):
-1 wake turn with the spotter alone, 5 with `asr_fallback` (of 7 possible; the
-first utterance held two). The rest were not cut: Silero did not call that
-quiet narrowband speech speech. A fixed x6 gain on the idle VAD's copy made it
-6; not in the code. Each transcription took 0.15-0.26 s.
+One utterance is transcribed at a time; one arriving while the recognizer is
+busy is dropped (logged). Switching the wake word off (`set`, `wake: false`)
+stops the transcriptions too.
+
+**What it hears.** This option runs the recognizer on everything said near the
+node, by anybody. gocalis keeps none of it: an utterance without a wake phrase
+is dropped, and its text is not logged (at `log_level: debug` its length, word
+count and best similarity are; the text of a match is logged at debug only).
+Enable it where that is acceptable, and prefer the spotter where it works.
 
 ## What it costs
 

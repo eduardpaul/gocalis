@@ -23,6 +23,7 @@ import (
 	"gocalis/internal/httpsec"
 	"gocalis/internal/intercom"
 	"gocalis/internal/intercomrtc"
+	"gocalis/internal/logx"
 	"gocalis/internal/mqtt"
 	"gocalis/internal/plugin"
 	_ "gocalis/internal/plugins/telegramcall" // the "telegram_call" plugin type
@@ -69,23 +70,13 @@ func main() {
 		log.Fatalf("Invalid model paths: %v", err)
 	}
 
-	// Calculate dynamic division of thread allocation to match Pi 5 core limits.
-	// Capture models run per node for both local and WebRTC transports.
-	numNodes := 0
-	for _, n := range cfg.Nodes {
-		if n.Type == "rtc_stream" || n.Type == "local" {
-			numNodes++
-		}
+	if err := logx.SetLevel(cfg.LogLevel); err != nil {
+		log.Fatalf("Invalid log_level: %v", err)
 	}
-	// A plugin's node with a wake word runs the same models.
-	for _, p := range cfg.Plugins {
-		if p.KWS.Enabled {
-			numNodes++
-		}
-	}
-	if numNodes <= 0 {
-		numNodes = 1
-	}
+
+	// Divide the thread budget among the nodes that run capture models of
+	// their own, whatever their transport.
+	numNodes := cfg.CaptureNodes()
 	threadsPerModel := cfg.GlobalNumThreads / numNodes
 	if threadsPerModel < 1 {
 		threadsPerModel = 1
@@ -146,8 +137,18 @@ func main() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		// Create the central brain orchestrator.
+		// Create the central brain orchestrator. It is told of the nodes it is
+		// going to have, so that settings for them ("set") are taken before
+		// they are up, and starts them from what state_file kept.
 		centralBrain := brain.New(ttsEngine)
+		for id, hasWake := range cfg.WakeNodes() {
+			centralBrain.Declare(id, hasWake)
+		}
+		if cfg.StateFile != "" {
+			if err := centralBrain.LoadSettings(cfg.StateFile); err != nil {
+				log.Fatalf("Failed to read state_file: %v", err)
+			}
+		}
 
 		// Shared event bus used by WebSocket, MQTT, and node state callbacks.
 		eventBus := protocol.NewMultiPublisher()
@@ -257,7 +258,7 @@ func main() {
 
 		// Plugins report on the event bus, so they start once the transports
 		// are listening. The nodes they bring are run like the configured
-		// ones, less what only a configured node has.
+		// ones, on the plugin's transport.
 		endpoints := runtime.NewEndpoints(ctx, cfg, eventBus, centralBrain, executor.AskEngine, threadsPerModel)
 		if err := executor.StartPlugins(ctx, cfg.Plugins, endpoints.Add); err != nil {
 			log.Fatalf("Failed to start plugins: %v", err)

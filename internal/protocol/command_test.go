@@ -3,9 +3,11 @@ package protocol
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"gocalis/internal/intercom"
 	"gocalis/internal/node"
 	"gocalis/internal/plugin"
+	"gocalis/internal/taskgroup"
 )
 
 func TestResolveAudioFile(t *testing.T) {
@@ -281,60 +284,160 @@ func TestExecutorTranscribesInlineAudio(t *testing.T) {
 	}
 }
 
-func TestExecutorSwitchesTheWakeWord(t *testing.T) {
+// wakeNode is a registered node handle, with or without a wake word.
+func wakeNode(b *brain.Brain, id string, hasWake bool) *brain.NodeHandle {
+	cfg := config.NodeConfig{NodeID: id}
+	cfg.KWS.Enabled = hasWake
+	h := &brain.NodeHandle{Node: node.NewPhysicalNode(id, "local"), Audio: &audionode.Stub{}, Config: cfg}
+	b.RegisterNode(id, h)
+	return h
+}
+
+func set(nodeID, settings string) Request {
+	return Request{Action: "set", NodeID: nodeID, Settings: json.RawMessage(settings)}
+}
+
+func TestExecutorSetsTheWakeWord(t *testing.T) {
 	b := brain.New(nil)
-	room := &brain.NodeHandle{Node: node.NewPhysicalNode("living_room", "local"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "living_room", KWS: config.KWSConfig{Enabled: true}}}
-	kitchen := &brain.NodeHandle{Node: node.NewPhysicalNode("kitchen", "local"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "kitchen", KWS: config.KWSConfig{Enabled: true}}}
-	door := &brain.NodeHandle{Node: node.NewPhysicalNode("front_door", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}}
-	for _, h := range []*brain.NodeHandle{room, kitchen, door} {
-		b.RegisterNode(h.Node.NodeID, h)
-	}
+	room := wakeNode(b, "living_room", true)
+	kitchen := wakeNode(b, "kitchen", true)
+	door := wakeNode(b, "front_door", false)
 	out := &recorder{}
 	e := &Executor{Brain: b, Publisher: out}
 	ctx := context.Background()
-	off, on := false, true
 
 	if !room.WakeOn() || door.WakeOn() {
 		t.Fatal("at start: the configured wake words are on, a node without one is off")
 	}
-	e.Execute(ctx, Request{Action: "wake", NodeID: "living_room", Enabled: &off})
-	if ev := out.last(t); ev.Event != "wake_state" || ev.NodeID != "living_room" || ev.Enabled == nil || *ev.Enabled {
+	e.Execute(ctx, set("living_room", `{"wake": false}`))
+	ev := out.last(t)
+	if ev.Event != "settings_changed" || ev.NodeID != "living_room" || ev.Settings == nil || ev.Settings.Wake == nil || *ev.Settings.Wake {
 		t.Fatalf("unexpected event: %+v", ev)
+	}
+	// The event says which retained state it changed; transports go by that.
+	if ev.StateKey != "node/living_room" {
+		t.Fatalf("state key %q", ev.StateKey)
 	}
 	if room.WakeOn() || !kitchen.WakeOn() {
 		t.Fatal("only the living room is off")
 	}
 	for _, n := range b.ListNodes() {
-		want := map[string]*bool{"living_room": &off, "kitchen": &on, "front_door": nil}[n.NodeID]
-		if (want == nil) != (n.Wake == nil) || (want != nil && *want != *n.Wake) {
-			t.Fatalf("ListNodes: %s wake %v", n.NodeID, n.Wake)
+		want, has := map[string]bool{"living_room": false, "kitchen": true}[n.NodeID]
+		if has != (n.Settings.Wake != nil) || (has && want != *n.Settings.Wake) {
+			t.Fatalf("ListNodes: %s settings %+v", n.NodeID, n.Settings)
 		}
 	}
 
 	// all: every node that has a wake word, one event each
 	before := len(out.events)
-	e.Execute(ctx, Request{Action: "wake", NodeID: "all", Enabled: &on})
+	e.Execute(ctx, set("all", `{"wake": true}`))
 	if got := len(out.events) - before; got != 2 || !room.WakeOn() || !kitchen.WakeOn() {
 		t.Fatalf("all: %d events, living_room %v, kitchen %v", got, room.WakeOn(), kitchen.WakeOn())
 	}
 
-	// refused: a node without a wake word, an unknown node, no enabled
-	e.Execute(ctx, Request{Action: "wake", NodeID: "front_door", Enabled: &on})
+	// refused: a node without a wake word, an unknown node, no or unknown settings
+	e.Execute(ctx, set("front_door", `{"wake": true}`))
 	if ev := out.last(t); ev.Event != "error" || !strings.Contains(ev.Message, "no wake word") || door.WakeOn() {
 		t.Fatalf("front_door: %+v", ev)
 	}
-	e.Execute(ctx, Request{Action: "wake", NodeID: "garage", Enabled: &off})
+	e.Execute(ctx, set("garage", `{"wake": false}`))
 	if ev := out.last(t); ev.Event != "error" || !strings.Contains(ev.Message, "unknown node") {
 		t.Fatalf("garage: %+v", ev)
 	}
-	if err := (Request{Action: "wake", NodeID: "living_room"}).Validate(); err == nil {
-		t.Fatal("wake without enabled was accepted")
+	for name, req := range map[string]Request{
+		"no settings":      {Action: "set", NodeID: "living_room"},
+		"empty settings":   set("living_room", `{}`),
+		"unknown setting":  set("living_room", `{"wake": false, "volume": 3}`),
+		"not an object":    set("living_room", `true`),
+		"no node":          set("", `{"wake": false}`),
+		"the old command":  {Action: "wake", NodeID: "living_room"},
+		"wake not boolean": set("living_room", `{"wake": "off"}`),
+	} {
+		if err := req.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
-	// all, with no node up that has a wake word: answered, not ignored
+	// all, with no node that has a wake word: answered, not ignored
 	empty := &Executor{Brain: brain.New(nil), Publisher: out}
-	empty.Execute(ctx, Request{Action: "wake", NodeID: "all", Enabled: &off})
+	empty.Execute(ctx, set("all", `{"wake": false}`))
 	if ev := out.last(t); ev.Event != "error" {
 		t.Fatalf("all without nodes: %+v", ev)
+	}
+}
+
+// A setting is kept by node id: it is taken before the node is up, the node
+// starts with it, and it is still there when the node comes back.
+func TestSetBeforeTheNodeIsUp(t *testing.T) {
+	b := brain.New(nil)
+	b.Declare("camera", true)
+	out := &recorder{}
+	e := &Executor{Brain: b, Publisher: out, Tasks: taskgroup.New(context.Background(), 4)}
+	defer e.Tasks.Close()
+
+	// Submit runs a control command before it returns.
+	if err := e.Submit(set("camera", `{"wake": false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if ev := out.last(t); ev.Event != "settings_changed" || ev.Settings.Wake == nil || *ev.Settings.Wake {
+		t.Fatalf("set before the node is up: %+v", ev)
+	}
+	state, ok := e.State("node/camera")
+	if status := state.(brain.NodeStatus); !ok || status.Ready || *status.Settings.Wake {
+		t.Fatalf("state before the node is up: %+v", state)
+	}
+
+	camera := wakeNode(b, "camera", true)
+	if camera.WakeOn() {
+		t.Fatal("the node did not start with what was set")
+	}
+	if state, _ := e.State("node/camera"); !state.(brain.NodeStatus).Ready {
+		t.Fatalf("state with the node up: %+v", state)
+	}
+	b.UnregisterNode("camera")
+	if again := wakeNode(b, "camera", true); again.WakeOn() {
+		t.Fatal("the setting was lost when the node came back")
+	}
+
+	// Off then on, in the order sent: on.
+	for _, v := range []string{`{"wake": false}`, `{"wake": true}`} {
+		if err := e.Submit(set("camera", v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h := b.GetNodeHandle("camera"); !h.WakeOn() {
+		t.Fatal("off then on ended off")
+	}
+}
+
+func TestRetainedStates(t *testing.T) {
+	b := brain.New(nil)
+	wakeNode(b, "living_room", true)
+	e := &Executor{Brain: b, Publisher: &recorder{}}
+	if keys := e.StateKeys(); !slices.Equal(keys, []string{"intercom", "node/living_room"}) {
+		t.Fatalf("state keys %v", keys)
+	}
+	calls, ok := e.State("intercom")
+	if data, _ := json.Marshal(calls); !ok || string(data) != `{"calls":[]}` {
+		t.Fatalf("intercom state %s", data)
+	}
+	node, ok := e.State("node/living_room")
+	if data, _ := json.Marshal(node); !ok || string(data) != `{"node_id":"living_room","ready":true,"settings":{"wake":true}}` {
+		t.Fatalf("node state %s", data)
+	}
+	if _, ok := e.State("node/garage"); ok {
+		t.Fatal("a state for a node there is not")
+	}
+	if e.OfflineState("node/living_room") != nil {
+		t.Fatal("a node keeps a retained state with gocalis gone")
+	}
+	if !slices.Contains(Actions(), "set") || slices.Contains(Actions(), "wake") {
+		t.Fatalf("actions %v", Actions())
+	}
+	// Every command of the table is one Validate knows.
+	for _, name := range Actions() {
+		if err := (Request{Action: name}).Validate(); err != nil && strings.Contains(err.Error(), "unknown action") {
+			t.Errorf("action %q is in the table but Validate does not know it", name)
+		}
 	}
 }
 

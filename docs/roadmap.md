@@ -1,8 +1,10 @@
 # Roadmap
 
 Three threads: [the wake word](#the-wake-word),
-[runtime control over MQTT](#runtime-control-over-mqtt) and
-[the Tapo camera's speaker](#the-tapo-cameras-speaker).
+[runtime control](#runtime-control) and
+[a voice that fits a narrowband speaker](#a-voice-that-fits-a-narrowband-speaker).
+Measurements taken at one installation, which some of this was decided on, are
+in [field-notes.md](field-notes.md).
 
 ## The wake word
 
@@ -73,9 +75,8 @@ the wake word ends. A hybrid keeps the spotter, with its spellings, for the
 fast path and runs the recognizer on utterances the spotter did not fire on,
 within a CPU budget per node.
 
-Done as that hybrid, per node: `kws.asr_fallback` (2026-12-05, for the back
-yard camera's 8 kHz microphone; see wake-word.md). The CPU budget is one
-utterance at a time.
+Done as that hybrid, per node: `kws.asr_fallback` (see wake-word.md). The CPU
+budget is one utterance at a time.
 
 #### Tried: a Spanish keyword spotter
 
@@ -169,48 +170,53 @@ verifier already keeps is the audio to measure. Not needed while
   It needs the model's per-frame log-probabilities, which sherpa-onnx's Go API
   does not return, and the model is English.
 
-## Runtime control over MQTT
+## Runtime control
 
-Over MQTT, gocalis takes actions (`tts`, `play`, `ask`, `asr`, `speaker_id`,
-`intercom*`, `plugin`) with options per call, but almost none of its own
-settings can be changed while it runs. The exception is `wake`, which turns a
-node's wake word off and on so the house's automation can own quiet hours
-(gocalis knows no schedule). The settings below are read on every turn or
-every audio chunk, so the same kind of runtime switch is enough for them.
-Others are fixed when a node starts, or when gocalis starts.
+gocalis takes actions (`tts`, `play`, `ask`, `asr`, `speaker_id`, `intercom*`,
+`plugin`) with options per call, and one command that changes its own settings
+while it runs: `set`.
 
-### What MQTT already reaches
+### Done: `set`, settings kept by node
 
-| command | per-call options |
-|---|---|
-| `tts`, `play` | `priority`, `call_mode` |
-| `ask` | `barge_in`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `require_speaker_id`, `output_format` |
-| `asr` | a file or inline audio (`audio_base64`), `priority`, `context_id` |
-| `speaker_id`, `intercom`, `intercom_leave`, `intercom_stop` | `duration_seconds` |
-| `plugin` | `telegram_call`: `hangup` only |
-| `wake` | `enabled` per node or `all` |
+`{"action": "set", "node_id": "...", "settings": {...}}` on every transport
+(`gocalis/cmd/set` over MQTT). How it is built, so the next setting is a small
+change:
 
-Retained: `gocalis/status`, `gocalis/state/intercom`, `gocalis/state/wake`.
+- **One command, a whitelist of settings** (`brain.NodeSettings`). A key that
+  is not a setting is refused. Today: `wake`.
+- **Kept by node id, not by the node being up** (`brain/settings.go`). A `set`
+  sent before the node registers is taken and applied when it does; a node
+  that goes and comes back (a plugin's) keeps it; with `state_file` it is kept
+  across restarts. The automation that owns quiet hours sends the command
+  when the hours change, not every time gocalis or a node restarts.
+- **Control commands run in order.** `set` is marked `control` in the command
+  table (`protocol.actions`): `Submit` runs it before it returns.
+- **Node events.** `node_ready` and `node_gone` for every node, and
+  `settings_changed` as the answer to `set`, all with the node's settings.
+- **Retained state by declaration.** An event names the retained state it
+  changed (`Response.StateKey`); the MQTT client publishes
+  `state/<key>` from `Executor.State` and knows no event names.
+  `state/node/<id>` holds `{node_id, ready, settings}`.
 
-The following are on HTTP only: `POST /api/reload-speakers` (reloads voice
-profiles without a restart), `/api/synthesize`, `/api/status` and
-`/api/nodes`.
+### Next: settings read per turn or per chunk
 
-### Next: cheap, read per turn or per chunk
+Each of these is read on every turn or every audio chunk, so it needs a field
+in `brain.NodeSettings`, its validation (the same ranges as `config.go`) and
+the read at the place below:
 
 | setting | read where | what it is for |
 |---|---|---|
-| speaker volume, `rtc_stream.output_gain_db` (door) | every playback (`brain.go`) | quieter at night, louder over noise |
-| speaker volume, local nodes | nothing yet: `aplay` plays at full level. Reuse the door's gain (`audio.ApplyGainPCM16`) or call `amixer` | the same for `living_room`. nodematron's `say` already has a `volume` argument that gocalis ignores |
+| speaker volume, `rtc_stream.output_gain_db` | every playback (`brain.go`) | quieter at night, louder over noise |
+| speaker volume, local nodes | nothing yet: `aplay` plays at full level. Reuse `audio.ApplyGainPCM16` or call `amixer` | the same for a local speaker |
 | mic gain, `audio.gain` | every chunk (`localaudio.go`) | a noisy room without a restart |
 | `kws.wake_responses` | every wake (`wake.go`) | a different reply to the wake word, or none |
-| `kws.one_breath`, `auto_ask_timeout_seconds`, `post_speech_silence_seconds`, `auto_ask_record` | every wake, from a copy taken when the node starts: they need a per-node override, like `wake` | tuning without restarts, recording a turn on demand |
+| `kws.one_breath`, `auto_ask_timeout_seconds`, `post_speech_silence_seconds`, `auto_ask_record` | every wake, from a copy taken when the node starts | tuning without restarts, recording a turn on demand |
 | `kws.wake_in_call` | every detection | the wake word during an intercom call only when wanted |
 | `kws.verify.enabled` | every detection; off means skipping the check | stop the check if it starts refusing real wake words |
 | `tts.sid`, `tts.speed` | passed to the engine on every synthesis (`speech.go`) | a slower voice at the door, a voice per room. The TTS cache is keyed by text, so its key must then include voice and speed |
-| reload speakers | already on HTTP | `cmd/reload_speakers` after enrolling someone |
+| reload speakers | already on HTTP | a `reload_speakers` command after enrolling someone |
 
-Volume first: the nodematron side already expects it.
+Volume first: it is the one automations ask for most.
 
 ### Later: possible, more work
 
@@ -227,87 +233,22 @@ The ASR, TTS, VAD and KWS models and their threads; adding or removing nodes,
 stream URLs and audio devices; MQTT, security and ICE. These belong in
 `config.yaml`.
 
-### Design
+## A voice that fits a narrowband speaker
 
-- **One `set` command, not one command per setting.**
-  `cmd/set {node_id, settings: {...}}` takes a whitelist of the settings
-  above. It answers with an event per node and keeps a retained
-  `state/node/<id>` with the node's current overrides. nodematron's gocalis
-  service mirrors that topic, as it does `state/wake`. `wake` stays as it is,
-  or becomes one of the keys.
-- **Not kept across restarts, like `wake`.** gocalis starts from
-  `config.yaml`, and whoever sets an override sends it again when the node
-  comes up: on the node's `wake_state` event today. A generic `node_ready`
-  event would also cover nodes that have no wake word.
-- **Validation** uses the same ranges as `config.go` (gain 0.01–100, output
-  gain -60–30 dB). A value out of range gets an `error`, as an invalid
-  `config.yaml` does.
+A node whose speaker is a camera's takes G.711 at 8 kHz
+(`talkback_codec: pcma`): a telephone band, nothing above about 3.5 kHz. That
+limit stays, but within it the voice can be much louder and clearer than what
+the TTS produces for a wideband speaker: most of a TTS voice's energy is below
+250 Hz, which a small speaker cannot play and which only takes up headroom.
 
-## The Tapo camera's speaker
+What to build: a per-node output profile, applied in Go before the encoder to
+everything the node plays (replies, chimes, `play`): a high-pass, a presence
+boost, a compressor and a limiter, with a preset for narrowband speakers and
+the amounts settable. Not a property of one camera model: any small or
+band-limited speaker gains from it. The chain tried, and what it measured, is
+in [field-notes.md](field-notes.md); the amounts still have to be settled by
+ear.
 
-The back yard Tapo C320WS (`camara-patio-trasero`, `talkback_codec: pcma`) is
-the first node whose speaker is a camera's. Measured on 2026-12-05, after
-`kws.asr_fallback` went live on it.
-
-### Done: the backchannel only while something plays
-
-Built as `rtc_stream.talkback_idle_seconds` (2026-12-05). The notes it was
-built from:
-
-The camera makes an electronic noise after a reply, as if the stream were
-still open, and it is: the node has `autowake: true` so that its wake word can
-listen, and gocalis keeps the microphone and the backchannel up together. While
-connected, the talkback is fed 50 Opus silence frames a second; go2rtc turns
-them into a constant PCMA stream to the camera (about 8 kB/s), so its speaker
-never closes. This goes on with the wake word off too (nodematron switches it
-on only while goculus sees a person): wake off only stops the spotter.
-
-What gocalis sends between turns is digital silence (peak 2 of 32768), so the
-noise is the camera's speaker being open, not the audio.
-
-The fix: the wake word needs only the microphone. With
-`talkback_idle_seconds` set, the backchannel (the WHIP producer and its go2rtc
-route) is opened by a play, which waits for go2rtc to attach the camera's
-backchannel before it sends audio, and closed that many seconds after the last
-sound. The cost is the route's set-up before the first sound after a close
-(the stop chime, often). Per node: the HomeKit doorbell keeps its continuous
-feed (0, the default), which the AAC-ELD bridge needs.
-
-To check it: the go2rtc `camara-patio-trasero-talk` stream's `tapo` consumer
-has a `pcm_alaw` sender; its `bytes` must stop growing between turns.
-Do not read that stream over RTSP to hear what goes out: go2rtc opens its
-`tapo://` source for the reader, a second camera session that carries the
-camera's microphone. What gocalis sends is on `camara-patio-trasero-talkback-in`.
-
-### Next: a voice that fits an 8 kHz speaker
-
-The replies sound low and poor on the camera. The backchannel is PCMA at
-8 kHz, a telephone band (nothing above about 3.5 kHz); that limit stays. Within
-it the voice can be much louder and clearer:
-
-- The Supertonic TTS comes out quiet: about −24 LUFS, peaks at −8 dBFS. The
-  node's `output_gain_db` is 0.
-- Most of its energy is below 250 Hz (mean −25 dB there, −34 dB in
-  400–2100 Hz), which a small speaker cannot play and which only takes up
-  headroom.
-
-Tried offline on a cached reply, down to the camera's PCMA: high-pass 300 Hz
-(4 poles), +4 dB at 2.5 kHz (Q 1), compressor (−24 dB, 4:1, 5/80 ms, +6 dB),
-+12 dB, limiter at −1 dBFS. The speech band (300–3400 Hz) went from −31.1 to
-−17.7 dB mean, loudness from −24 to −16 LUFS, peaks −0.9 dBFS, no clipping.
-The ffmpeg chain:
-
-```
-highpass=f=300:poles=2,highpass=f=300:poles=2,equalizer=f=2500:t=q:w=1:g=4,
-acompressor=threshold=-24dB:ratio=4:attack=5:release=80:makeup=6dB,
-volume=12dB,alimiter=limit=0.89:attack=2:release=50:level=false
-```
-
-Both versions of the same 3.3 s reply were played on the camera (2026-12-05
-20:51) for a first listen. Still to do, by ear at the camera: whether the
-processed one is better, too quiet or harsh, and the amounts (gain, the
-high-pass, the presence boost). Then a per-node setting in gocalis that
-applies it to everything the node plays (replies, chimes, `play`), in Go
-before the Opus encoder. The camera's own speaker volume (Tapo app) adds to
-all of this.
-
+Done already for such devices: `rtc_stream.talkback_idle_seconds` opens the
+backchannel only to play, for a speaker that makes a noise while its
+backchannel is open.

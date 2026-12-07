@@ -25,8 +25,14 @@ gocalis/
 │   │   ├── speech.go     # Speech TTS & ASR package (sequential TTS worker queue, interfaces)
 │   │   ├── wake.go       # Wake Word detector package (WakeDetector & WakeStream interfaces)
 │   │   └── speaker.go    # Speaker Identification package (SpeakerIdentifier & SpeakerStream interfaces)
+│   ├── brain/            # Central orchestrator: the nodes, turn-taking, and what "set" changed per node (settings.go)
 │   ├── config/
 │   │   └── config.go     # YAML Configuration module (parsing config.yaml and overrides)
+│   ├── go2rtc/           # The part of go2rtc's HTTP API gocalis depends on (routes, stream listings)
+│   ├── logx/             # log_level: debug lines
+│   ├── plugin/, plugins/ # Optional parts switched on in config.yaml (telegram_call)
+│   ├── protocol/         # Commands (the action table) and events shared by every transport
+│   ├── runtime/          # One node end to end, whatever its transport: VAD, wake word, turns
 │   ├── server/
 │   │   └── websocket.go  # Node-RED WebSocket API server (handles request routing & events)
 │   └── webrtc/
@@ -155,6 +161,7 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
       "event": "wake_rejected",
       "node_id": "front_door",
       "keyword": "AMBROSIO",
+      "detector": "spotter",
       "reason": "no_match",
       "text": "pon la alfombra en el pasillo"
     }
@@ -231,20 +238,28 @@ Publish JSON payloads to:
       "node_id": "front_door"
     }
     ```
-*   `gocalis/cmd/wake`: switches a node's wake word off or on while gocalis
-    runs (`node_id` `all`: every node that has one). Off, a detection is
-    ignored: no reply, no chime, no event. It is not kept: gocalis starts with
-    each node's `kws.enabled`, so whoever schedules it (quiet hours: the house's
-    automation) sends it again when the node comes up: each node with a wake
-    word says so with a `gocalis/event/wake_state` (`"enabled": true`) once it
-    is ready, a little after `gocalis/status` turns `online` (a command sent
-    before that is refused with `unknown node`). Answered by
-    `gocalis/event/wake_state` per node (`{"node_id": "living_room", "enabled":
-    false}`) or `error`; also in `GET /api/nodes` (`wake`).
+*   `gocalis/cmd/set`: changes settings of a node while gocalis runs
+    (`node_id` `all`: every node that has them). `settings` is an object; a key
+    gocalis does not know is refused. The one setting there is today:
+    *   `wake` (`true`/`false`): the node's wake word. Off, a detection is
+        ignored: no reply, no chime, no event, and `kws.asr_fallback` stops
+        transcribing. For quiet hours: gocalis knows no schedule, the house's
+        automation does.
+
+    What is set is kept by node id, not by the node being up: a `set` sent
+    before the node is ready is taken and applied when it comes up, and with
+    `state_file` in `config.yaml` it is kept across restarts (without it,
+    gocalis starts every node from its configuration). Commands of this kind
+    take effect in the order they are sent. Answered by
+    `gocalis/event/settings_changed` per node, which carries the node's
+    settings now (`{"node_id": "living_room", "settings": {"wake": false}}`),
+    or by `error` (an unknown node, a node without a wake word); the same
+    settings are in `GET /api/nodes` and in the retained
+    `gocalis/state/node/<id>`.
     ```json
     {
       "node_id": "living_room",
-      "enabled": false
+      "settings": {"wake": false}
     }
     ```
 *   `gocalis/cmd/sound`: switches a node's sound meter on for `seconds` (default
@@ -278,12 +293,26 @@ Events are published to `gocalis/event/<event_type>`, for example:
       "state": "SPEAKING"
     }
     ```
-*   `gocalis/event/wake`
+*   `gocalis/event/wake` (`detector`: what heard the wake word, `spotter` or,
+    with `kws.asr_fallback`, `recognizer`)
     ```json
     {
       "event": "wake",
       "node_id": "front_door",
-      "keyword": "hola"
+      "keyword": "hola",
+      "detector": "spotter"
+    }
+    ```
+*   `gocalis/event/node_ready` when a node is up and `gocalis/event/node_gone`
+    when it is not any more (a plugin's node taken out, a node that failed to
+    start); both carry the node's `settings`. Every node raises them, with or
+    without a wake word.
+    ```json
+    {
+      "event": "node_ready",
+      "node_id": "living_room",
+      "status": "success",
+      "settings": {"wake": true}
     }
     ```
 *   `gocalis/event/sound` (a reading every `sound.interval_ms` while the meter
@@ -310,9 +339,14 @@ Events are published to `gocalis/event/<event_type>`, for example:
     {"calls": [{"call_id": "call-7", "node_ids": ["front_door"], "remote_ids": ["maria"],
                 "ringing": false, "started_at": 1764766800, "remaining_seconds": 284.2}]}
     ```
-*   `gocalis/state/wake`: whether each node's wake word is on (nodes that have
-    one), retained and republished on connect, as each node comes up and on
-    every `wake` command, `{}` once gocalis closes: `{"living_room": true}`.
+*   `gocalis/state/node/<id>`: one per node, retained and republished when
+    the node comes up or goes and on every `set`. `settings` holds what `set`
+    can change on it, as it is now (empty for a node without a wake word);
+    before the node is up, what it will start with. Removed (an empty
+    retained message) once gocalis closes:
+    ```json
+    {"node_id": "living_room", "ready": true, "settings": {"wake": true}}
+    ```
 
 MQTT commands are not subject to `security.clients`: whoever can publish to
 `gocalis/cmd/...` can run them. Limit an app's broker user with ACLs (for
@@ -389,15 +423,19 @@ Configuration rejects unknown YAML fields, duplicate node IDs and invalid durati
 
 The speaker challenge key is `challenge_init_prompt`. Local capture is mono 16 kHz. Unused `channels`, `chunk_size`, `rtsp_url` and `codec` configuration keys have been removed. `auto_ask_capture_delay_seconds: 0` disables the delay; use `1.5` for the supplied half-duplex doorbell configuration, or `-1` to select the runtime default.
 
+`log_level: debug` (default `info`) adds what is only of use when looking for a fault: per-stream audio levels of a plugin, what the wake word heard during an intercom call, the transcripts the wake word's checks read and what `kws.asr_fallback` made of each utterance that was not a wake word. At `info` no transcript of what was said near a node is logged, other than a command given to gocalis.
+
+`state_file` (for instance `./state/gocalis.json`, on a volume that outlives the container) keeps what the `set` command changed across restarts. Left out, nothing is kept.
+
 Speaker profile WAVs under `models.speaker_id.embeddings_dir` reload after a 500 ms trailing debounce, including atomic file replacement. Application configuration changes require a restart. `POST /api/reload-speakers` explicitly rereads the same profile directory.
 
 HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `text`, `node_id`, `context_id`, `barge_in`, `require_speaker_id`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `priority`, and `output_format`. The response's audio is the captured response, not the spoken prompt. Detached `/api/execute` commands return HTTP 202 after admission; invalid requests return 400 and overload/shutdown returns 503.
 
 Each service admits at most 32 concurrent commands. Model and per-node queues hold at most 32 pending jobs/turns. Text is limited to 4,000 bytes; audio and capture to 120 seconds; HTTP and WebSocket command messages to 8 MiB. Each WebSocket server admits at most 64 clients with 32 queued outbound events per client and a five-second write deadline. Slow consumers are disconnected. Talkback buffers at most 100 encoded frames and discards pending playback on cancellation.
 
-### Wake word: second opinion, one breath, VAD gain
+### Wake word: second opinion, one breath, VAD gain, the recognizer as a spotter
 
-Three per-node options under `kws:`, after Home Assistant's Voice Support app
+Four per-node options under `kws:`, after Home Assistant's Voice Support app
 ([details and measurements](docs/wake-word.md)):
 
 - `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
@@ -416,7 +454,18 @@ Three per-node options under `kws:`, after Home Assistant's Voice Support app
   wake word's own level (up to x16, never raising the room's background above
   -55 dBFS). Off in the sample `config.yaml`: no measurable effect so far.
 
-`tools/wakeeval` measures all three on synthesized Spanish speech, and
+- `asr_fallback: {enabled: true}` — for a microphone the keyword spotter
+  hears badly (a narrowband camera): every utterance the spotter did not fire
+  on while the node is idle is transcribed, and a wake phrase in it
+  (`verify.phrases`, so it needs `verify.enabled`) starts the turn. With a
+  command in the same utterance the `wake` event carries it at once (also
+  without `auto_ask`); with the wake phrase alone the turn replies and
+  listens. `max_seconds`, `end_silence_seconds`, `pre_roll_seconds` and
+  `min_speech_seconds` say how utterances are cut. It runs the recognizer on
+  everything said near the node: enable it only where that is acceptable. The
+  `wake` event's `detector` is then `recognizer`.
+
+`tools/wakeeval` measures the first three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.
 
 ### Sound meter (lights that follow the music)
@@ -426,9 +475,10 @@ switched on it publishes a `sound` event every `interval_ms` (default 250) with 
 mic hears. It is switched with the `sound` command, for a while: `{"action": "sound",
 "node_id": "camara-patio-trasero", "enabled": true, "seconds": 600}` (default 600, at most
 4 h; sent again, it starts over; `enabled: false` switches it off). The answer is a
-`sound_state` event with `enabled` and `seconds`. It is not kept across restarts: each node
-with a meter says `sound_state` `enabled: false` when it comes up, and again when the meter's
-time runs out; `GET /api/nodes` has it too (`sound`). A node connected on demand
+`sound_state` event with `enabled` and `seconds`. It is not a setting (`set`) and is not kept:
+every node starts with its meter off (switch it on again on `node_ready`), and a
+`sound_state` `enabled: false` says when its time ran out; `GET /api/nodes` has it too
+(`sound`). A node connected on demand
 (`autowake: false`) is held connected while its meter is on; if it cannot be connected the
 answer is an `error` and a `sound_state` `enabled: false`.
 
@@ -689,10 +739,15 @@ plugins:
 
 A plugin can add a **node**, whose id is the plugin's. `tts`, `play`, `ask`
 and `intercom` reach it like a configured node, so flows use it with the
-nodes they already have. A `kws` block on the plugin's entry, the same as a
-configured node's (wake word, `verify`, `one_breath`, `wake_in_call`, ...),
-gives that node a wake word: it listens to what the plugin's transport
-delivers, and its `wake` events carry the plugin's id. The plugin can also
+nodes they already have. Such a node is run like a configured one, on the
+plugin's transport, and is set up the same way: the plugin's entry takes a
+`node:` block with the keys every node has (`kws`, `diagnostics`). A `kws`
+there (wake word, `verify`, `one_breath`, `wake_in_call`, ...) gives the node
+a wake word: it listens to what the plugin's transport delivers, and its
+`wake` events carry the plugin's id. What differs between transports is what
+they declare, not how the node is run: a node somebody has to answer is rung
+before each turn, and a transport whose microphone never carries its own
+playback (a conference) is listened to while it speaks. The plugin can also
 take commands of its own, and report with events that carry its id:
 
 ```json
@@ -759,17 +814,19 @@ plugins:
       title: "Timbre"
       ring_seconds: 60
       idle_seconds: 15
-      standby: true       # optional: join whoever goes into the voice chat
-    kws:                  # optional: "Ambrosio" said in the voice chat
-      enabled: true
-      wake_in_call: true  # also during an intercom call (phones cancel their own echo)
-      # ...models, keywords_file, verify, as on a configured node
-    diagnostics:          # optional, with kws: as on a configured node
-      enabled: true
-      recording_dir: ./recordings
+      stay_while_occupied: true  # optional: stay while anybody is in the voice chat
+      standby: true              # optional: join whoever goes into the voice chat
+    node:                 # optional: the node's own settings, as on a configured node
+      kws:                # the wake word, said in the voice chat
+        enabled: true
+        wake_in_call: true  # also during an intercom call (phones cancel their own echo)
+        # ...models, keywords_file, verify, as on a configured node
+      diagnostics:
+        enabled: true
+        recording_dir: ./recordings
 ```
 
-With `kws`, whoever is in the voice chat with gocalis can use the wake word as
+With `node.kws`, whoever is in the voice chat with gocalis can use the wake word as
 in a room: on its own, or in an intercom call with `wake_in_call` (for
 instance to have a flow add another node to the call). It hears only while
 gocalis is in the voice chat and somebody answered.
@@ -797,16 +854,19 @@ gocalis is in the voice chat and somebody answered.
 - **`idle_seconds`** (default 15) is how long gocalis stays after a `tts`,
   `play` or `ask`, so that a reply does not ring again. An intercom call hangs
   up as soon as it is over.
+- **`stay_while_occupied`** (default off): once answered, gocalis stays in
+  the voice chat until everybody on Telegram has left, the voice chat is
+  closed or `hangup` is sent: neither the end of a turn (`idle_seconds`) nor
+  that of an intercom call (`intercom_stop`) takes it out. With `node.kws`
+  whoever is there can go on giving commands, like in a room, and a flow can
+  put the node in another intercom call without ringing again.
 - **`standby`** (default off): whenever somebody of the group is in its voice
-  chat, gocalis joins them (within about 10 seconds, at once when Telegram
-  reports it), without ringing: `call_answered` with `standby: true`. The
-  node is then answered, like a room somebody is in: with `kws` they can say
-  the wake word, and a flow can put the node in an intercom call. In standby
-  gocalis stays until everybody on Telegram has left, the voice chat is
-  closed or `hangup` is sent: neither the end of a turn nor that of an
-  intercom call (`intercom_stop`) takes it out, and that holds for calls that
-  rang too, once answered. After `hangup` it leaves that voice chat alone
-  until it has seen it empty.
+  chat, gocalis joins them by itself, without ringing: `call_answered` with
+  `standby: true`. It looks every `standby_poll_seconds` (default 10), and at
+  once when Telegram reports a change. Standby implies `stay_while_occupied`
+  (gocalis leaving while people are there would only have it join them
+  again). After `hangup` it leaves that voice chat alone until it has seen it
+  empty, and after joins that fail it waits longer before the next one.
 
 | Command | Meaning |
 |---|---|

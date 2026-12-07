@@ -167,7 +167,8 @@ type Config struct {
 	// "talkback_in" when empty.
 	TalkbackIn string
 	// TalkbackCodec is the go2rtc audio preset TalkbackIn is transcoded to for
-	// the backchannel ("eld" when empty; "pcma" for a Tapo camera).
+	// the backchannel (go2rtc.DefaultAudioPreset when empty; "pcma" for a
+	// device that takes G.711).
 	TalkbackCodec string
 	// TalkbackIdle, when above 0, opens the backchannel only to play and
 	// closes it TalkbackIdle after the last sound (see holdTalkback). 0 keeps
@@ -1258,8 +1259,9 @@ func (c *Client) ensureTalkbackLocked(parent context.Context, l *link) (tb *talk
 // play opens it if it is closed, and waits for go2rtc to attach the device's
 // backchannel to the route before it sends audio, so the first sound is not
 // lost in a bridge still starting; talkbackIdle after the last play released
-// it, it is closed (see closeIdleTalkback). A Tapo camera's speaker makes a
-// noise for as long as its backchannel is open, even fed with silence.
+// it, it is closed (see closeIdleTalkback). Some devices' speakers (IP
+// cameras) make a noise for as long as their backchannel is open, even fed
+// with silence.
 func (c *Client) holdTalkback(ctx context.Context) (*talkbackSender, func(), error) {
 	if c.talkbackIdle <= 0 {
 		tb, err := c.ensureTalkback(ctx)

@@ -81,6 +81,13 @@ function App() {
               n.node_id === event.node_id ? { ...n, state: event.state } : n
             ))
           }
+          // A node's settings changed ("set"), or it came up with them.
+          if ((event.event === 'settings_changed' || event.event === 'node_ready') && event.settings) {
+            setNodes((prev) => prev.map((n) =>
+              n.node_id === event.node_id ? { ...n, settings: event.settings } : n
+            ))
+          }
+          if (event.event === 'node_ready' || event.event === 'node_gone') refreshStatus()
         } catch (err) {
           console.error('Invalid WS message:', err)
         }
@@ -117,6 +124,8 @@ function App() {
   }
 
   const execute = (action, payload) => post('execute', { action, ...payload })
+  const setNodeSettings = (nodeId, settings) =>
+    execute('set', { node_id: nodeId, settings }).catch((err) => console.error('set failed:', err))
   const synthesize = (payload) => post('synthesize', payload)
   const ask = (payload) => post('ask', payload)
   const reloadSpeakers = () => post('reload-speakers')
@@ -160,7 +169,7 @@ function App() {
 
       <main className="dashboard-grid">
         <section className="dashboard-section">
-          <NodeGrid nodes={nodes} />
+          <NodeGrid nodes={nodes} onSet={setNodeSettings} />
         </section>
 
         <section className="dashboard-section">

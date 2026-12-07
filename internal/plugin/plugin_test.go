@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"gocalis/internal/audionode"
 	"gocalis/internal/config"
 )
 
@@ -61,6 +62,9 @@ func (e *echo) Command(_ context.Context, cmd Command) error {
 	case "quit":
 		e.quit <- errors.New("asked to quit")
 		return nil
+	case "add_node":
+		_, err := e.host.AddNode(&audionode.Stub{})
+		return err
 	}
 	return errors.New("unknown command: " + cmd.Name)
 }
@@ -177,5 +181,37 @@ func TestStartFailsOnBadConfiguration(t *testing.T) {
 		if _, err := Start(context.Background(), pluginConfigs(t, text), Services{}); err == nil || !strings.Contains(err.Error(), "one") {
 			t.Errorf("%s: expected an error naming the plugin, got %v", name, err)
 		}
+	}
+}
+
+// The node a plugin adds is described by the plugin's entry: its id, its type
+// and the settings of its "node:" block, which the plugin itself never sees.
+func TestAddNodeCarriesThePluginsNodeBlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var added []config.NodeConfig
+	m, err := Start(ctx, pluginConfigs(t, `
+- id: line
+  type: echo
+  node:
+    kws:
+      wake_in_call: true
+    diagnostics:
+      enabled: true
+`), Services{
+		Publish: (&published{}).publish,
+		AddNode: func(cfg config.NodeConfig, _ audionode.AudioNode) (func(), error) {
+			added = append(added, cfg)
+			return func() {}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Command(ctx, "line", Command{Name: "add_node"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 1 || added[0].NodeID != "line" || added[0].Type != "echo" || !added[0].KWS.WakeInCall || !added[0].Diagnostics.Enabled {
+		t.Fatalf("node added as %+v", added)
 	}
 }
