@@ -262,6 +262,17 @@ Publish JSON payloads to:
       "settings": {"wake": false}
     }
     ```
+*   `gocalis/cmd/sound`: switches a node's sound meter on for `seconds` (default
+    600, at most 4 h) or off; only nodes with `sound.enabled`. Answered by
+    `gocalis/event/sound_state` or `error`. See
+    [Sound meter](#sound-meter-lights-that-follow-the-music).
+    ```json
+    {
+      "node_id": "camara-patio-trasero",
+      "enabled": true,
+      "seconds": 600
+    }
+    ```
 *   `gocalis/cmd/plugin`
     ```json
     {
@@ -304,6 +315,9 @@ Events are published to `gocalis/event/<event_type>`, for example:
       "settings": {"wake": true}
     }
     ```
+*   `gocalis/event/sound` (a reading every `sound.interval_ms` while the meter
+    is on) and `gocalis/event/sound_state` (`enabled`; see
+    [Sound meter](#sound-meter-lights-that-follow-the-music))
 *   `gocalis/event/asr_completed` (`context_id`: the request's, if it had one)
     ```json
     {
@@ -453,6 +467,37 @@ Four per-node options under `kws:`, after Home Assistant's Voice Support app
 
 `tools/wakeeval` measures the first three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.
+
+### Sound meter (lights that follow the music)
+
+A node with `sound.enabled: true` has a sound meter (`internal/sound`): while it is
+switched on it publishes a `sound` event every `interval_ms` (default 250) with what the
+mic hears. It is switched with the `sound` command, for a while: `{"action": "sound",
+"node_id": "camara-patio-trasero", "enabled": true, "seconds": 600}` (default 600, at most
+4 h; sent again, it starts over; `enabled: false` switches it off). The answer is a
+`sound_state` event with `enabled` and `seconds`. It is not a setting (`set`) and is not kept:
+every node starts with its meter off (switch it on again on `node_ready`), and a
+`sound_state` `enabled: false` says when its time ran out; `GET /api/nodes` has it too
+(`sound`). A node connected on demand
+(`autowake: false`) is held connected while its meter is on; if it cannot be connected the
+answer is an `error` and a `sound_state` `enabled: false`.
+
+```json
+{"event": "sound", "node_id": "camara-patio-trasero",
+ "sound": {"at": 1798142580750, "db": -31.2, "loud": 0.64, "bpm": 124.1, "beat_conf": 0.42,
+           "beat_at": 1798142580510, "burst": false, "quiet_s": 0}}
+```
+
+`at` is when the interval's audio reached gocalis (unix ms: readings can arrive out of
+order, drop the older), `db` the interval's level (dBFS) and `loud` the same between the last minute's quiet and
+loud (0–1). `bpm` and `beat_conf` (0–1) come from an onset envelope (energy rises in three
+bands every 10 ms) autocorrelated over 8 s; `beat_at` is when one beat reached gocalis (unix
+ms): the next ones are `beat_at + k × 60000 / bpm`, and the audio reached gocalis late (about
+a second from a camera), which whoever follows the beats allows for. `burst` marks a jump of
+`burst_db` (default 9) over the median of the 3 s before (a drop, a cheer, applause; at most
+one every 2 s); `quiet_s` counts the seconds below `quiet_db` (default -50 dBFS).
+`interval_ms` is a multiple of 10 from 50 to 5000. After a gap in the audio (the stream
+dropped) the meter starts over.
 
 ### `rtc_stream` nodes connected on demand
 

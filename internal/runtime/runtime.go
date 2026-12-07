@@ -29,6 +29,7 @@ import (
 	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
+	"gocalis/internal/sound"
 	"gocalis/internal/wakeflow"
 	"gocalis/internal/wakematch"
 	"gocalis/internal/webrtc"
@@ -476,12 +477,32 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			log.Printf("[Node:%s] ASR wake: the recognizer is still on the previous utterance; %.1f s dropped\n", nodeCfg.NodeID, samplesToSeconds(len(utt)))
 		}
 	}
+	// The sound meter (the "sound" command): what the mic hears, a reading every
+	// interval while it is on. It hears everything, the node's own voice too.
+	// keepSoundMeter keeps an on-demand node connected meanwhile, and says when
+	// the meter's time runs out.
+	var meter *sound.Meter
+	soundWasOn := false
+	if nodeCfg.Sound.Enabled {
+		meter = sound.NewMeter(sound.Config{IntervalMs: nodeCfg.Sound.IntervalMs, QuietDB: nodeCfg.Sound.QuietDB, BurstDB: nodeCfg.Sound.BurstDB}, time.Now)
+	}
 	audioNode.OnAudio(func(samples []float32) {
 		audioMu.Lock()
 		defer audioMu.Unlock()
 		handle.Recorder.Add(samples)
 		if len(samples) == 0 {
 			return
+		}
+		if meter != nil {
+			on := handle.SoundOn(time.Now().UnixMilli())
+			if on {
+				for _, rd := range meter.Add(samples) {
+					r.events.Publish(protocol.Response{Event: "sound", NodeID: nodeCfg.NodeID, Sound: &rd})
+				}
+			} else if soundWasOn {
+				meter.Reset() // the next time starts from nothing: not from minutes ago
+			}
+			soundWasOn = on
 		}
 		state := pNode.GetState()
 		if state != previousState {
@@ -630,9 +651,72 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 	log.Printf("[Node:%s] Connection handshake complete. State machine is active!\n", nodeCfg.NodeID)
 
+	if nodeCfg.Sound.Enabled {
+		r.keepSoundMeter(ctx, handle)
+	}
 	// Block until context is cancelled
 	<-ctx.Done()
 	log.Printf("[Node:%s] Closing node handler...\n", nodeCfg.NodeID)
+}
+
+// soundTick: how often keepSoundMeter looks at the node's sound meter.
+var soundTick = time.Second
+
+// keepSoundMeter follows the node's sound meter until ctx ends. While it is on,
+// a node connected on demand is held connected (its audio is what the meter
+// hears); when its time runs out, a "sound_state" event says it is off. The
+// "sound" command that switches it off says so itself.
+func (r *NodeRuntime) keepSoundMeter(ctx context.Context, handle *brain.NodeHandle) {
+	id := r.node.NodeID
+	od, _ := handle.Audio.(audionode.OnDemand)
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	off := false
+	wasOn := false
+	tick := time.NewTicker(soundTick)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		until := handle.SoundUntil()
+		on := until > time.Now().UnixMilli()
+		if on && release == nil && od != nil {
+			rel, err := od.EnsureReady(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("[Node:%s] Sound meter: the node cannot be connected: %v\n", id, err)
+				if handle.StopSound(until) {
+					r.events.Publish(protocol.Response{Event: "error", NodeID: id, Status: "error", Message: "sound meter: the node cannot be connected: " + err.Error()})
+					r.events.Publish(protocol.Response{Event: "sound_state", NodeID: id, Status: "success", Enabled: &off})
+				}
+				wasOn = false
+				continue
+			}
+			release = rel
+		}
+		if !on && release != nil {
+			release()
+			release = nil
+		}
+		if wasOn && !on {
+			if until != 0 {
+				log.Printf("[Node:%s] Sound meter off: its time ran out\n", id)
+				r.events.Publish(protocol.Response{Event: "sound_state", NodeID: id, Status: "success", Enabled: &off})
+			} else {
+				log.Printf("[Node:%s] Sound meter off\n", id)
+			}
+		}
+		wasOn = on
+	}
 }
 
 // callWakeTally is what reached the wake word in one intercom call: how much

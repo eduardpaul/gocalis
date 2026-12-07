@@ -470,3 +470,18 @@ func TestLogLevelAndStateFile(t *testing.T) {
 		t.Error("log_level loud accepted")
 	}
 }
+
+func TestSoundMeterSettings(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig+"    sound:\n      enabled: true\n      interval_ms: 500\n      quiet_db: -45\n      burst_db: 6\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.Nodes[0].Sound; !s.Enabled || s.IntervalMs != 500 || s.QuietDB != -45 || s.BurstDB != 6 {
+		t.Errorf("sound = %+v", s)
+	}
+	for _, bad := range []string{"interval_ms: 5", "interval_ms: 125", "interval_ms: 6000", "quiet_db: 3", "quiet_db: .nan", "burst_db: -1", "burst_db: 90"} {
+		if _, err := loadText(t, minimalConfig+"    sound:\n      enabled: true\n      "+bad+"\n"); err == nil {
+			t.Errorf("sound.%s accepted", bad)
+		}
+	}
+}

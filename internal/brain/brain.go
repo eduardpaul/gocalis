@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gocalis/internal/ai"
 	"gocalis/internal/audio"
@@ -36,7 +37,26 @@ type NodeHandle struct {
 	// keeps what was set by node id and applies it here when the node
 	// registers and on every change; the audio path reads it.
 	wakeOff atomic.Bool
+	// soundUntil: the sound meter is on until then (unix ms; the "sound"
+	// command). Not kept across restarts.
+	soundUntil atomic.Int64
 }
+
+// SoundOn says whether the node's sound meter is on at now: configured
+// (sound.enabled) and switched on until later than now.
+func (h *NodeHandle) SoundOn(nowMs int64) bool {
+	return h.Config.Sound.Enabled && h.soundUntil.Load() > nowMs
+}
+
+// SetSound switches the node's sound meter on until untilMs, or off (0).
+func (h *NodeHandle) SetSound(untilMs int64) { h.soundUntil.Store(untilMs) }
+
+// SoundUntil is when the node's sound meter goes off (unix ms; 0: switched off).
+func (h *NodeHandle) SoundUntil() int64 { return h.soundUntil.Load() }
+
+// StopSound switches the meter off if it is still on until untilMs: not when a
+// "sound" command came in meanwhile.
+func (h *NodeHandle) StopSound(untilMs int64) bool { return h.soundUntil.CompareAndSwap(untilMs, 0) }
 
 // WakeOn says whether the node's wake word is on: configured (kws.enabled)
 // and not switched off.
@@ -67,8 +87,10 @@ type NodeInfo struct {
 	Answer string `json:"answer"`
 	// Settings is what the "set" command can change on the node, as it is
 	// now: "wake", whether its wake word is on, absent on a node without one.
-	Settings    NodeSettings `json:"settings"`
-	Diagnostics any          `json:"diagnostics,omitempty"`
+	Settings NodeSettings `json:"settings"`
+	// Sound: whether its sound meter is on; absent on a node without one.
+	Sound       *bool `json:"sound,omitempty"`
+	Diagnostics any   `json:"diagnostics,omitempty"`
 }
 
 // Brain is the central orchestrator for all audio streams / physical devices.
@@ -162,12 +184,18 @@ func (b *Brain) ListNodes() []NodeInfo {
 		if provider, ok := h.Audio.(interface{ Diagnostics() any }); ok && h.Config.Diagnostics.Enabled {
 			diagnostics = provider.Diagnostics()
 		}
+		var sound *bool
+		if h.Config.Sound.Enabled {
+			on := h.SoundOn(time.Now().UnixMilli())
+			sound = &on
+		}
 		infos = append(infos, NodeInfo{
 			NodeID:      h.Node.NodeID,
 			Type:        h.Node.Type,
 			State:       string(h.Node.GetState()),
 			Answer:      h.answer(),
 			Settings:    h.Settings(),
+			Sound:       sound,
 			Diagnostics: diagnostics,
 		})
 	}

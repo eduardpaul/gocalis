@@ -155,6 +155,7 @@ var actions = map[string]action{
 	"intercom_stop":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomStop(req) }},
 	"plugin":         {run: (*Executor).executePlugin},
 	"set":            {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
+	"sound":          {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
 }
 
 // Actions lists the commands of the API, sorted: what a transport that has
@@ -395,6 +396,39 @@ func (e *Executor) OfflineState(key string) any {
 func mustJSON(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)
+}
+
+const defaultSoundSeconds, maxSoundSeconds = 600, 4 * 3600
+
+// executeSound switches a node's sound meter on (for Seconds) or off, and says
+// so in a "sound_state" event.
+func (e *Executor) executeSound(req Request) {
+	if e.Brain == nil {
+		e.publishError(req.NodeID, "no nodes")
+		return
+	}
+	h := e.Brain.GetNodeHandle(req.NodeID)
+	if h == nil {
+		e.publishError(req.NodeID, fmt.Sprintf("unknown node %q", req.NodeID))
+		return
+	}
+	if !h.Config.Sound.Enabled {
+		e.publishError(req.NodeID, "the node has no sound meter (sound.enabled is false)")
+		return
+	}
+	on := *req.Enabled
+	seconds := 0.0
+	if on {
+		seconds = req.Seconds
+		if seconds == 0 {
+			seconds = defaultSoundSeconds
+		}
+		h.SetSound(time.Now().Add(time.Duration(seconds * float64(time.Second))).UnixMilli())
+	} else {
+		h.SetSound(0)
+	}
+	log.Printf("[Executor] Sound meter on %s: %v (%v s)\n", req.NodeID, on, seconds)
+	e.Publisher.Publish(Response{Event: "sound_state", NodeID: req.NodeID, Status: "success", Enabled: &on, Seconds: seconds})
 }
 
 func (e *Executor) executeSpeakerID(ctx context.Context, req Request) {
@@ -680,6 +714,13 @@ func (r Request) Validate() error {
 		}
 		if _, err := r.nodeSettings(); err != nil {
 			return err
+		}
+	case "sound":
+		if r.NodeID == "" || r.Enabled == nil {
+			return fmt.Errorf("sound requires node_id and enabled")
+		}
+		if r.Seconds < 0 || r.Seconds > maxSoundSeconds {
+			return fmt.Errorf("sound: seconds goes from 0 (the default, %v) to %v", defaultSoundSeconds, maxSoundSeconds)
 		}
 	case "plugin":
 		if r.Plugin == "" || r.Command == "" {

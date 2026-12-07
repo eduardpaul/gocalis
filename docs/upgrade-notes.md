@@ -181,3 +181,12 @@ must still hear the answer, including with `barge_in`.
 **g. Quiet hours end to end**, with the automation on the new command: the
 schedule switches the wake word, and the camera's person-triggered switching
 still follows.
+
+## 6. The sound meter (`feat/sound-meter`)
+
+New, nothing to adapt: a node with `sound.enabled: true` takes the `sound`
+command (`gocalis/cmd/sound`, `{"node_id", "enabled", "seconds"}`), answered by
+`sound_state`, and publishes `gocalis/event/sound` readings while it is on
+(README, "Sound meter"). The meter starts off with every node: whoever had it
+on switches it on again on `node_ready`. `sound_state` `enabled: false` also
+says when its time ran out. Each reading has `at` (unix ms).
