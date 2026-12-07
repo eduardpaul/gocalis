@@ -161,6 +161,8 @@ func (e *Executor) Execute(ctx context.Context, req Request) {
 		e.executePlugin(ctx, req)
 	case "wake":
 		e.executeWake(req)
+	case "sound":
+		e.executeSound(req)
 	default:
 		e.publishError(req.NodeID, fmt.Sprintf("unknown action: %s", req.Action))
 	}
@@ -341,6 +343,39 @@ func (e *Executor) executeWake(req Request) {
 	}
 }
 
+const defaultSoundSeconds, maxSoundSeconds = 600, 4 * 3600
+
+// executeSound switches a node's sound meter on (for Seconds) or off, and says
+// so in a "sound_state" event.
+func (e *Executor) executeSound(req Request) {
+	if e.Brain == nil {
+		e.publishError(req.NodeID, "no nodes")
+		return
+	}
+	h := e.Brain.GetNodeHandle(req.NodeID)
+	if h == nil {
+		e.publishError(req.NodeID, fmt.Sprintf("unknown node %q", req.NodeID))
+		return
+	}
+	if !h.Config.Sound.Enabled {
+		e.publishError(req.NodeID, "the node has no sound meter (sound.enabled is false)")
+		return
+	}
+	on := *req.Enabled
+	seconds := 0.0
+	if on {
+		seconds = req.Seconds
+		if seconds == 0 {
+			seconds = defaultSoundSeconds
+		}
+		h.SetSound(time.Now().Add(time.Duration(seconds * float64(time.Second))).UnixMilli())
+	} else {
+		h.SetSound(0)
+	}
+	log.Printf("[Executor] Sound meter on %s: %v (%v s)\n", req.NodeID, on, seconds)
+	e.Publisher.Publish(Response{Event: "sound_state", NodeID: req.NodeID, Status: "success", Enabled: &on, Seconds: seconds})
+}
+
 func (e *Executor) executeSpeakerID(ctx context.Context, req Request) {
 	audioFile, err := e.resolveAudioFile(req.AudioFile)
 	if err != nil {
@@ -482,7 +517,7 @@ func (e *Executor) Submit(req Request) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	if req.Action == "wake" {
+	if req.Action == "wake" || req.Action == "sound" {
 		// Done here, in the order the commands came: an "off" followed by an
 		// "on" must not end off because their goroutines swapped places. It
 		// only flips a flag and publishes.
@@ -604,6 +639,13 @@ func (r Request) Validate() error {
 	case "wake":
 		if r.NodeID == "" || r.Enabled == nil {
 			return fmt.Errorf("wake requires node_id and enabled")
+		}
+	case "sound":
+		if r.NodeID == "" || r.Enabled == nil {
+			return fmt.Errorf("sound requires node_id and enabled")
+		}
+		if r.Seconds < 0 || r.Seconds > maxSoundSeconds {
+			return fmt.Errorf("sound: seconds goes from 0 (the default, %v) to %v", defaultSoundSeconds, maxSoundSeconds)
 		}
 	case "plugin":
 		if r.Plugin == "" || r.Command == "" {

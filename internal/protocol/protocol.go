@@ -5,11 +5,13 @@ package protocol
 import (
 	"encoding/json"
 	"sync"
+
+	"gocalis/internal/sound"
 )
 
 // Request defines the structure of incoming commands from any transport.
 type Request struct {
-	Action    string `json:"action"` // "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "wake"
+	Action    string `json:"action"` // "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "wake", "sound"
 	NodeID    string `json:"node_id"`
 	Text      string `json:"text,omitempty"`       // For TTS
 	AudioFile string `json:"audio_file,omitempty"` // For ASR and Speaker ID
@@ -25,6 +27,10 @@ type Request struct {
 	// "all": every node that has one). Off, detections are ignored: no reply,
 	// no chime, no event. It lasts until gocalis restarts.
 	Enabled *bool `json:"enabled,omitempty"`
+
+	// Seconds: how long a node's sound meter stays on (action == "sound" with
+	// enabled true; default 600, at most 4 h). Sent again, it starts over.
+	Seconds float64 `json:"seconds,omitempty"`
 
 	// AudioWavBase64 carries a base64-encoded PCM16 WAV recording to play back on
 	// a node (action == "play"). It follows the same routing rules as TTS: a
@@ -71,7 +77,7 @@ type Request struct {
 
 // Response defines the structure of outgoing events and command responses.
 type Response struct {
-	Event          string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "wake_state", "error"
+	Event          string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "wake_state", "sound", "sound_state", "error"
 	NodeID         string `json:"node_id"`
 	ContextID      string `json:"context_id,omitempty"`       // the request's context_id (asr)
 	Enabled        *bool  `json:"enabled,omitempty"`          // wake_state: the node's wake word is on
@@ -128,6 +134,12 @@ type Response struct {
 	// that answers a command it refused.
 	Plugin string         `json:"plugin,omitempty"`
 	Data   map[string]any `json:"data,omitempty"`
+
+	// Sound is a reading of the node's sound meter (event == "sound"). The
+	// "sound_state" event answers the "sound" command: Enabled, and Seconds it
+	// stays on.
+	Sound   *sound.Reading `json:"sound,omitempty"`
+	Seconds float64        `json:"seconds,omitempty"`
 }
 
 // EventPublisher is the common interface for broadcasting events to transports.

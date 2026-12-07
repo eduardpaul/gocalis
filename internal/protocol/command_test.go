@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gocalis/internal/ai"
 	"gocalis/internal/audio"
@@ -334,5 +335,45 @@ func TestExecutorSwitchesTheWakeWord(t *testing.T) {
 	empty.Execute(ctx, Request{Action: "wake", NodeID: "all", Enabled: &off})
 	if ev := out.last(t); ev.Event != "error" {
 		t.Fatalf("all without nodes: %+v", ev)
+	}
+}
+
+func TestExecutorSwitchesTheSoundMeter(t *testing.T) {
+	b := brain.New(nil)
+	yard := &brain.NodeHandle{Node: node.NewPhysicalNode("camara-patio-trasero", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "camara-patio-trasero", Sound: config.SoundConfig{Enabled: true}}}
+	door := &brain.NodeHandle{Node: node.NewPhysicalNode("front_door", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}}
+	for _, h := range []*brain.NodeHandle{yard, door} {
+		b.RegisterNode(h.Node.NodeID, h)
+	}
+	out := &recorder{}
+	e := &Executor{Brain: b, Publisher: out}
+	ctx := context.Background()
+	off, on := false, true
+	now := time.Now().UnixMilli()
+
+	if yard.SoundOn(now) {
+		t.Fatal("off until it is asked for")
+	}
+	e.Execute(ctx, Request{Action: "sound", NodeID: "camara-patio-trasero", Enabled: &on})
+	if ev := out.last(t); ev.Event != "sound_state" || ev.Enabled == nil || !*ev.Enabled || ev.Seconds != 600 {
+		t.Fatalf("unexpected event: %+v", ev)
+	}
+	if !yard.SoundOn(now) || !yard.SoundOn(now+590_000) || yard.SoundOn(now+610_000) {
+		t.Fatal("on for the default 10 min")
+	}
+	e.Execute(ctx, Request{Action: "sound", NodeID: "camara-patio-trasero", Enabled: &on, Seconds: 30})
+	if yard.SoundOn(now + 40_000) {
+		t.Fatal("sent again, it starts over: 30 s")
+	}
+	e.Execute(ctx, Request{Action: "sound", NodeID: "camara-patio-trasero", Enabled: &off})
+	if ev := out.last(t); ev.Event != "sound_state" || *ev.Enabled || yard.SoundOn(now) {
+		t.Fatalf("off: %+v", ev)
+	}
+	e.Execute(ctx, Request{Action: "sound", NodeID: "front_door", Enabled: &on})
+	if ev := out.last(t); ev.Event != "error" || !strings.Contains(ev.Message, "no sound meter") || door.SoundOn(now) {
+		t.Fatalf("front_door: %+v", ev)
+	}
+	if err := (Request{Action: "sound", NodeID: "x", Enabled: &on, Seconds: 5 * 3600}).Validate(); err == nil {
+		t.Fatal("5 h accepted")
 	}
 }

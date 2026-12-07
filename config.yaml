@@ -232,6 +232,14 @@ nodes:
       # autowake: false
       # idle_timeout_seconds: 30
       # ready_timeout_seconds: 20
+    # Sound meter (lights that follow the music): with enabled, the "sound"
+    # command switches it on for a while; it then publishes a "sound" event
+    # every interval_ms with the mic's level, tempo and bursts (README).
+    # sound:
+    #   enabled: true
+    #   interval_ms: 250   # a multiple of 10, 50-5000
+    #   quiet_db: -50      # below this (dBFS) it is quiet
+    #   burst_db: 9        # this many dB over the last 3 s is a burst
     kws:
       enabled: true
       encoder: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"

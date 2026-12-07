@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gocalis/internal/ai"
 	"gocalis/internal/audio"
@@ -35,7 +36,26 @@ type NodeHandle struct {
 	// wakeOff: the wake word was switched off at runtime (the "wake" command).
 	// Not kept across restarts: the node starts with its configuration's.
 	wakeOff atomic.Bool
+	// soundUntil: the sound meter is on until then (unix ms; the "sound"
+	// command). Not kept across restarts.
+	soundUntil atomic.Int64
 }
+
+// SoundOn says whether the node's sound meter is on at now: configured
+// (sound.enabled) and switched on until later than now.
+func (h *NodeHandle) SoundOn(nowMs int64) bool {
+	return h.Config.Sound.Enabled && h.soundUntil.Load() > nowMs
+}
+
+// SetSound switches the node's sound meter on until untilMs, or off (0).
+func (h *NodeHandle) SetSound(untilMs int64) { h.soundUntil.Store(untilMs) }
+
+// SoundUntil is when the node's sound meter goes off (unix ms; 0: switched off).
+func (h *NodeHandle) SoundUntil() int64 { return h.soundUntil.Load() }
+
+// StopSound switches the meter off if it is still on until untilMs: not when a
+// "sound" command came in meanwhile.
+func (h *NodeHandle) StopSound(untilMs int64) bool { return h.soundUntil.CompareAndSwap(untilMs, 0) }
 
 // WakeOn says whether the node's wake word is on: configured (kws.enabled)
 // and not switched off.
@@ -54,7 +74,9 @@ type NodeInfo struct {
 	// and "call" for one somebody has to answer before anything plays on it.
 	Answer string `json:"answer"`
 	// Wake: whether its wake word is on; absent on a node without one.
-	Wake        *bool `json:"wake,omitempty"`
+	Wake *bool `json:"wake,omitempty"`
+	// Sound: whether its sound meter is on; absent on a node without one.
+	Sound       *bool `json:"sound,omitempty"`
 	Diagnostics any   `json:"diagnostics,omitempty"`
 }
 
@@ -144,12 +166,18 @@ func (b *Brain) ListNodes() []NodeInfo {
 			on := h.WakeOn()
 			wake = &on
 		}
+		var sound *bool
+		if h.Config.Sound.Enabled {
+			on := h.SoundOn(time.Now().UnixMilli())
+			sound = &on
+		}
 		infos = append(infos, NodeInfo{
 			NodeID:      h.Node.NodeID,
 			Type:        h.Node.Type,
 			State:       string(h.Node.GetState()),
 			Answer:      h.answer(),
 			Wake:        wake,
+			Sound:       sound,
 			Diagnostics: diagnostics,
 		})
 	}

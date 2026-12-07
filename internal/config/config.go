@@ -276,6 +276,17 @@ type NodeConfig struct {
 	Audio       AudioConfig       `yaml:"audio"`
 	RTCStream   RTCStreamConfig   `yaml:"rtc_stream"`
 	KWS         KWSConfig         `yaml:"kws"`
+	Sound       SoundConfig       `yaml:"sound"`
+}
+
+// SoundConfig: the node's sound meter (internal/sound), for lights that follow the music. With
+// enabled, the "sound" command switches it on for a while; it then publishes a "sound" event
+// every interval_ms with what the mic hears.
+type SoundConfig struct {
+	Enabled    bool    `yaml:"enabled"`
+	IntervalMs int     `yaml:"interval_ms"` // default 250
+	QuietDB    float64 `yaml:"quiet_db"`    // below this (dBFS) it is quiet; default -50
+	BurstDB    float64 `yaml:"burst_db"`    // this many dB over the last 3 s is a burst; default 9
 }
 
 // AudioConfig holds settings for local audio hardware.
@@ -550,6 +561,21 @@ func LoadConfig(filePath string) (*Config, error) {
 
 // validateKWS checks a wake word configuration, of a node or of the node a
 // plugin adds; owner names it in the errors.
+// validateSound checks a node's sound meter settings (zero takes the default).
+// The meter reads in whole 10 ms frames, so interval_ms is a multiple of 10.
+func validateSound(nodeID string, s SoundConfig) error {
+	if s.IntervalMs != 0 && (s.IntervalMs < 50 || s.IntervalMs > 5000 || s.IntervalMs%10 != 0) {
+		return fmt.Errorf("node %s: sound.interval_ms must be a multiple of 10 in [50,5000]", nodeID)
+	}
+	if !validNumber(s.QuietDB, -120, 0) {
+		return fmt.Errorf("node %s: sound.quiet_db must be in [-120,0] dBFS", nodeID)
+	}
+	if !validNumber(s.BurstDB, 0, 60) {
+		return fmt.Errorf("node %s: sound.burst_db must be in [0,60] dB", nodeID)
+	}
+	return nil
+}
+
 func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 	if k.Enabled {
 		if k.Encoder == "" || k.Decoder == "" || k.Joiner == "" || k.Tokens == "" || k.KeywordsFile == "" {
@@ -826,6 +852,9 @@ func (c *Config) normalizeAndValidate() error {
 			return fmt.Errorf("node %s: invalid output gain", n.NodeID)
 		}
 		if err := c.validateKWS("node "+n.NodeID, &n.KWS); err != nil {
+			return err
+		}
+		if err := validateSound(n.NodeID, n.Sound); err != nil {
 			return err
 		}
 	}
