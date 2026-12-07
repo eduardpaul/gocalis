@@ -29,8 +29,17 @@ func feedMs(c *utteranceCutter, ms int, speech bool, value float32) [][]float32 
 	return out
 }
 
+// cutterConfig is kws.asr_fallback with its defaults and the given maximum.
+func cutterConfig(maxSeconds float64) config.ASRFallbackConfig {
+	cfg := config.ASRFallbackConfig{Enabled: true, MaxSeconds: maxSeconds}
+	if err := cfg.Normalize(); err != nil {
+		panic(err)
+	}
+	return cfg
+}
+
 func TestUtteranceCutter(t *testing.T) {
-	c := newUtteranceCutter(0.7, 6)
+	c := newUtteranceCutter(cutterConfig(6))
 	if got := feedMs(c, 2000, false, 0.1); len(got) != 0 {
 		t.Fatalf("silence gave %d utterances", len(got))
 	}
@@ -44,7 +53,7 @@ func TestUtteranceCutter(t *testing.T) {
 	}
 	u := got[0]
 	// The 0.6 s before the onset (the silence chunks, 0.1), then the speech.
-	pad := wakeflow.SecondsToSamples(asrWakePrePadSeconds)
+	pad := wakeflow.SecondsToSamples(cutterConfig(6).PreRollSeconds)
 	if u[0] != 0.1 || u[pad-1] != 0.1 || u[pad] != 0.5 {
 		t.Errorf("pre-pad: u[0]=%v u[pad-1]=%v u[pad]=%v", u[0], u[pad-1], u[pad])
 	}
@@ -58,14 +67,14 @@ func TestUtteranceCutter(t *testing.T) {
 	}
 
 	// Speech that goes on: cut at the maximum, the rest starts the next one.
-	c = newUtteranceCutter(0.7, 2)
+	c = newUtteranceCutter(cutterConfig(2))
 	got = feedMs(c, 3000, true, 0.5)
 	if len(got) != 1 || len(got[0]) != wakeflow.SecondsToSamples(2) {
 		t.Fatalf("long speech: %d utterances", len(got))
 	}
 
 	// reset drops what was under way (the spotter fired, the node left idle).
-	c = newUtteranceCutter(0.7, 6)
+	c = newUtteranceCutter(cutterConfig(6))
 	feedMs(c, 1000, true, 0.5)
 	c.reset()
 	if got := feedMs(c, 1000, false, 0); len(got) != 0 {
@@ -87,7 +96,7 @@ func TestASRWakeMatch(t *testing.T) {
 		text, command string
 		ok            bool
 	}{
-		// What the recognizer wrote on the back yard camera, 2026-12-05.
+		// What a recognizer writes for a narrowband camera microphone.
 		{"Ambrosio.", "", true},
 		{"Eh, Ambrosio.", "", true},
 		{"probando a Ambrosio de horas", "de horas", true},
@@ -115,7 +124,7 @@ func asrTurn(t *testing.T, heard, command string) (*wakeTurn, *fakeAsk, *wakeEve
 	nodeCfg := config.NodeConfig{NodeID: testNode, Type: "rtc_stream"}
 	nodeCfg.KWS.Enabled = true
 	nodeCfg.KWS.AutoAsk = true
-	nodeCfg.KWS.ASRFallback = true
+	nodeCfg.KWS.ASRFallback.Enabled = true
 	sessions := session.NewRegistry()
 	var continuing atomic.Bool
 	asker := &fakeAsk{sessions: sessions, continuing: &continuing,
@@ -142,11 +151,26 @@ func asrTurn(t *testing.T, heard, command string) (*wakeTurn, *fakeAsk, *wakeEve
 func TestASRWakeCommandInTheSameUtterance(t *testing.T) {
 	turn, asker, events := asrTurn(t, "Ambrosio, qué hora es.", "qué hora es")
 	turn.run(context.Background())
-	if len(asker.calls) != 1 || asker.calls[0].Heard != "qué hora es" || asker.calls[0].Continuation != nil {
-		t.Fatalf("ask turns %+v, want one with the command heard", asker.calls)
+	if len(asker.calls) != 1 || asker.calls[0].Transcript != "qué hora es" || len(asker.calls[0].Captured) != len(turn.pre) || asker.calls[0].Continuation != nil {
+		t.Fatalf("ask turns %+v, want one with the utterance and its command in hand", asker.calls)
 	}
 	ev := events.last()
-	if ev.Event != "wake" || !ev.AutoAsk || ev.Status != "success" || ev.Text != "qué hora es" || ev.Keyword != "AMBROSIO" {
+	if ev.Event != "wake" || !ev.AutoAsk || ev.Status != "success" || ev.Text != "qué hora es" || ev.Keyword != "AMBROSIO" || ev.Detector != "recognizer" {
+		t.Fatalf("event %+v", ev)
+	}
+}
+
+// Without auto_ask nothing listens after the wake word: a command the
+// recognizer already heard with it goes out with the wake event, not lost.
+func TestASRWakeCommandWithoutAutoAsk(t *testing.T) {
+	turn, asker, events := asrTurn(t, "Ambrosio, qué hora es.", "qué hora es")
+	turn.node.KWS.AutoAsk = false
+	turn.run(context.Background())
+	if len(asker.calls) != 0 {
+		t.Fatalf("ask turns %+v, want none without auto_ask", asker.calls)
+	}
+	ev := events.last()
+	if ev.Event != "wake" || ev.AutoAsk || ev.Text != "qué hora es" || ev.Detector != "recognizer" {
 		t.Fatalf("event %+v", ev)
 	}
 }

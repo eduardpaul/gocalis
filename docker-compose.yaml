@@ -9,6 +9,8 @@ services:
       - ./config.yaml:/app/config.yaml:ro
       - ./keywords.txt:/app/keywords.txt:ro
       - ./models:/app/models
+      # What the "set" command changed, kept across restarts (state_file).
+      - ./state:/app/state
     # Host networking also carries WebRTC's negotiated UDP media ports.
     network_mode: host
     devices:

@@ -278,7 +278,7 @@ func newRigWith(t *testing.T, settings string) *rig {
 	p, err := New(pluginConfig(t, "api_id: 1\napi_hash: h\nchat: Casa\ntitle: Timbre\nring_seconds: 5\nidle_seconds: 60\nsession_file: "+session+"\n"+settings), plugin.Host{
 		ID: "telegram",
 		AddNode: func(audio audionode.AudioNode) (func(), error) {
-			return endpoints.Add("telegram", "telegram_call", audio)
+			return endpoints.Add(config.NodeConfig{NodeID: "telegram", Type: "telegram_call"}, audio)
 		},
 		Emit: func(ev plugin.Event) {
 			r.mu.Lock()
@@ -824,9 +824,11 @@ func TestRunWaitsForTheLogin(t *testing.T) {
 	b := brain.New(toneTTS{})
 	endpoints := runtime.NewEndpointsWithGate(protocol.NewMultiPublisher(), b, func() (runtime.SpeechGate, error) { return loudGate{}, nil })
 	p, err := New(pluginConfig(t, "api_id: 1\napi_hash: h\nchat: Casa\nsession_file: "+session), plugin.Host{
-		ID:      "tg",
-		AddNode: func(audio audionode.AudioNode) (func(), error) { return endpoints.Add("tg", "telegram_call", audio) },
-		Emit:    func(plugin.Event) {},
+		ID: "tg",
+		AddNode: func(audio audionode.AudioNode) (func(), error) {
+			return endpoints.Add(config.NodeConfig{NodeID: "tg", Type: "telegram_call"}, audio)
+		},
+		Emit: func(plugin.Event) {},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1047,6 +1049,74 @@ func TestStandbyRespectsAHangup(t *testing.T) {
 	r.telegram.set(func() { r.telegram.others = []person{luis} })
 	r.until("standby to join again", func() bool { return r.connections() == 2 })
 	r.until("the node to be answered", r.plugin.Answered)
+}
+
+// stay_while_occupied without standby: a call that rang stays, once answered,
+// through the end of what it rang for, and leaves when the people do. Without
+// it the same call is over when the intercom call is.
+func TestStayWhileOccupied(t *testing.T) {
+	for _, c := range []struct {
+		settings string
+		stays    bool
+	}{
+		{"stay_while_occupied: true", true},
+		{"", false},
+	} {
+		r := newRigWith(t, c.settings)
+		if err := r.engine.Connect([]string{"telegram", "door"}, 0); err != nil {
+			t.Fatal(err)
+		}
+		r.event("call_ringing")
+		r.telegram.set(func() { r.telegram.others = []person{ana} })
+		r.call("intercom_started")
+		if !r.engine.Stop("door") {
+			t.Fatal("the door is in no call")
+		}
+		r.call("intercom_ended")
+		if !c.stays {
+			if ended := r.event("call_ended"); ended.Reason != "completed" {
+				t.Fatalf("%q: unexpected ended event: %+v", c.settings, ended)
+			}
+			continue
+		}
+		time.Sleep(200 * time.Millisecond)
+		if _, ended := r.find("call_ended"); ended || !r.plugin.Answered() {
+			t.Fatalf("%q: gocalis left Ana alone after the call", c.settings)
+		}
+		// Nothing joins by itself without standby.
+		if r.telegram.lookCount() != 0 {
+			t.Fatalf("%q: looked at the voice chat from outside without standby", c.settings)
+		}
+		r.telegram.set(func() { r.telegram.others = nil })
+		if ended := r.event("call_ended"); ended.Reason != "hung_up" || ended.Data["standby"] != false {
+			t.Fatalf("%q: unexpected ended event: %+v", c.settings, ended)
+		}
+	}
+}
+
+func TestStandbyPollSeconds(t *testing.T) {
+	base := "api_id: 1\napi_hash: h\nchat: Casa\n"
+	p, err := New(pluginConfig(t, base+"standby: true\nstandby_poll_seconds: 30\n"), plugin.Host{ID: "tg"})
+	if err != nil || p.standbyEvery != 30*time.Second || !p.settings.stays() {
+		t.Fatalf("standby_poll_seconds 30: %v, %v", p, err)
+	}
+	if p, err = New(pluginConfig(t, base), plugin.Host{ID: "tg"}); err != nil || p.standbyEvery != 10*time.Second || p.settings.stays() {
+		t.Fatalf("defaults: %v, %v", p, err)
+	}
+	for _, bad := range []string{"0.5", "301"} {
+		if _, err := New(pluginConfig(t, base+"standby_poll_seconds: "+bad+"\n"), plugin.Host{ID: "tg"}); err == nil {
+			t.Errorf("standby_poll_seconds %s accepted", bad)
+		}
+	}
+}
+
+// The node declares that it does not hear itself: a voice chat sends a member
+// only the others.
+func TestNodeIsEchoFree(t *testing.T) {
+	r := newRig(t)
+	if !audionode.IsEchoFree(r.plugin) {
+		t.Fatal("the plugin's node does not declare itself echo free")
+	}
 }
 
 func (f *fakeTelegram) lookCount() int {

@@ -67,12 +67,25 @@ type Settings struct {
 	// tts, play or ask, in case another follows (the reply to an answer). An
 	// intercom call hangs up when it is over.
 	IdleSeconds float64 `yaml:"idle_seconds"`
-	// Standby makes gocalis join the group's voice chat whenever somebody of
-	// the group is in it, and stay there for as long as anybody is: the node
-	// is then answered, and with a wake word (the plugin's kws) it listens
-	// like a room. A turn or an intercom call ending does not take it out.
+	// StayWhileOccupied keeps gocalis in an answered voice chat for as long
+	// as anybody of the group is in it: the end of a turn (idle_seconds) or of
+	// an intercom call no longer takes it out, only everybody leaving, the
+	// voice chat closing or "hangup". With a wake word on the plugin's node
+	// (node.kws) whoever is there can go on giving commands, like in a room.
+	StayWhileOccupied bool `yaml:"stay_while_occupied"`
+	// Standby makes gocalis join the group's voice chat by itself, without
+	// ringing, whenever somebody of the group is in it. It implies
+	// stay_while_occupied: gocalis leaving while people are still there would
+	// only have standby join them again.
 	Standby bool `yaml:"standby"`
+	// StandbyPollSeconds is how often standby looks at the group's voice chat
+	// when Telegram does not report a change by itself. Default 10.
+	StandbyPollSeconds float64 `yaml:"standby_poll_seconds"`
 }
+
+// stays tells whether an answered call stays while anybody is in the voice
+// chat (stay_while_occupied, or standby, which implies it).
+func (s Settings) stays() bool { return s.StayWhileOccupied || s.Standby }
 
 const (
 	defaultRingSeconds = 60
@@ -80,6 +93,9 @@ const (
 	maxRingSeconds     = 240
 	defaultIdleSeconds = 15
 	maxIdleSeconds     = 300
+	// Standby looks at the voice chat this often unless the settings say.
+	defaultStandbyPollSeconds = 10
+	maxStandbyPollSeconds     = 300
 	// maxStandbyBackoff caps the wait after failed standby calls at
 	// standbyEvery << maxStandbyBackoff.
 	maxStandbyBackoff = 5
@@ -126,7 +142,7 @@ type Plugin struct {
 
 // New checks the settings and prepares the plugin.
 func New(cfg config.PluginConfig, host plugin.Host) (*Plugin, error) {
-	settings := Settings{SessionFile: "telegram.session", RingSeconds: defaultRingSeconds, IdleSeconds: defaultIdleSeconds}
+	settings := Settings{SessionFile: "telegram.session", RingSeconds: defaultRingSeconds, IdleSeconds: defaultIdleSeconds, StandbyPollSeconds: defaultStandbyPollSeconds}
 	if err := cfg.DecodeSettings(&settings); err != nil {
 		return nil, err
 	}
@@ -142,12 +158,15 @@ func New(cfg config.PluginConfig, host plugin.Host) (*Plugin, error) {
 	if settings.IdleSeconds <= 0 || settings.IdleSeconds > maxIdleSeconds {
 		return nil, fmt.Errorf("settings: idle_seconds must be in (0,%d]", maxIdleSeconds)
 	}
+	if settings.StandbyPollSeconds < 1 || settings.StandbyPollSeconds > maxStandbyPollSeconds {
+		return nil, fmt.Errorf("settings: standby_poll_seconds must be in [1,%d]", maxStandbyPollSeconds)
+	}
 	p := &Plugin{
 		host:         host,
 		settings:     settings,
 		newMedia:     func(heard sink) (media, error) { return newLink(heard) },
 		lookEvery:    3 * time.Second,
-		standbyEvery: 10 * time.Second,
+		standbyEvery: time.Duration(settings.StandbyPollSeconds * float64(time.Second)),
 		ringFor:      time.Duration(settings.RingSeconds * float64(time.Second)),
 		idleFor:      time.Duration(settings.IdleSeconds * float64(time.Second)),
 		detail:       "starting",

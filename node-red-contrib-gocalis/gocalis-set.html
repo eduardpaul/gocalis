@@ -1,0 +1,96 @@
+<script type="text/javascript">
+    RED.nodes.registerType('gocalis-set',{
+        category: 'Gocalis Voice',
+        color: '#a78bfa',
+        defaults: {
+            name: { value: "" },
+            server: { value: "", type: "gocalis-config", required: true },
+            nodeId: { value: "all" },
+            settings: { value: "", validate: function(v) {
+                if (v === undefined || String(v).trim() === "") { return true; }
+                try { const o = JSON.parse(v); return o !== null && typeof o === "object" && !Array.isArray(o); } catch (e) { return false; }
+            } }
+        },
+        inputs: 1,
+        outputs: 2,
+        outputLabels: ["command sent", "node events"],
+        icon: "font-awesome/fa-sliders",
+        label: function() {
+            return this.name || `set ${this.nodeId || "all"}`;
+        },
+        paletteLabel: "gocalis set",
+        oneditprepare: function() {
+            $("#node-input-settings").typedInput({ type: "json", types: ["json"] });
+        }
+    });
+</script>
+
+<script type="text/html" data-template-name="gocalis-set">
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+    <div class="form-row">
+        <label for="node-input-server"><i class="fa fa-server"></i> Server</label>
+        <input type="text" id="node-input-server">
+    </div>
+    <div class="form-row">
+        <label for="node-input-nodeId"><i class="fa fa-microphone"></i> Node</label>
+        <input type="text" id="node-input-nodeId" placeholder="e.g. living_room, or all">
+    </div>
+    <div class="form-row">
+        <label for="node-input-settings"><i class="fa fa-sliders"></i> Settings</label>
+        <input type="text" id="node-input-settings" placeholder='e.g. {"wake": false}' style="width: 70%;">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="gocalis-set">
+    <p>Changes settings of a Gocalis node while Gocalis runs, and reports what
+    Gocalis says about its nodes. The one setting there is today is
+    <code>wake</code>: the node's wake word, on or off. Off, a detection is
+    ignored: no reply, no chime, no event. Use it for quiet hours.</p>
+    <p>Gocalis keeps what was set by node: it can be sent before the node is
+    up, and with <code>state_file</code> in its <code>config.yaml</code> it is
+    kept across restarts.</p>
+
+    <h3>Input</h3>
+    <p>Any message sends the configured <b>Settings</b> to the configured
+    <b>Node</b> (<code>all</code>: every node that has the setting).</p>
+    <dl class="message-properties">
+        <dt class="optional">payload <span class="property-type">boolean</span></dt>
+        <dd><code>true</code> or <code>false</code> switches the wake word on or off.</dd>
+        <dt class="optional">settings <span class="property-type">object</span></dt>
+        <dd>Settings to send, on top of the configured ones, e.g.
+        <code>{"wake": false}</code>. A setting Gocalis does not know is
+        refused.</dd>
+        <dt class="optional">node_id <span class="property-type">string</span></dt>
+        <dd>The node, instead of the configured one.</dd>
+    </dl>
+
+    <h3>Outputs</h3>
+    <ol class="node-ports">
+        <li>Command sent
+            <dl class="message-properties">
+                <dt>payload <span class="property-type">object</span></dt>
+                <dd>The request as it went to Gocalis.</dd>
+            </dl>
+        </li>
+        <li>Node events, of the configured node or of all, whoever caused them
+            <dl class="message-properties">
+                <dt>event <span class="property-type">string</span></dt>
+                <dd><code>node_ready</code> (the node is up),
+                <code>node_gone</code> (it is not any more) or
+                <code>settings_changed</code> (the answer to a set).</dd>
+                <dt>node_id <span class="property-type">string</span></dt>
+                <dd>The node.</dd>
+                <dt>settings <span class="property-type">object</span></dt>
+                <dd>The node's settings now, e.g. <code>{"wake": true}</code>;
+                empty for a node without a wake word.</dd>
+                <dt>payload <span class="property-type">object</span></dt>
+                <dd>The whole event.</dd>
+            </dl>
+        </li>
+    </ol>
+    <p>A set that is refused (an unknown node, a node without a wake word)
+    comes back as an <code>error</code> event of Gocalis, not here.</p>
+</script>

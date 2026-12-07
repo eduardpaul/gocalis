@@ -156,9 +156,10 @@ func New(cfg config.PluginConfig, host Host) (Plugin, error) {
 
 // Services is what the plugins of one gocalis process share.
 type Services struct {
-	// AddNode registers a plugin's audio node under the plugin's id; typeName
-	// is the plugin type, shown as the node's.
-	AddNode func(id, typeName string, audio audionode.AudioNode) (remove func(), err error)
+	// AddNode runs a plugin's audio node as the node cfg describes: the
+	// plugin's id and type, and the settings of its "node:" block
+	// (config.PluginConfig.NodeConfig).
+	AddNode func(cfg config.NodeConfig, audio audionode.AudioNode) (remove func(), err error)
 	// Publish sends a plugin's event out on the transports.
 	Publish func(pluginID string, ev Event)
 }
@@ -192,13 +193,13 @@ type running struct {
 func Start(ctx context.Context, cfgs []config.PluginConfig, services Services) (*Manager, error) {
 	m := &Manager{plugins: make(map[string]*running)}
 	for _, cfg := range cfgs {
-		id, typeName := cfg.ID, cfg.Type
+		id, nodeCfg := cfg.ID, cfg.NodeConfig()
 		p, err := New(cfg, Host{
 			AddNode: func(audio audionode.AudioNode) (func(), error) {
 				if services.AddNode == nil {
 					return nil, fmt.Errorf("this gocalis takes no nodes from plugins")
 				}
-				return services.AddNode(id, typeName, audio)
+				return services.AddNode(nodeCfg, audio)
 			},
 			Emit: func(ev Event) { services.Publish(id, ev) },
 		})

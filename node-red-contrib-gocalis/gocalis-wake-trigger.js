@@ -35,17 +35,23 @@ module.exports = function(RED) {
                             event: "wake_detected",
                             node_id: msgNodeId,
                             keyword: message.keyword,
+                            // What heard the wake word: "spotter" or
+                            // "recognizer" (kws.asr_fallback on the server).
+                            detector: message.detector,
                             auto_ask: isAutoAsk,
                             in_call: inCall,
                             timestamp: message.timestamp
                         }
                     };
 
+                    // Without AutoAsk the event still carries a command when the
+                    // recognizer heard one in the utterance with the wake word.
+                    const heardWithWake = !isAutoAsk && typeof message.text === "string" && message.text !== "";
                     let commandMsg = null;
-                    if (isAutoAsk) {
+                    if (isAutoAsk || heardWithWake) {
                         commandMsg = {
                             topic: "gocalis/command",
-                            status: message.status,
+                            status: message.status || "success",
                             transcription: message.text,
                             speaker: message.speaker,
                             node_id: msgNodeId,
@@ -54,7 +60,7 @@ module.exports = function(RED) {
                                 event: "command_received",
                                 node_id: msgNodeId,
                                 in_call: inCall,
-                                status: message.status,
+                                status: message.status || "success",
                                 transcription: message.text,
                                 speaker: message.speaker,
                                 recording: message.recording,

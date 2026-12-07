@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"strings"
+	"sort"
 	"sync"
 	"time"
 
@@ -34,13 +34,15 @@ type Config struct {
 
 // Client wraps a Paho MQTT connection and routes commands through the shared Executor.
 //
-// Besides the events it keeps two retained topics for clients that come and go
-// (an app): <prefix>/status, "online" or "offline" (the broker publishes
-// "offline" when gocalis goes away without saying so), and
-// <prefix>/state/intercom, the calls in progress ({"calls": [...]}), republished
-// whenever an intercom event changes them, and <prefix>/state/wake, whether
-// each node's wake word is on ({"living_room": true}), on connect, as each node
-// comes up and on every "wake" command; emptied when gocalis closes.
+// Besides the events it keeps retained topics for clients that come and go
+// (an app, an automation that starts after gocalis): <prefix>/status, "online"
+// or "offline" (the broker publishes "offline" when gocalis goes away without
+// saying so), and one <prefix>/state/<key> per retained state of the executor
+// (protocol.Executor.State): state/intercom, the calls in progress
+// ({"calls": [...]}), and state/node/<id>, each node ({"node_id", "ready",
+// "settings"}). A state is published on connect and whenever an event says it
+// changed (protocol.Response.StateKey), and left as the executor's offline
+// value when gocalis closes: no calls, and no retained message for a node.
 type Client struct {
 	tasks     *taskgroup.Group
 	closeOnce sync.Once
@@ -48,12 +50,11 @@ type Client struct {
 	client    paho.Client
 	executor  *protocol.Executor
 
-	// stateDirty asks the state loop to republish the intercom state.
+	// The states to publish again, and the state loop's cue to do it.
+	dirtyMu    sync.Mutex
+	dirty      map[string]bool
 	stateDirty chan struct{}
 }
-
-// noCalls is the intercom state when there is no call.
-var noCalls = []byte(`{"calls":[]}`)
 
 // NewClient creates an MQTT client bound to the given executor.
 func NewClient(ctx context.Context, cfg Config, executor *protocol.Executor) (*Client, error) {
@@ -67,7 +68,7 @@ func NewClient(ctx context.Context, cfg Config, executor *protocol.Executor) (*C
 		cfg.ClientID = fmt.Sprintf("gocalis-%d", time.Now().Unix())
 	}
 
-	c := &Client{cfg: cfg, executor: executor, tasks: taskgroup.New(ctx, 64), stateDirty: make(chan struct{}, 1)}
+	c := &Client{cfg: cfg, executor: executor, tasks: taskgroup.New(ctx, 64), dirty: map[string]bool{}, stateDirty: make(chan struct{}, 1)}
 	if err := c.tasks.Go(c.publishStates); err != nil {
 		return nil, err
 	}
@@ -81,10 +82,10 @@ func NewClient(ctx context.Context, cfg Config, executor *protocol.Executor) (*C
 		SetConnectRetryInterval(5 * time.Second).
 		SetOnConnectHandler(func(client paho.Client) {
 			client.Publish(c.statusTopic(), c.cfg.QoS, true, "online")
-			c.markState()
+			c.markState(c.executor.StateKeys()...)
 			_ = c.tasks.Go(func(ctx context.Context) {
 				topics := map[string]byte{}
-				for _, action := range []string{"tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "wake"} {
+				for _, action := range protocol.Actions() {
 					topics[c.cmdTopic(action)] = c.cfg.QoS
 				}
 				token := client.SubscribeMultiple(topics, c.onMessage)
@@ -135,8 +136,8 @@ func (c *Client) Publish(event protocol.Response) {
 		return
 	}
 
-	if strings.HasPrefix(event.Event, "intercom_") || event.Event == "wake_state" {
-		c.markState()
+	if event.StateKey != "" {
+		c.markState(event.StateKey)
 	}
 	topic := c.eventTopic(event.Event)
 	if err := c.tasks.Go(func(parent context.Context) {
@@ -156,31 +157,37 @@ func (c *Client) Publish(event protocol.Response) {
 	}
 }
 
-// Close disconnects from the broker, saying that gocalis is offline, that it
-// has no call any more and no node whose wake word it switches.
+// Close disconnects from the broker, saying that gocalis is offline and
+// leaving each retained state as it is with gocalis gone.
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		c.tasks.Close()
 		if c.client.IsConnected() {
-			c.client.Publish(c.stateTopic("intercom"), c.cfg.QoS, true, noCalls).WaitTimeout(time.Second)
-			c.client.Publish(c.stateTopic("wake"), c.cfg.QoS, true, "{}").WaitTimeout(time.Second)
+			for _, key := range c.executor.StateKeys() {
+				c.client.Publish(c.stateTopic(key), c.cfg.QoS, true, statePayload(c.executor.OfflineState(key))).WaitTimeout(time.Second)
+			}
 			c.client.Publish(c.statusTopic(), c.cfg.QoS, true, "offline").WaitTimeout(time.Second)
 		}
 		c.client.Disconnect(250)
 	})
 }
 
-// markState asks for the intercom state to be republished.
-func (c *Client) markState() {
+// markState asks for these retained states to be published again.
+func (c *Client) markState(keys ...string) {
+	c.dirtyMu.Lock()
+	for _, key := range keys {
+		c.dirty[key] = true
+	}
+	c.dirtyMu.Unlock()
 	select {
 	case c.stateDirty <- struct{}{}:
 	default:
 	}
 }
 
-// publishStates republishes the intercom state, retained, each time it is
-// asked to. A single loop does it, reading the state when it publishes, so the
-// last state published is always the latest one.
+// publishStates republishes the retained states it is asked to. A single loop
+// does it, reading each state when it publishes, so the last value published
+// is always the latest one.
 func (c *Client) publishStates(ctx context.Context) {
 	for {
 		select {
@@ -189,45 +196,52 @@ func (c *Client) publishStates(ctx context.Context) {
 		case <-c.stateDirty:
 		}
 		if !c.client.IsConnected() {
-			continue // the connect handler asks again
+			continue // the connect handler asks again, for every state
 		}
-		payload := noCalls
-		if c.executor != nil && c.executor.IntercomEngine != nil {
-			data, err := json.Marshal(map[string]any{"calls": c.executor.IntercomEngine.Calls()})
-			if err != nil {
-				log.Printf("[MQTT] intercom state: %v", err)
+		for _, key := range c.takeDirty() {
+			value, ok := c.executor.State(key)
+			if !ok {
 				continue
 			}
-			payload = data
-		}
-		token := c.client.Publish(c.stateTopic("intercom"), c.cfg.QoS, true, payload)
-		select {
-		case <-ctx.Done():
-			return
-		case <-token.Done():
-		}
-		if err := token.Error(); err != nil {
-			log.Printf("[MQTT] publish intercom state: %v", err)
-		}
-		if c.executor != nil && c.executor.Brain != nil {
-			wake := map[string]bool{}
-			for _, n := range c.executor.Brain.ListNodes() {
-				if n.Wake != nil {
-					wake[n.NodeID] = *n.Wake
-				}
-			}
-			data, _ := json.Marshal(wake)
-			token := c.client.Publish(c.stateTopic("wake"), c.cfg.QoS, true, data)
+			token := c.client.Publish(c.stateTopic(key), c.cfg.QoS, true, statePayload(value))
 			select {
 			case <-ctx.Done():
 				return
 			case <-token.Done():
 			}
 			if err := token.Error(); err != nil {
-				log.Printf("[MQTT] publish wake state: %v", err)
+				log.Printf("[MQTT] publish state %s: %v", key, err)
 			}
 		}
 	}
+}
+
+// takeDirty returns the states asked for since the last call, sorted, and
+// forgets them.
+func (c *Client) takeDirty() []string {
+	c.dirtyMu.Lock()
+	defer c.dirtyMu.Unlock()
+	keys := make([]string, 0, len(c.dirty))
+	for key := range c.dirty {
+		keys = append(keys, key)
+	}
+	clear(c.dirty)
+	sort.Strings(keys)
+	return keys
+}
+
+// statePayload is a state's value as a retained message: its JSON, or nothing
+// at all for nil, which takes the retained message away.
+func statePayload(value any) []byte {
+	if value == nil {
+		return nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		log.Printf("[MQTT] state: %v", err)
+		return nil
+	}
+	return data
 }
 
 func (c *Client) onMessage(_ paho.Client, msg paho.Message) {

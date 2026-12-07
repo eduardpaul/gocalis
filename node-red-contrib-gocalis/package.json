@@ -1,6 +1,6 @@
 {
   "name": "node-red-contrib-gocalis",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Node-RED palette nodes for Gocalis Voice Assistant I/O Engine",
   "main": "none",
   "node-red": {
@@ -11,6 +11,7 @@
       "gocalis-ask": "gocalis-ask.js",
       "gocalis-intercom": "gocalis-intercom.js",
       "gocalis-plugin": "gocalis-plugin.js",
+      "gocalis-set": "gocalis-set.js",
       "gocalis-wake-trigger": "gocalis-wake-trigger.js",
       "gocalis-stt": "gocalis-stt.js",
       "gocalis-tts": "gocalis-tts.js"

@@ -16,8 +16,8 @@ import (
 	"gocalis/internal/protocol"
 )
 
-// A plugin's node with a wake word (the plugin's kws) is run like a configured
-// node on the plugin's transport: "Hey Ambrosio, ..." said into it is a wake
+// A plugin's node with a wake word (the kws of the plugin's node block) is run
+// like a configured node on the plugin's transport: "Hey Ambrosio, ..." said into it is a wake
 // for the plugin's id, and taking the node out stops it.
 func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 	models, corpus, clips := loadCorpus(t)
@@ -36,7 +36,7 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 	}
 	kws, global, asr := wakeModels(t, models, config.KWSConfig{OneBreath: true, WakeInCall: true,
 		Verify: config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"AMBROSIO": {"hey ambrosio", "ambrosio"}}}}, string(keywords))
-	global.Plugins = []config.PluginConfig{{ID: "tg", Type: "telegram_call", KWS: kws}}
+	plugin := config.PluginConfig{ID: "tg", Type: "telegram_call", Node: config.NodeSettings{KWS: kws}}
 
 	events := &eventLog{ch: make(chan protocol.Response, 8)}
 	b := brain.New(&recordingTTS{})
@@ -44,7 +44,7 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 	defer cancel()
 	endpoints := NewEndpoints(ctx, global, events, b, ask.NewEngine(b, asr, nil, config.SpeakerIDConfig{}), 1)
 	stub := &audionode.Stub{}
-	remove, err := endpoints.Add("tg", "telegram_call", stub)
+	remove, err := endpoints.Add(plugin.NodeConfig(), echoFreeStub{stub})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -61,13 +61,16 @@ type Config struct {
 	Continuation *session.Session
 	Preroll      []float32
 
-	// Heard, when set, is a command already captured and transcribed: the
-	// recognizer found it with the wake word in one utterance
-	// (kws.asr_fallback), and Preroll is that utterance. The ask takes the
-	// node and plays the stop chime, as after listening, and returns Heard
-	// and Preroll as what it heard: no prompt, no listening, no recognizer
-	// run. Not with Continuation or InCall.
-	Heard string
+	// Captured, when set, is an utterance already in hand (the recognizer
+	// found the wake word and a command in it, kws.asr_fallback): the ask
+	// takes the node and plays the stop chime, as after listening, and goes
+	// on from there as with speech it captured itself (the recording, speaker
+	// verification, the result): no prompt, no start chime, no listening.
+	// Transcript, when set too, is what the caller wants reported as said
+	// (the command without the wake phrase) and saves the recognizer's run.
+	// Not with Continuation or InCall.
+	Captured   []float32
+	Transcript string
 }
 
 // Result is the outcome of an ask session.
@@ -171,22 +174,6 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	defer handle.Node.SetState(node.StateIdle)
 	handle.Node.SetState(node.StateProcessing)
 
-	if cfg.Heard != "" {
-		// The command is in hand: only the end of listening is left to say.
-		e.playChime(ctx, turn, chimeStop)
-		if err := handle.Recorder.Save(cfg.Preroll); err != nil {
-			log.Printf("[Ask:%s] recording: %v", cfg.NodeID, err)
-		}
-		return Result{
-			ContextID:     cfg.ContextID,
-			NodeID:        cfg.NodeID,
-			Status:        "success",
-			Transcription: cfg.Heard,
-			Audio:         cfg.Preroll,
-			SampleRate:    16000,
-		}
-	}
-
 	var sess *session.Session
 	if cfg.Continuation != nil {
 		sess = cfg.Continuation
@@ -197,128 +184,133 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	}
 	continuing := cfg.Continuation != nil
 
-	// Phase 1: Speak the prompt, allowing barge-in to cancel playback.
-	barged := false
-	startChimeSpoken := false
-	if strings.TrimSpace(cfg.TTSText) != "" && !continuing {
-		promptCtx, cancelPrompt := context.WithCancel(ctx)
-		defer cancelPrompt()
-		synthesisAt := time.Now()
-		prompt, err := e.Brain.SynthesisStream(promptCtx, cfg.TTSText, cfg.Priority)
-		timings["prompt_synthesis"] = time.Since(synthesisAt)
-		if err != nil {
-			return Result{
-				ContextID:    cfg.ContextID,
-				NodeID:       cfg.NodeID,
-				Status:       "error",
-				ErrorMessage: err.Error(),
+	timeout, postSpeechSilence := listenWindow(cfg, handle)
+	// An utterance in hand (cfg.Captured) is what the turn heard: there is
+	// nothing to prompt or listen for, only its end to announce.
+	captured := cfg.Captured
+	if len(cfg.Captured) == 0 {
+		// Phase 1: Speak the prompt, allowing barge-in to cancel playback.
+		barged := false
+		startChimeSpoken := false
+		if strings.TrimSpace(cfg.TTSText) != "" && !continuing {
+			promptCtx, cancelPrompt := context.WithCancel(ctx)
+			defer cancelPrompt()
+			synthesisAt := time.Now()
+			prompt, err := e.Brain.SynthesisStream(promptCtx, cfg.TTSText, cfg.Priority)
+			timings["prompt_synthesis"] = time.Since(synthesisAt)
+			if err != nil {
+				return Result{
+					ContextID:    cfg.ContextID,
+					NodeID:       cfg.NodeID,
+					Status:       "error",
+					ErrorMessage: err.Error(),
+				}
+			}
+
+			// Stream the prompt, then append the listening chime in the same route.
+			if prompt.SampleRate() > 0 {
+				sampleRate := prompt.SampleRate()
+				var samples []int16
+				padForRTC := handle.Config.Type == "rtc_stream"
+				// Concatenate the "start listening" chime onto the prompt so both play
+				// in a single, gapless transmission. Playing the chime as a separate
+				// call would trigger another route-assert + buffer/drain cycle, leaving
+				// an audible silence between the end of the prompt and the chime.
+				if padForRTC {
+					// Doorbell backchannels can clip packet edges; add a tiny guard silence
+					// before the chime and at utterance tail so the prompt ending and chime
+					// are not cut off by transcode/jitter-buffer timing.
+					samples = append(samples, silencePCMAt(sampleRate, 80)...)
+				}
+				samples = append(samples, renderChimeAt(chimeStart, sampleRate)...)
+				if padForRTC {
+					samples = append(samples, silencePCMAt(sampleRate, 180)...)
+				}
+				startChimeSpoken = true
+
+				source := &promptSource{prompt: prompt, tail: audionode.NewSliceSource(samples, sampleRate)}
+				bargeDone := make(chan struct{})
+				bargeCh := (<-chan struct{})(nil)
+				if cfg.BargeIn {
+					bargeCh = sess.ArmBargeIn()
+					go func() {
+						defer close(bargeDone)
+						select {
+						case <-bargeCh:
+							handle.Node.SetState(node.StateListening)
+							cancelPrompt()
+						case <-promptCtx.Done():
+						}
+					}()
+				} else {
+					close(bargeDone)
+				}
+
+				// Drive the state machine explicitly: idle -> speaking. The prompt
+				// (with the appended start chime) is played state-neutrally so it
+				// does not emit its own PROCESSING/SPEAKING/IDLE churn — the flow
+				// transitions straight to LISTENING next.
+				handle.Node.SetState(node.StateSpeaking)
+				playbackAt := time.Now()
+				err := turn.PlayStream(promptCtx, source)
+				timings["prompt_playback"] = time.Since(playbackAt)
+				cancelPrompt()
+				<-bargeDone
+				barged = sess.DisarmBargeIn()
+				if ctx.Err() != nil {
+					return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: ctx.Err().Error()}
+				}
+				if err != nil && !(barged && errors.Is(err, context.Canceled)) {
+					return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
+				}
 			}
 		}
 
-		// Stream the prompt, then append the listening chime in the same route.
-		if prompt.SampleRate() > 0 {
-			sampleRate := prompt.SampleRate()
-			var samples []int16
-			padForRTC := handle.Config.Type == "rtc_stream"
-			// Concatenate the "start listening" chime onto the prompt so both play
-			// in a single, gapless transmission. Playing the chime as a separate
-			// call would trigger another route-assert + buffer/drain cycle, leaving
-			// an audible silence between the end of the prompt and the chime.
-			if padForRTC {
-				// Doorbell backchannels can clip packet edges; add a tiny guard silence
-				// before the chime and at utterance tail so the prompt ending and chime
-				// are not cut off by transcode/jitter-buffer timing.
-				samples = append(samples, silencePCMAt(sampleRate, 80)...)
+		// Announce the start of listening with a chime on every device. Skip it when
+		// the user barged in — they are already speaking. When a prompt played, the
+		// chime was already appended to it (gapless), so only play it standalone here
+		// when there was no prompt. After the chime, let its tail (and any lingering
+		// prompt tail) clear in half-duplex before capture so the mic does not
+		// re-capture our own audio as speech.
+		if !barged && !continuing {
+			if !startChimeSpoken {
+				handle.Node.SetState(node.StateSpeaking)
+				e.playChime(ctx, turn, chimeStart)
 			}
-			samples = append(samples, renderChimeAt(chimeStart, sampleRate)...)
-			if padForRTC {
-				samples = append(samples, silencePCMAt(sampleRate, 180)...)
+			if cfg.CaptureDelaySeconds > 0 {
+				select {
+				case <-time.After(time.Duration(cfg.CaptureDelaySeconds * float64(time.Second))):
+				case <-ctx.Done():
+				}
 			}
-			startChimeSpoken = true
+		}
 
-			source := &promptSource{prompt: prompt, tail: audionode.NewSliceSource(samples, sampleRate)}
-			bargeDone := make(chan struct{})
-			bargeCh := (<-chan struct{})(nil)
-			if cfg.BargeIn {
-				bargeCh = sess.ArmBargeIn()
-				go func() {
-					defer close(bargeDone)
-					select {
-					case <-bargeCh:
-						handle.Node.SetState(node.StateListening)
-						cancelPrompt()
-					case <-promptCtx.Done():
-					}
-				}()
-			} else {
-				close(bargeDone)
+		// Phase 2: Capture user response until VAD timeout or post-speech silence.
+		sess.ToListening()
+		if !barged && !continuing {
+			if reset, ok := handle.Audio.(interface{ ResetCapture() }); ok {
+				reset.ResetCapture()
 			}
+			sess.StartCapture()
+		}
+		handle.Node.SetState(node.StateListening)
 
-			// Drive the state machine explicitly: idle -> speaking. The prompt
-			// (with the appended start chime) is played state-neutrally so it
-			// does not emit its own PROCESSING/SPEAKING/IDLE churn — the flow
-			// transitions straight to LISTENING next.
-			handle.Node.SetState(node.StateSpeaking)
-			playbackAt := time.Now()
-			err := turn.PlayStream(promptCtx, source)
-			timings["prompt_playback"] = time.Since(playbackAt)
-			cancelPrompt()
-			<-bargeDone
-			barged = sess.DisarmBargeIn()
-			if ctx.Err() != nil {
+		timings["capture_open_offset"] = time.Since(startedAt)
+		captureAt := time.Now()
+		waitForEndpoint(ctx, sess, timeout, postSpeechSilence)
+
+		captured = sess.StopCapture()
+		timings["capture"] = time.Since(captureAt)
+		if continuing && len(captured) > 0 {
+			captured = withPreroll(cfg.Preroll, captured)
+		}
+		if ctx.Err() != nil {
+			if !turn.HungUp() || len(captured) == 0 {
 				return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: ctx.Err().Error()}
 			}
-			if err != nil && !(barged && errors.Is(err, context.Canceled)) {
-				return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
-			}
+			// They gave their answer and hung up: it still counts.
+			ctx = requestCtx
 		}
-	}
-
-	// Announce the start of listening with a chime on every device. Skip it when
-	// the user barged in — they are already speaking. When a prompt played, the
-	// chime was already appended to it (gapless), so only play it standalone here
-	// when there was no prompt. After the chime, let its tail (and any lingering
-	// prompt tail) clear in half-duplex before capture so the mic does not
-	// re-capture our own audio as speech.
-	if !barged && !continuing {
-		if !startChimeSpoken {
-			handle.Node.SetState(node.StateSpeaking)
-			e.playChime(ctx, turn, chimeStart)
-		}
-		if cfg.CaptureDelaySeconds > 0 {
-			select {
-			case <-time.After(time.Duration(cfg.CaptureDelaySeconds * float64(time.Second))):
-			case <-ctx.Done():
-			}
-		}
-	}
-
-	// Phase 2: Capture user response until VAD timeout or post-speech silence.
-	sess.ToListening()
-	if !barged && !continuing {
-		if reset, ok := handle.Audio.(interface{ ResetCapture() }); ok {
-			reset.ResetCapture()
-		}
-		sess.StartCapture()
-	}
-	handle.Node.SetState(node.StateListening)
-
-	timings["capture_open_offset"] = time.Since(startedAt)
-	captureAt := time.Now()
-	timeout, postSpeechSilence := listenWindow(cfg, handle)
-	waitForEndpoint(ctx, sess, timeout, postSpeechSilence)
-
-	captured := sess.StopCapture()
-	timings["capture"] = time.Since(captureAt)
-	if continuing && len(captured) > 0 {
-		captured = withPreroll(cfg.Preroll, captured)
-	}
-	if ctx.Err() != nil {
-		if !turn.HungUp() || len(captured) == 0 {
-			return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: ctx.Err().Error()}
-		}
-		// They gave their answer and hung up: it still counts.
-		ctx = requestCtx
 	}
 	// Announce the end of listening with a chime on every device.
 	e.playChime(ctx, turn, chimeStop)
@@ -334,14 +326,26 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	}
 
 	asrAt := time.Now()
-	transcription, err := e.transcribe(ctx, cfg, handle, captured)
+	var transcription string
+	var asrErr error
+	if len(cfg.Captured) > 0 && cfg.Transcript != "" {
+		transcription = cfg.Transcript
+		if err := handle.Recorder.Save(captured); err != nil {
+			log.Printf("[Ask:%s] recording: %v", cfg.NodeID, err)
+		}
+	} else {
+		var err error
+		if transcription, err = e.transcribe(ctx, cfg, handle, captured); err != nil {
+			asrErr = err
+		}
+	}
 	timings["asr_total"] = time.Since(asrAt)
-	if err != nil {
+	if asrErr != nil {
 		return Result{
 			ContextID:    cfg.ContextID,
 			NodeID:       cfg.NodeID,
 			Status:       "error",
-			ErrorMessage: "ASR failed: " + err.Error(),
+			ErrorMessage: "ASR failed: " + asrErr.Error(),
 		}
 	}
 
@@ -702,8 +706,14 @@ func (c Config) Validate() error {
 	if len(c.TTSText) > ai.MaxTextBytes {
 		return fmt.Errorf("prompt exceeds %d bytes", ai.MaxTextBytes)
 	}
-	if c.Heard != "" && (c.Continuation != nil || c.InCall) {
-		return fmt.Errorf("a command already heard is not with a continuation or in a call")
+	if len(c.Captured) > 0 && (c.Continuation != nil || c.InCall) {
+		return fmt.Errorf("an utterance already captured is not with a continuation or in a call")
+	}
+	if c.Transcript != "" && len(c.Captured) == 0 {
+		return fmt.Errorf("a transcript needs the utterance it is of")
+	}
+	if len(c.Transcript) > ai.MaxTextBytes {
+		return fmt.Errorf("transcript exceeds %d bytes", ai.MaxTextBytes)
 	}
 	for _, d := range []struct{ value, max float64 }{{c.VADTimeoutSeconds, ai.MaxAudioSeconds}, {c.CaptureDelaySeconds, 20}, {c.PostSpeechSilenceSeconds, 20}} {
 		if math.IsNaN(d.value) || math.IsInf(d.value, 0) || d.value < 0 || d.value > d.max {

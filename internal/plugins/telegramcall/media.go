@@ -19,6 +19,7 @@ import (
 	opus "gopkg.in/hraban/opus.v2"
 
 	"gocalis/internal/intercom"
+	"gocalis/internal/logx"
 )
 
 const (
@@ -180,7 +181,7 @@ func newLink(heard sink) (*link, error) {
 		}
 	})
 	pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		log.Printf("[Telegram media] SSRC %d: hearing SSRC %d (%s, payload type %d)\n", l.ssrc, remote.SSRC(), remote.Codec().MimeType, remote.PayloadType())
+		logx.Debugf("[Telegram media] SSRC %d: hearing SSRC %d (%s, payload type %d)\n", l.ssrc, remote.SSRC(), remote.Codec().MimeType, remote.PayloadType())
 		if !strings.EqualFold(remote.Codec().MimeType, webrtc.MimeTypeOpus) {
 			return
 		}
@@ -346,12 +347,12 @@ func (l *link) receive(remote *webrtc.TrackRemote) {
 		return
 	}
 	pcm := make([]int16, pcmRate*120/1000) // the longest Opus packet
-	// What a stream brought, for the log: whether a speaker is heard at all
-	// is otherwise invisible.
+	// What a stream brought, for the debug log (log_level: debug): whether a
+	// speaker is heard at all is otherwise invisible.
 	var packets, empty, failed, frames int
 	var peak int16
 	defer func() {
-		log.Printf("[Telegram media] SSRC %d: SSRC %d ended: %d packets (%d empty, %d undecodable), peak %d\n", l.ssrc, source, packets, empty, failed, peak)
+		logx.Debugf("[Telegram media] SSRC %d: SSRC %d ended: %d packets (%d empty, %d undecodable), peak %d\n", l.ssrc, source, packets, empty, failed, peak)
 	}()
 	for {
 		packet, _, err := remote.ReadRTP()
@@ -374,7 +375,7 @@ func (l *link) receive(remote *webrtc.TrackRemote) {
 			peak = max(peak, v, -max(v, -32767))
 		}
 		if frames++; frames == 1 || frames%1500 == 0 {
-			log.Printf("[Telegram media] SSRC %d: SSRC %d: %d frames, peak so far %d\n", l.ssrc, source, frames, peak)
+			logx.Debugf("[Telegram media] SSRC %d: SSRC %d: %d frames, peak so far %d\n", l.ssrc, source, frames, peak)
 		}
 		l.heard.push(source, append([]int16(nil), pcm[:n]...))
 	}

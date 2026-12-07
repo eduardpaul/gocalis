@@ -17,7 +17,13 @@ import (
 var (
 	_ audionode.AudioNode = (*Plugin)(nil)
 	_ audionode.Callee    = (*Plugin)(nil)
+	_ audionode.EchoFree  = (*Plugin)(nil)
 )
+
+// EchoFree implements audionode.EchoFree: a voice chat sends each member the
+// others only, never what the member itself sends, so what the node captures
+// carries nothing of what gocalis plays on it.
+func (p *Plugin) EchoFree() bool { return true }
 
 // Answered implements audionode.Callee: somebody of the group is in the voice
 // chat with gocalis.
@@ -89,16 +95,18 @@ func (p *Plugin) newCall(prev *call) *call {
 }
 
 // unuse counts a turn out of the call: it gave up waiting, or its hold of the
-// line is over. With hangUp gocalis leaves now. Otherwise a ringing call nobody
-// waits for any more is dropped, and an answered one stays for the idle time in
-// case another turn follows.
+// line is over. With stay_while_occupied (or standby) an answered call stays
+// whatever the turn: the people in the voice chat end it. Otherwise, with
+// hangUp gocalis leaves now, a ringing call nobody waits for any more is
+// dropped, and an answered one stays for the idle time in case another turn
+// follows.
 func (p *Plugin) unuse(c *call, hangUp bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c.users--
 	switch {
-	case p.settings.Standby && c.isAnswered():
-		// Standby: gocalis stays while anybody of the group is there.
+	case p.settings.stays() && c.isAnswered():
+		// gocalis stays while anybody of the group is there.
 	case hangUp:
 		c.stop(errDone)
 	case c.users > 0 || c.over():

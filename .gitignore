@@ -50,3 +50,6 @@ models/*
 # tools/wakeeval output
 wakeeval-corpus/
 wakeeval-*.jsonl
+
+# What the "set" command changed (state_file), per installation.
+/state/

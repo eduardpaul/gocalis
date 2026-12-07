@@ -9,24 +9,12 @@ import (
 	"gocalis/internal/wakeflow"
 )
 
-// kws.asr_fallback: the recognizer as a second spotter. The keyword spotter
-// is an English model on 16 kHz audio; on a narrowband microphone (a Tapo
-// camera's 8 kHz G.711) it misses most wake words, while the recognizer, in
-// the household's language, still writes them (2026-12-05, the back yard
-// camera: the spotter fired on 3 of some 10 "Ambrosio"s, the recognizer wrote
-// it in 7 of the 8 utterances). So every
-// utterance the node hears while idle with its wake word on, that the spotter
-// did not fire on, is transcribed and judged like the second opinion judges a
-// detection.
-
-// Utterance cutting: how much audio before the VAD's onset an utterance keeps
-// (the VAD reports speech about 0.25 s in, MinSpeechDuration, and the wake
-// word's first syllable must not be lost), and the least speech worth a
-// recognizer run (a door, a cough).
-const (
-	asrWakePrePadSeconds    = 0.6
-	asrWakeMinSpeechSeconds = 0.3
-)
+// kws.asr_fallback: the recognizer as a second spotter. A keyword spotter
+// trained on wideband audio in another language misses most wake words on a
+// narrowband microphone (a camera's 8 kHz G.711), while the recognizer, in the
+// language spoken, still writes them. So every utterance the node hears while
+// idle with its wake word on, that the spotter did not fire on, is transcribed
+// and judged like the second opinion judges a detection.
 
 // utteranceCutter cuts the node's idle audio into utterances by the VAD's
 // verdict on each chunk. It runs on the audio path only.
@@ -43,14 +31,16 @@ type utteranceCutter struct {
 	speech int // samples the VAD called speech, inside an utterance
 }
 
-func newUtteranceCutter(endSilenceSeconds, maxSeconds float64) *utteranceCutter {
-	prePad := wakeflow.SecondsToSamples(asrWakePrePadSeconds)
+// newUtteranceCutter cuts as cfg says (kws.asr_fallback, with its defaults
+// filled in).
+func newUtteranceCutter(cfg config.ASRFallbackConfig) *utteranceCutter {
+	prePad := wakeflow.SecondsToSamples(cfg.PreRollSeconds)
 	return &utteranceCutter{
 		pre:        audio.NewRing(prePad + wakeflow.SecondsToSamples(0.1)),
 		prePad:     prePad,
-		endSilence: wakeflow.SecondsToSamples(endSilenceSeconds),
-		maxLen:     wakeflow.SecondsToSamples(maxSeconds),
-		minSpeech:  wakeflow.SecondsToSamples(asrWakeMinSpeechSeconds),
+		endSilence: wakeflow.SecondsToSamples(cfg.EndSilenceSeconds),
+		maxLen:     wakeflow.SecondsToSamples(cfg.MaxSeconds),
+		minSpeech:  wakeflow.SecondsToSamples(cfg.MinSpeechSeconds),
 	}
 }
 
