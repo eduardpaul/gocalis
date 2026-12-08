@@ -425,6 +425,9 @@ func TestAudioLevel(t *testing.T) {
 // that what it says next is played from its first word; silence is not marked
 // as voice.
 func TestLinkSendsSilenceWhenIdle(t *testing.T) {
+	old := primeFor
+	primeFor = 0
+	t.Cleanup(func() { primeFor = old })
 	sfu := newFakeSFU(t)
 	l, err := newLink(&collector{})
 	if err != nil {
@@ -454,5 +457,54 @@ func TestLinkSendsSilenceWhenIdle(t *testing.T) {
 	}
 	if voiced != 0 {
 		t.Fatalf("%d silent packets were marked as voice", voiced)
+	}
+}
+
+// Right after it connects the link sends faint noise marked as voice, so the
+// phones set up gocalis's playback before its first sound; then silence.
+func TestLinkPrimesThePhonesThenGoesSilent(t *testing.T) {
+	old := primeFor
+	primeFor = 500 * time.Millisecond
+	t.Cleanup(func() { primeFor = old })
+	sfu := newFakeSFU(t)
+	l, err := newLink(&collector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.close()
+	payload, err := l.joinPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.connect(sfu.join(payload)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-l.up:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the transport did not connect")
+	}
+	time.Sleep(450 * time.Millisecond)
+	sfu.mu.Lock()
+	primed, voiced := len(sfu.heard), sfu.voiced
+	var peak int16
+	for _, v := range sfu.heard {
+		peak = max(peak, v, -max(v, -32767))
+	}
+	sfu.mu.Unlock()
+	// most of 20 frames, every one of them voice, and faint
+	if voiced < 12 || primed < 12*frameSamples {
+		t.Fatalf("primed with %d voiced packets (%d samples), want a steady stream", voiced, primed)
+	}
+	if peak > 200 {
+		t.Fatalf("the priming noise peaks at %d: audible", peak)
+	}
+
+	time.Sleep(time.Second)
+	sfu.mu.Lock()
+	after := sfu.voiced
+	sfu.mu.Unlock()
+	if after > voiced+2 {
+		t.Fatalf("%d more voiced packets after the priming", after-voiced)
 	}
 }
