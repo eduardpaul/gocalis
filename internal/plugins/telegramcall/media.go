@@ -40,7 +40,19 @@ const (
 	// goes out: a little over two frames, so that one sent late by what
 	// plays does not get silence pushed in front of it.
 	fillAfter = 45 * time.Millisecond
+	// primeAmp is the peak of the faint noise the fillers carry while the
+	// link is primed: about -62 dBFS, below hearing on a phone but above
+	// silentLevel, so it counts as voice.
+	primeAmp = 45
 )
+
+// primeFor is how long after the transport connects the fillers carry faint
+// noise instead of silence. A phone sets up gocalis's playback only once it
+// hears voice from it, and that takes about a second: without this the first
+// sound after gocalis joins a voice chat (a stop chime after a command said
+// in one breath) is lost. Seen 2026-12-08 with standby joining; silent
+// fillers alone did not do it.
+var primeFor = 2 * time.Second
 
 // sink takes the audio heard from the voice chat, one stream per speaker.
 type sink interface {
@@ -319,20 +331,34 @@ func (l *link) sendLocked(pcm []int16, filler bool) error {
 // until the transport is down, as a member with an open microphone does.
 // Telegram's apps set up a speaker's playback when its packets arrive, so
 // without them the first second of whatever gocalis says after a silence is
-// lost.
+// lost. For primeFor after it starts the frame is faint noise instead (see
+// primeFor).
 func (l *link) fill() {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	silence := make([]int16, frameSamples)
+	noise := make([]int16, frameSamples)
+	primed := time.Now().Add(primeFor)
+	seed := uint32(1)
 	for {
 		select {
 		case <-l.down:
 			return
 		case <-ticker.C:
 		}
+		frame, after := silence, fillAfter
+		if time.Now().Before(primed) {
+			// a steady stream, as a member speaking sends
+			after = 15 * time.Millisecond
+			for i := range noise {
+				seed = seed*1664525 + 1013904223 // a small LCG: any noise will do
+				noise[i] = int16(int32(seed>>16)%(2*primeAmp+1) - primeAmp)
+			}
+			frame = noise
+		}
 		l.sendMu.Lock()
-		if time.Since(l.lastSent) >= fillAfter {
-			_ = l.sendLocked(silence, true)
+		if time.Since(l.lastSent) >= after {
+			_ = l.sendLocked(frame, true)
 		}
 		l.sendMu.Unlock()
 	}
