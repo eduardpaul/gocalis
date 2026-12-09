@@ -122,6 +122,42 @@ func TestAskInCallGoesThroughTheLine(t *testing.T) {
 	}
 }
 
+// An utterance already in hand, in a call (kws.asr_fallback heard the wake word
+// and a command in what the node said into its call): the node alone hears the
+// stop chime, set aside while it plays, and the command is returned without
+// prompting, listening or transcribing again.
+func TestCapturedInCallChimesTheNodeAlone(t *testing.T) {
+	e, _, asr, stub, p, line, _ := inCallRig(t)
+
+	utt := []float32{0.1, 0.2, 0.3}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := e.Run(ctx, Config{NodeID: "test", TTSText: "¿Qué desea?", Captured: utt, Transcript: "sácame de la llamada", InCall: true})
+	if result.Status != "success" || result.Transcription != "sácame de la llamada" || !result.InCall || len(result.Audio) != len(utt) {
+		t.Fatalf("result = %+v", result)
+	}
+	if asr.samples != nil {
+		t.Error("the command was transcribed again")
+	}
+	line.mu.Lock()
+	defer line.mu.Unlock()
+	if line.holds != 1 || line.held {
+		t.Fatalf("holds = %d, still held = %v", line.holds, line.held)
+	}
+	if len(line.clips) != 1 {
+		t.Fatalf("clips on the line: %d, want only the stop chime", len(line.clips))
+	}
+	if len(stub.Played) != 0 {
+		t.Fatal("the ask played on the node directly, behind the call's back")
+	}
+	if p.GetState() != node.StateIntercom {
+		t.Fatalf("the ask changed the node's state to %s", p.GetState())
+	}
+	if n := e.Brain.Sessions().ActiveCount("test"); n != 0 {
+		t.Fatalf("%d sessions left on the node", n)
+	}
+}
+
 // TestAskInCallEndsWhenTheNodeLeaves verifies an ask stops, saying why, when its
 // node goes out of the call while it listens.
 func TestAskInCallEndsWhenTheNodeLeaves(t *testing.T) {
