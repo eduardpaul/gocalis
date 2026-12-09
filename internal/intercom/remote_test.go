@@ -48,7 +48,7 @@ func TestRemoteInvitesNodesIntoItsCall(t *testing.T) {
 	}
 	started := rig.waitForEvent(t, "intercom_started", "")
 
-	if err := rig.engine.Connect([]string{"app", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"app", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect with a remote anchor: %v", err)
 	}
 	joined := rig.waitForEvent(t, "intercom_joined", "B")
@@ -63,11 +63,11 @@ func TestRemoteInvitesNodesIntoItsCall(t *testing.T) {
 	}
 
 	// An id that is neither a node nor a remote in a call is refused.
-	if err := rig.engine.Connect([]string{"ghost", "C"}, 0); err == nil {
+	if err := rig.engine.Connect([]string{"ghost", "C"}, CallOptions{}); err == nil {
 		t.Fatal("Connect with an unknown remote succeeded")
 	}
 	// Participants that already are together have nobody to bring in.
-	if err := rig.engine.Connect([]string{"app", "A"}, 0); err == nil {
+	if err := rig.engine.Connect([]string{"app", "A"}, CallOptions{}); err == nil {
 		t.Fatal("Connect of participants already together succeeded")
 	}
 

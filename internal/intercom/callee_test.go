@@ -1,6 +1,8 @@
 package intercom
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +47,7 @@ func TestACallStartsWhenThePhoneIsAnswered(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	phone, statesOfA := rig.addPhone(t, 0)
 
-	if err := rig.engine.Connect([]string{"A", "P"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	ringing := rig.waitForEvent(t, "intercom_ringing", "")
@@ -60,7 +62,9 @@ func TestACallStartsWhenThePhoneIsAnswered(t *testing.T) {
 	}
 
 	phone.PickUp()
-	rig.waitForEvent(t, "intercom_started", "")
+	if started := rig.waitForEvent(t, "intercom_started", ""); started.ParticipantID != "P" || len(started.RingingIDs) != 0 {
+		t.Fatalf("started event = %+v, want it started by P", started)
+	}
 	rig.waitForState(t, "A", node.StateIntercom)
 	rig.waitForState(t, "P", node.StateIntercom)
 
@@ -81,7 +85,7 @@ func TestACallNobodyAnswersNeverStarts(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	_, statesOfA := rig.addPhone(t, 60*time.Millisecond)
 
-	if err := rig.engine.Connect([]string{"A", "P"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_ringing", "")
@@ -100,7 +104,7 @@ func TestACallNobodyAnswersNeverStarts(t *testing.T) {
 	rig.waitForState(t, "P", node.StateIdle)
 
 	// Both are free for a new call.
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForState(t, "A", node.StateIntercom)
@@ -110,7 +114,7 @@ func TestACallTimeRunsFromTheAnswer(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	phone, _ := rig.addPhone(t, 0)
 
-	if err := rig.engine.Connect([]string{"A", "P"}, 400*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{Duration: 400 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_ringing", "")
@@ -136,7 +140,7 @@ func TestStoppingACallThatRings(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	phone, statesOfA := rig.addPhone(t, 0)
 
-	if err := rig.engine.Connect([]string{"A", "P"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForState(t, "P", node.StateRinging)
@@ -156,17 +160,56 @@ func TestStoppingACallThatRings(t *testing.T) {
 	}
 }
 
+// slowPhone is a phone whose ring takes a moment to stop.
+type slowPhone struct {
+	audionode.PhoneStub
+	stopTime time.Duration
+}
+
+func (p *slowPhone) Call(ctx context.Context) (audionode.Line, error) {
+	line, err := p.PhoneStub.Call(ctx)
+	if err != nil && ctx.Err() != nil {
+		time.Sleep(p.stopTime)
+	}
+	return line, err
+}
+
+// A call that ends while it rings is over once the phone has stopped ringing:
+// the phone is free for a turn the moment the end is announced.
+func TestACallThatRingsEndsOnceThePhoneIsFree(t *testing.T) {
+	rig := newTestRig(t, config.IntercomConfig{})
+	rig.nodes["P"] = node.NewPhysicalNode("P", "phone")
+	t.Cleanup(rig.nodes["P"].Close)
+	rig.brain.RegisterNode("P", &brain.NodeHandle{Node: rig.nodes["P"], Audio: &slowPhone{stopTime: 200 * time.Millisecond}, Config: config.NodeConfig{NodeID: "P"}})
+
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rig.waitForState(t, "P", node.StateRinging)
+	rig.engine.Stop("A")
+	rig.waitForEvent(t, "intercom_ended", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	turn, err := rig.brain.AcquireNode(ctx, "P", 0)
+	if errors.Is(err, brain.ErrIntercomActive) {
+		t.Fatalf("the phone is still taken over after the call ended: %v", err)
+	}
+	if err == nil {
+		turn.Release()
+	}
+}
+
 func TestAPhoneJoinsARunningCall(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	phone, _ := rig.addPhone(t, 0)
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_started", "")
 	rig.waitForState(t, "B", node.StateIntercom)
 
-	if err := rig.engine.Connect([]string{"A", "P"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_ringing", "P")
@@ -192,11 +235,11 @@ func TestAPhoneNobodyAnswersLeavesARunningCallAlone(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	rig.addPhone(t, 60*time.Millisecond)
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForState(t, "B", node.StateIntercom)
-	if err := rig.engine.Connect([]string{"A", "P"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	left := rig.waitForEvent(t, "intercom_left", "P")
@@ -210,22 +253,24 @@ func TestAPhoneNobodyAnswersLeavesARunningCallAlone(t *testing.T) {
 }
 
 // A call's time only starts with the answer: whoever joins while the phone
-// rings and asks for a longer call must still get it then.
+// rings answers it, and the call gets the longer time the joiner asked for.
 func TestAJoinWhileThePhoneRingsKeepsItsDuration(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
 	phone, _ := rig.addPhone(t, 0)
 
-	if err := rig.engine.Connect([]string{"A", "P"}, 10*time.Second); err != nil {
+	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{Duration: 10 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_ringing", "")
-	if err := rig.engine.ConnectRemote(rig.engine.NewRemote(nil), "A", false, 5*time.Minute); err != nil {
+	page := rig.engine.NewRemote(nil)
+	if err := rig.engine.ConnectRemote(page, "A", false, 5*time.Minute); err != nil {
 		t.Fatalf("ConnectRemote failed: %v", err)
 	}
 
-	phone.PickUp()
 	started := rig.waitForEvent(t, "intercom_started", "")
-	if started.RemainingSeconds < 200 {
-		t.Fatalf("the call starts with %.0fs left, want the 300s the page asked for", started.RemainingSeconds)
+	if started.ParticipantID != page.ID || started.RemainingSeconds < 200 {
+		t.Fatalf("started = %+v, want it started by the page with the 300s it asked for", started)
 	}
+	phone.PickUp()
+	rig.waitForEvent(t, "intercom_joined", "P")
 }

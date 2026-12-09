@@ -91,6 +91,9 @@ models:
 # intercom:
 #   # How long a call lasts after the last join when the request does not say.
 #   default_timeout_seconds: 60
+#   # How long a call asked to wait for an answer ("wait") waits when the
+#   # request does not say ("wait_seconds").
+#   default_wait_seconds: 60
 #   echo_cancellation:
 #     enabled: false
 #   # go2rtc viewer the intercom page embeds for each node (a plain go2rtc

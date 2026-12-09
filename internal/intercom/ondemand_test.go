@@ -56,7 +56,7 @@ func TestIntercomHoldsAnOnDemandNodeForTheWholeCall(t *testing.T) {
 	door := &demandStub{}
 	addDemandNode(t, rig, "door", door)
 
-	if err := rig.engine.Connect([]string{"A", "door"}, 600*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "door"}, CallOptions{Duration: 600 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
 	rig.waitForState(t, "door", node.StateIntercom)
@@ -82,7 +82,7 @@ func TestIntercomReportsAnOnDemandNodeThatCannotConnect(t *testing.T) {
 	door := &demandStub{err: errors.New("connect on demand: no audio within 20s")}
 	addDemandNode(t, rig, "door", door)
 
-	if err := rig.engine.Connect([]string{"A", "door"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "door"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	ended := rig.waitForEvent(t, "intercom_ended", "")

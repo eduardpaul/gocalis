@@ -58,17 +58,19 @@ func NewExecutor(ctx context.Context, brain *brain.Brain, asr ai.Transcriber, sp
 	// translate its events onto the shared event bus.
 	e.IntercomEngine = intercom.NewEngine(brain, intercomCfg, func(ev intercom.Event) {
 		e.Publisher.Publish(Response{
-			StateKey:         intercomStateKey,
-			Event:            ev.Event,
-			CallID:           ev.CallID,
-			NodeIDs:          ev.NodeIDs,
-			RemoteIDs:        ev.RemoteIDs,
-			ParticipantID:    ev.ParticipantID,
-			Status:           ev.Status,
-			Reason:           ev.Reason,
-			Message:          ev.Message,
-			DurationSeconds:  ev.DurationSeconds,
-			RemainingSeconds: ev.RemainingSeconds,
+			StateKey:             intercomStateKey,
+			Event:                ev.Event,
+			CallID:               ev.CallID,
+			NodeIDs:              ev.NodeIDs,
+			RemoteIDs:            ev.RemoteIDs,
+			RingingIDs:           ev.RingingIDs,
+			WaitRemainingSeconds: ev.WaitRemaining,
+			ParticipantID:        ev.ParticipantID,
+			Status:               ev.Status,
+			Reason:               ev.Reason,
+			Message:              ev.Message,
+			DurationSeconds:      ev.DurationSeconds,
+			RemainingSeconds:     ev.RemainingSeconds,
 		})
 	}, intercom.NewSpeexEchoCanceller)
 	return e
@@ -493,13 +495,20 @@ func (e *Executor) executeAsk(ctx context.Context, req Request) {
 // executeIntercom puts the nodes in 'node_ids' (two or more) in a call
 // together: it starts one, or brings the nodes that are not in a call into the
 // one the others are in. 'node_ids' may name a remote (an app) that is in a
-// call, to bring the nodes into its call. The call runs in the background and
-// the engine announces what happens to it ("intercom_started",
-// "intercom_joined", ...).
+// call, to bring the nodes into its call. 'wait' has a new call wait for an
+// answer (then a single node will do), 'wait_seconds' bounds how long a call
+// that waits does, and 'wait_tone' plays a ring-back tone to its nodes
+// meanwhile. The call runs in the background and the engine announces what
+// happens to it ("intercom_started", "intercom_joined", ...).
 func (e *Executor) executeIntercom(req Request) {
-	duration := time.Duration(req.DurationSeconds * float64(time.Second))
-	log.Printf("[Executor] Intercom among [%s] (duration=%v)\n", strings.Join(req.NodeIDs, ", "), duration)
-	if err := e.IntercomEngine.Connect(req.NodeIDs, duration); err != nil {
+	opts := intercom.CallOptions{
+		Duration:    time.Duration(req.DurationSeconds * float64(time.Second)),
+		Wait:        req.Wait,
+		WaitTimeout: time.Duration(req.WaitSeconds * float64(time.Second)),
+		WaitTone:    req.WaitTone,
+	}
+	log.Printf("[Executor] Intercom among [%s] (duration=%v, wait=%v, wait timeout=%v, wait tone=%v)\n", strings.Join(req.NodeIDs, ", "), opts.Duration, opts.Wait, opts.WaitTimeout, opts.WaitTone)
+	if err := e.IntercomEngine.Connect(req.NodeIDs, opts); err != nil {
 		e.publishError(req.NodeIDs[0], err.Error())
 	}
 }
@@ -690,8 +699,8 @@ func (r Request) Validate() error {
 	case "ask":
 		return r.AskConfig().Validate()
 	case "intercom":
-		if len(r.NodeIDs) < 2 {
-			return fmt.Errorf("intercom requires at least two node_ids")
+		if len(r.NodeIDs) < 2 && !(r.Wait && len(r.NodeIDs) == 1) {
+			return fmt.Errorf("intercom requires at least two node_ids, or one with wait")
 		}
 		if len(r.NodeIDs) > intercom.MaxParticipants {
 			return fmt.Errorf("intercom supports at most %d participants", intercom.MaxParticipants)
@@ -703,6 +712,9 @@ func (r Request) Validate() error {
 		}
 		if r.DurationSeconds < 0 {
 			return fmt.Errorf("duration_seconds must not be negative")
+		}
+		if r.WaitSeconds < 0 {
+			return fmt.Errorf("wait_seconds must not be negative")
 		}
 	case "intercom_leave", "intercom_stop":
 		if r.NodeID == "" {

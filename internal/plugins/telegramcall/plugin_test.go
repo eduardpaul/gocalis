@@ -558,7 +558,7 @@ func audioPCM(samples []float32) []int16 {
 // sides hear each other, and it is over when the people on Telegram are gone.
 func TestAnIntercomCallStartsWhenSomebodyComesIn(t *testing.T) {
 	r := newRig(t)
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.call("intercom_ringing")
@@ -614,7 +614,7 @@ func TestAnIntercomCallStartsWhenSomebodyComesIn(t *testing.T) {
 func TestAnIntercomCallNobodyAnswers(t *testing.T) {
 	r := newRig(t)
 	r.plugin.ringFor = 200 * time.Millisecond
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if ended := r.call("intercom_ended"); ended.Reason != "unanswered" || ended.Status != "success" {
@@ -633,7 +633,7 @@ func TestAnIntercomCallNobodyAnswers(t *testing.T) {
 func TestTheEndOfAnIntercomCallHangsUp(t *testing.T) {
 	r := newRig(t)
 	r.telegram.running, r.telegram.others = true, []person{ana}
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if ringing := r.event("call_ringing"); ringing.Data["started_voice_chat"] != false {
@@ -655,7 +655,7 @@ func TestTheEndOfAnIntercomCallHangsUp(t *testing.T) {
 func TestClosingTheVoiceChatEndsTheCall(t *testing.T) {
 	r := newRig(t)
 	r.telegram.others = []person{ana}
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
@@ -730,7 +730,7 @@ func (f *fakeTelegram) joins() int {
 func TestAFailedMediaConnectionJoinsAgain(t *testing.T) {
 	r := newRig(t)
 	r.failing = 1
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.event("call_ringing")
@@ -748,7 +748,7 @@ func TestAFailedMediaConnectionJoinsAgain(t *testing.T) {
 // call goes on.
 func TestDroppedWhileRingingJoinsAgain(t *testing.T) {
 	r := newRig(t)
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.event("call_ringing")
@@ -767,7 +767,7 @@ func TestDroppedWhileRingingJoinsAgain(t *testing.T) {
 // A media connection lost while it rings is replaced too.
 func TestLostWhileRingingJoinsAgain(t *testing.T) {
 	r := newRig(t)
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.event("call_ringing")
@@ -781,7 +781,7 @@ func TestLostWhileRingingJoinsAgain(t *testing.T) {
 func TestJoiningAgainIsTriedOnce(t *testing.T) {
 	r := newRig(t)
 	r.failing = 2
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	ended := r.event("call_ended")
@@ -878,7 +878,7 @@ func TestRunWaitsForTheLogin(t *testing.T) {
 func TestShutdownEndsTheCall(t *testing.T) {
 	r := newRig(t)
 	r.telegram.others = []person{ana}
-	if err := r.engine.Connect([]string{"door", "telegram"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.event("call_answered")
@@ -999,7 +999,7 @@ func TestStandbyJoinsWhoeverIsInTheVoiceChat(t *testing.T) {
 	if err := r.brain.Speak(context.Background(), "telegram", "hola", 0, brain.CallReject); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.engine.Connect([]string{"telegram", "door"}, 0); err != nil {
+	if err := r.engine.Connect([]string{"telegram", "door"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	r.call("intercom_started")
@@ -1063,7 +1063,7 @@ func TestStayWhileOccupied(t *testing.T) {
 		{"", false},
 	} {
 		r := newRigWith(t, c.settings)
-		if err := r.engine.Connect([]string{"telegram", "door"}, 0); err != nil {
+		if err := r.engine.Connect([]string{"telegram", "door"}, intercom.CallOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		r.event("call_ringing")

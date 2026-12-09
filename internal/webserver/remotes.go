@@ -303,7 +303,7 @@ func (rs *remoteSession) act(m intercomMessage) (leave bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		return false, engine.Connect(append([]string{id}, m.NodeIDs...), d)
+		return false, engine.Connect(append([]string{id}, m.NodeIDs...), intercom.CallOptions{Duration: d})
 	case "extend":
 		d, err := duration()
 		if err != nil {
@@ -346,6 +346,8 @@ func (rs *remoteSession) message(ev intercom.Event) intercomMessage {
 		ParticipantID:    participant,
 		NodeIDs:          visibleNodes(rs.principal, ev.NodeIDs),
 		RemoteIDs:        ev.RemoteIDs,
+		RingingIDs:       visibleNodes(rs.principal, ev.RingingIDs),
+		WaitRemaining:    ev.WaitRemaining,
 		Status:           ev.Status,
 		Reason:           ev.Reason,
 		Message:          ev.Message,
@@ -360,6 +362,7 @@ func (rs *remoteSession) resumedMessage() intercomMessage {
 	m := intercomMessage{Event: "intercom_resumed", RemoteID: rs.remote.ID, Status: "success"}
 	if c := rs.s.executor.IntercomEngine.CallOf(rs.remote.ID); c != nil {
 		m.CallID, m.NodeIDs, m.RemoteIDs, m.RemainingSeconds = c.CallID, visibleNodes(rs.principal, c.NodeIDs), c.RemoteIDs, c.RemainingSeconds
+		m.RingingIDs, m.WaitRemaining = visibleNodes(rs.principal, c.RingingIDs), c.WaitRemaining
 	}
 	return m
 }

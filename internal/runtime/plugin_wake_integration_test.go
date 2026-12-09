@@ -91,7 +91,7 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 	if err := b.Speak(context.Background(), "tg", "Añado el salón.", 0, brain.CallReject); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.Connect([]string{"tg", "room"}, 0); err != nil {
+	if err := engine.Connect([]string{"tg", "room"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	for b.GetNodeHandle("tg").Node.GetState() != node.StateIntercom {

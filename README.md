@@ -226,12 +226,20 @@ Publish JSON payloads to:
     ```json
     {
       "node_ids": ["front_door", "telegram"],
-      "duration_seconds": 120
+      "duration_seconds": 120,
+      "wait": true,
+      "wait_seconds": 90,
+      "wait_tone": true
     }
     ```
     `node_ids` may also name an app that is in a call (its remote id, e.g.
     `"maria"`): the nodes then join that app's call
-    (`{"node_ids": ["maria", "living_room"]}`).
+    (`{"node_ids": ["maria", "living_room"]}`). The rest is optional and only
+    counts for a new call (see [Intercom](#intercom)): `wait` has it wait for
+    somebody to answer it (then `node_ids` may be a single node:
+    `{"node_ids": ["front_door"], "wait": true}`), `wait_seconds` is how long
+    a call that waits does before it ends unanswered, and `wait_tone` plays a
+    ring-back tone to its nodes meanwhile.
 *   `gocalis/cmd/intercom_leave` (one participant leaves its call) and `gocalis/cmd/intercom_stop` (the call of that participant ends). `node_id` is a node or an app's remote id.
     ```json
     {
@@ -336,9 +344,14 @@ Events are published to `gocalis/event/<event_type>`, for example:
     on every intercom event, so an app that subscribes learns at once whether
     somebody is at the door:
     ```json
-    {"calls": [{"call_id": "call-7", "node_ids": ["front_door"], "remote_ids": ["maria"],
-                "ringing": false, "started_at": 1764766800, "remaining_seconds": 284.2}]}
+    {"calls": [{"call_id": "call-7", "node_ids": ["front_door", "telegram"], "remote_ids": ["maria"],
+                "ringing_ids": ["telegram"], "ringing": false, "started_at": 1764766800,
+                "remaining_seconds": 284.2}]}
     ```
+    `ringing` tells that the call still waits for somebody to answer it;
+    `ringing_ids`, the nodes of `node_ids` still being rung (to start it, or
+    to join it once it runs); `wait_remaining_seconds`, while it waits with a
+    deadline, how long until it gives up.
 *   `gocalis/state/node/<id>`: one per node, retained and republished when
     the node comes up or goes and on every `set`. `settings` holds what `set`
     can change on it, as it is now (empty for a node without a wake word);
@@ -552,11 +565,11 @@ that the call is over.
 
 | Request | Effect |
 | --- | --- |
-| `{"action": "intercom", "node_ids": ["living_room", "front_door"], "duration_seconds": 120}` | Puts the nodes in a call together. When none is in a call, a new one starts; when some already are in one, the others join it. A remote in a call may be listed too (`["maria", "living_room"]`): the nodes join its call. |
+| `{"action": "intercom", "node_ids": ["living_room", "front_door"], "duration_seconds": 120}` | Puts the nodes in a call together. When none is in a call, a new one starts; when some already are in one, the others join it. A remote in a call may be listed too (`["maria", "living_room"]`): the nodes join its call. Optional, for a new call: `"wait": true` (it waits for somebody to answer; a single node will do), `"wait_seconds"` (how long it waits) and `"wait_tone": true` (a ring-back tone while it waits); see below. |
 | `{"action": "intercom_leave", "node_id": "living_room"}` | Takes one participant (node or remote) out of its call. The call goes on for the others. |
 | `{"action": "intercom_stop", "node_id": "front_door"}` | Ends the whole call the participant is in. |
 
-A call ends when fewer than two participants remain (`reason: "left"`), on its
+A running call ends when fewer than two participants remain (`reason: "left"`), on its
 deadline (`"timeout"`), or when it is stopped (`"stopped"`). The deadline is
 `duration_seconds` (default `intercom.default_timeout_seconds`) after the last
 join: every join pushes it back.
@@ -568,10 +581,55 @@ is in the call after the event. Joined and left add
 `participant_id` (who), ended adds `reason` and `duration_seconds`, the others
 `remaining_seconds`. A node whose playback fails is dropped from the call
 (`intercom_left` with `status: "error"`); the call ends in error only if that
-leaves a single participant. A node somebody has to answer (see
-[Nodes somebody has to answer](#nodes-somebody-has-to-answer)) is rung first:
-`intercom_ringing` comes before `intercom_started`, and nobody answering ends
-the call with `reason: "unanswered"`.
+leaves a single participant.
+
+**Calls that wait.** A new call waits for an answer before it starts when the
+request says `"wait": true`, or when one of its nodes is one somebody has to
+answer and nobody is on it (see
+[Nodes somebody has to answer](#nodes-somebody-has-to-answer)): that node is
+rung. With `wait` the call may have a single node: the doorbell can wait alone
+for somebody at home (`{"node_ids": ["front_door"], "wait": true}`), without
+ringing Telegram. A call that waits is announced with `intercom_ringing`
+(`ringing_ids` lists the nodes being rung, empty when it rings nobody), and
+leaves its nodes alone meanwhile, free for any `tts`, `play` or `ask`. The
+retained state shows it with `"ringing": true`.
+
+The call starts (`intercom_started`) as soon as somebody answers it: a rung
+node answering, or anybody else joining the call (another `intercom` request
+naming a node of the call and a new one, an intercom page, or an app).
+`participant_id` on that `intercom_started` says who started it, and a joiner
+that starts the call gets no `intercom_joined` of its own. A node somebody is
+already on (people already in the Telegram voice chat) answers at once: such a
+call does not wait. The call's `duration_seconds` counts from the answer. A
+rung node that has not answered by then keeps ringing, to join the running
+call: `intercom_joined` when somebody answers, or `intercom_left` with
+`reason: "unanswered"`, the call going on for the others. Events keep listing
+a node still being rung in `node_ids`, and in `ringing_ids` until it answers
+or leaves.
+
+How long it waits:
+
+- With `wait_seconds`, or with `wait` and no `wait_seconds`
+  (`intercom.default_wait_seconds`, 60 when unset), the call waits until that
+  deadline, and then ends with `reason: "unanswered"`, ringing nobody any more.
+  A rung node that is not answered before the deadline (`intercom_left`,
+  `"unanswered"`) does not end it: it goes on waiting while a node that is not
+  rung is in it. A `wait_seconds` shorter than the ring ends the call, and the
+  ring, at the deadline. While it waits, events carry
+  `wait_remaining_seconds`.
+- Without either (a call that waits only because it rings), it ends with
+  `reason: "unanswered"` once nobody is left being rung.
+- `wait_seconds` does nothing on a call that does not wait.
+
+A call that waits also ends when its last node that is not rung leaves
+(`"left"`), or with `intercom_stop` (`"stopped"`).
+
+With `"wait_tone": true` the nodes of a call that waits, except those being
+rung (so the doorbell), hear a ring-back tone: 425 Hz, 1.5 s on and 3 s off.
+It stops the moment the call starts or ends, never plays in a running call,
+and does nothing on a call that does not wait. It does not take the
+nodes over: a `tts`, `play` or `ask` on them goes ahead of it at once (cutting
+a tone short), and the tone carries on after it.
 
 **Intercom page.** `GET /intercom` serves a standalone page meant to sit behind
 a signing-in reverse proxy (it asks for the API token like the dashboard, or
@@ -780,7 +838,7 @@ both, so a flow does not need to know which kind it talks to:
 |---|---|
 | `tts`, `play` | The node rings (state `RINGING`). Once somebody answers it plays; `tts_completed` / `play_completed` as usual. Nobody answering is an `error` with `reason: "unanswered"`; somebody leaving midway, `reason: "hung_up"`. |
 | `ask` | Rings, asks whoever answers and listens to them. `ask_completed` has `status: "unanswered"` when nobody did and `"hung_up"` when they left without an answer; an answer given before hanging up counts. |
-| `intercom` | Rings that node first and leaves the others alone: `intercom_ringing`, then `intercom_started` when somebody answers, with the call's time running from there. Nobody answering takes the node out (`intercom_left`, `reason: "unanswered"`), which ends a call of two (`intercom_ended`, `reason: "unanswered"`). Hanging up takes the node out too (`intercom_left`, `reason: "hung_up"`). Joining a running call, the node is announced with `intercom_ringing` and `intercom_joined` once answered. |
+| `intercom` | Rings that node and leaves the others alone: `intercom_ringing`, then `intercom_started` when somebody answers, or when anybody else joins the call first (then the node keeps ringing, to join it), with the call's time running from there. Nobody answering takes the node out (`intercom_left`, `reason: "unanswered"`), which ends a call nobody else joined (`intercom_ended`, `reason: "unanswered"`), unless the call waits with a deadline (`wait`, `wait_seconds`): then it waits on until the deadline. Hanging up takes the node out too (`intercom_left`, `reason: "hung_up"`). Joining a running call, the node is announced with `intercom_ringing` and `intercom_joined` once answered. |
 | `tts` / `play` to `"all"` | Never rings anybody: a broadcast is for the nodes that are always there. |
 
 Once somebody answered, what follows does not ring again while they are on the
@@ -794,9 +852,12 @@ the moment somebody of the group comes in, they are who the node reaches:
 
 - **Answer the door from Telegram:** when the doorbell rings, the flow starts
   an intercom call between the doorbell and this node
-  (`{"action": "intercom", "node_ids": ["front_door", "telegram"]}`). The
-  doorbell is left alone until somebody answers; then the chime plays and the
-  two sides talk. Intercom pages and other nodes can be in the same call.
+  (`{"action": "intercom", "node_ids": ["front_door", "telegram"], "wait_tone": true}`).
+  The doorbell is left alone (hearing the ring-back tone) until somebody
+  answers; then the chime plays and the two sides talk. Somebody at home can
+  answer instead by joining the call from another node (`{"action":
+  "intercom", "node_ids": ["front_door", "living_room"]}`) or an intercom
+  page: the group keeps ringing, to join the call when somebody comes in.
 - **Say or ask something:** `{"action": "tts", "node_id": "telegram", "text":
   "..."}` and `{"action": "ask", "node_id": "telegram", "text": "..."}` ring
   the group and speak to, or ask, whoever comes in.

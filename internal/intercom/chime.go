@@ -1,6 +1,9 @@
 package intercom
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // The call chimes: a bell that rises when someone joins the call and falls when
 // someone leaves. They are rendered once, at the rate the call is mixed at. The
@@ -10,6 +13,34 @@ var (
 	joinChime  = renderBells(bridgeRate, 783.99, 1174.66) // G5 -> D6
 	leaveChime = renderBells(bridgeRate, 1174.66, 783.99) // D6 -> G5
 )
+
+// The ring-back tone a call that waits for an answer plays to the nodes waiting
+// in it, when asked to: the European ring-back, 425 Hz, 1.5 s on and 3 s off.
+var waitTone = renderTone(bridgeRate, 425, 1500*time.Millisecond)
+
+const waitToneGap = 3 * time.Second
+
+// renderTone synthesizes a steady sine tone of the given length, mono PCM16 at
+// sampleRate. Raised-cosine ramps at both ends start and end it at zero, so it
+// neither clicks nor thumps.
+func renderTone(sampleRate int, freq float64, length time.Duration) []int16 {
+	const (
+		rampMs = 25
+		amp    = 0.25
+	)
+	sr := float64(sampleRate)
+	n := int(sr * length.Seconds())
+	ramp := float64(sampleRate * rampMs / 1000)
+	out := make([]int16, n)
+	for i := range out {
+		env := 1.0
+		if edge := float64(min(i, n-1-i)); edge < ramp {
+			env = 0.5 - 0.5*math.Cos(math.Pi*edge/ramp)
+		}
+		out[i] = int16(amp * env * math.Sin(2*math.Pi*freq*float64(i)/sr) * 32767)
+	}
+	return out
+}
 
 // renderBells synthesizes the given notes as overlapping bell strikes, mono
 // PCM16 at sampleRate.

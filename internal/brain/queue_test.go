@@ -185,3 +185,82 @@ func TestNodeQueueAbandonedExclusiveClearsReservation(t *testing.T) {
 	}
 	r()
 }
+
+// A background turn waits behind every other request, and gives way to any
+// that arrives while it holds the node.
+func TestNodeQueueBackgroundTurnGivesWay(t *testing.T) {
+	q := newNodeQueue()
+	_, release, err := q.acquire(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type grant struct {
+		ctx     context.Context
+		release func()
+	}
+	background := make(chan grant, 1)
+	go func() {
+		ctx, r, err := q.acquireBackground(context.Background())
+		if err != nil {
+			t.Error(err)
+		}
+		background <- grant{ctx, r}
+	}()
+	// An ordinary request that comes after it still goes first.
+	ordinary := make(chan func(), 1)
+	time.Sleep(20 * time.Millisecond)
+	go func() {
+		_, r, err := q.acquire(context.Background(), -100)
+		if err != nil {
+			t.Error(err)
+		}
+		ordinary <- r
+	}()
+	time.Sleep(20 * time.Millisecond)
+	release()
+	select {
+	case r := <-ordinary:
+		r()
+	case <-background:
+		t.Fatal("the background turn went ahead of an ordinary one")
+	case <-time.After(time.Second):
+		t.Fatal("nobody got the node")
+	}
+	var bg grant
+	select {
+	case bg = <-background:
+	case <-time.After(time.Second):
+		t.Fatal("the background turn did not get the free node")
+	}
+
+	// A request while it holds the node cuts it off, and gets the node once it
+	// has let go.
+	got := make(chan func(), 1)
+	go func() {
+		_, r, err := q.acquire(context.Background(), 0)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- r
+	}()
+	select {
+	case <-bg.ctx.Done():
+		if !errors.Is(context.Cause(bg.ctx), ErrYielded) {
+			t.Fatalf("background turn ended with %v, want ErrYielded", context.Cause(bg.ctx))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the background turn did not give way")
+	}
+	select {
+	case <-got:
+		t.Fatal("the request got the node before the background turn let go")
+	case <-time.After(20 * time.Millisecond):
+	}
+	bg.release()
+	select {
+	case r := <-got:
+		r()
+	case <-time.After(time.Second):
+		t.Fatal("the request did not get the node")
+	}
+}

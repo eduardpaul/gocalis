@@ -153,7 +153,7 @@ func readRemote(t *testing.T, r *Remote, stop func(got []int16) bool) []int16 {
 func TestIntercomBridgesMicToPeer(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 5})
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 300*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 300 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	started := rig.waitForEvent(t, "intercom_started", "")
@@ -194,7 +194,7 @@ func TestIntercomBridgesMicToPeer(t *testing.T) {
 func TestIntercomRejectsSpeak(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 5})
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 250*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 250 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "A", node.StateIntercom)
@@ -229,7 +229,7 @@ func TestIntercomPreemptsTurn(t *testing.T) {
 		turnDone <- turn.PlayStream(turn.Context(), endless)
 	}()
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 300*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 300 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	select {
@@ -362,13 +362,13 @@ func TestIntercomRemotePlaysNodeItself(t *testing.T) {
 func TestIntercomNodeJoinsAndLeaves(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "B", node.StateIntercom)
 
 	// Naming a node of the running call brings the other ones into it.
-	if err := rig.engine.Connect([]string{"B", "C"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"B", "C"}, CallOptions{}); err != nil {
 		t.Fatalf("joining Connect failed: %v", err)
 	}
 	joined := rig.waitForEvent(t, "intercom_joined", "C")
@@ -376,7 +376,7 @@ func TestIntercomNodeJoinsAndLeaves(t *testing.T) {
 		t.Fatalf("unexpected joined event: %+v", joined)
 	}
 	rig.waitForState(t, "C", node.StateIntercom)
-	if err := rig.engine.Connect([]string{"A", "C"}, 0); err == nil {
+	if err := rig.engine.Connect([]string{"A", "C"}, CallOptions{}); err == nil {
 		t.Fatal("expected an error connecting nodes that already share the call")
 	}
 
@@ -414,11 +414,11 @@ func TestIntercomNodeJoinsAndLeaves(t *testing.T) {
 func TestIntercomJoinPushesDeadlineBack(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 200*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 200 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "A", node.StateIntercom)
-	if err := rig.engine.Connect([]string{"A", "C"}, 700*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "C"}, CallOptions{Duration: 700 * time.Millisecond}); err != nil {
 		t.Fatalf("joining Connect failed: %v", err)
 	}
 	time.Sleep(400 * time.Millisecond)
@@ -438,7 +438,7 @@ func TestIntercomChimes(t *testing.T) {
 	rig.engine.joinChime, rig.engine.leaveChime = tone(5000, 640), tone(-5000, 640)
 	join, leave := rig.engine.joinChime, rig.engine.leaveChime
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "B", node.StateIntercom)
@@ -477,7 +477,7 @@ func TestIntercomChimes(t *testing.T) {
 // through the call: to that node alone, or to everyone.
 func TestIntercomPlaysInCall(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "B", node.StateIntercom)
@@ -522,7 +522,7 @@ func TestIntercomPlaysInCall(t *testing.T) {
 // conversation once released.
 func TestIntercomHoldSetsNodeAside(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "A", node.StateIntercom)
@@ -612,7 +612,7 @@ func TestIntercomAskInCall(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
 	asr := &heardASR{}
 	asker := ask.NewEngine(rig.brain, asr, nil, config.SpeakerIDConfig{})
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "A", node.StateIntercom)
@@ -677,7 +677,7 @@ func TestIntercomAskInCall(t *testing.T) {
 func TestIntercomStopImmediatelyAfterStart(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 30*time.Second); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 30 * time.Second}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	if !rig.engine.Stop("A") {
@@ -701,26 +701,26 @@ func TestIntercomStopImmediatelyAfterStart(t *testing.T) {
 func TestIntercomKeepsCallsApart(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	if err := rig.engine.ConnectRemote(rig.engine.NewRemote(nil), "C", false, 0); err != nil {
 		t.Fatalf("ConnectRemote failed: %v", err)
 	}
-	if err := rig.engine.Connect([]string{"A", "C"}, 0); err == nil {
+	if err := rig.engine.Connect([]string{"A", "C"}, CallOptions{}); err == nil {
 		t.Fatal("expected an error connecting nodes of two different calls")
 	}
 }
 
 func TestIntercomRejectsInvalid(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
-	if err := rig.engine.Connect([]string{"A", "A"}, time.Second); err == nil {
+	if err := rig.engine.Connect([]string{"A", "A"}, CallOptions{Duration: time.Second}); err == nil {
 		t.Fatal("expected error for identical nodes")
 	}
-	if err := rig.engine.Connect([]string{"A"}, time.Second); err == nil {
+	if err := rig.engine.Connect([]string{"A"}, CallOptions{Duration: time.Second}); err == nil {
 		t.Fatal("expected error for a single node")
 	}
-	if err := rig.engine.Connect([]string{"A", "ghost"}, time.Second); err == nil {
+	if err := rig.engine.Connect([]string{"A", "ghost"}, CallOptions{Duration: time.Second}); err == nil {
 		t.Fatal("expected error for unregistered node")
 	}
 	if err := rig.engine.ConnectRemote(rig.engine.NewRemote(nil), "ghost", false, 0); err == nil {
@@ -744,7 +744,7 @@ func TestIntercomDropsFailingNode(t *testing.T) {
 	t.Cleanup(broken.Close)
 	rig.brain.RegisterNode("X", &brain.NodeHandle{Node: broken, Audio: &failingNode{}, Config: config.NodeConfig{NodeID: "X", Type: "local"}})
 
-	if err := rig.engine.Connect([]string{"A", "B", "X"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B", "X"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	left := rig.waitForEvent(t, "intercom_left", "X")
@@ -758,7 +758,7 @@ func TestIntercomDropsFailingNode(t *testing.T) {
 
 	rig.events = &eventCollector{}
 	rig.engine.emit = rig.events.emit
-	if err := rig.engine.Connect([]string{"A", "X"}, 0); err != nil {
+	if err := rig.engine.Connect([]string{"A", "X"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	ended := rig.waitForEvent(t, "intercom_ended", "")
@@ -793,7 +793,7 @@ func TestIntercomAECDisabledBypasses(t *testing.T) {
 		return &fakeCanceller{}, nil
 	}
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 250*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 250 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "B", node.StateIntercom)
@@ -824,7 +824,7 @@ func TestIntercomAECEnabledEngaged(t *testing.T) {
 		return &fakeCanceller{transform: func(s []int16) []int16 { return make([]int16, len(s)) }}, nil
 	}
 
-	if err := rig.engine.Connect([]string{"A", "B"}, 250*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 250 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	rig.waitForState(t, "B", node.StateIntercom)
@@ -846,7 +846,7 @@ func TestIntercomAECEnabledEngaged(t *testing.T) {
 func TestIntercomThreeNodeMixMinus(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 5})
 
-	if err := rig.engine.Connect([]string{"A", "B", "C"}, 300*time.Millisecond); err != nil {
+	if err := rig.engine.Connect([]string{"A", "B", "C"}, CallOptions{Duration: 300 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	for _, id := range []string{"A", "B", "C"} {

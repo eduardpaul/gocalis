@@ -229,7 +229,7 @@ func (b *Brain) Speak(ctx context.Context, nodeID string, text string, priority 
 	// being rejected when the node is busy. A node that enters an intercom call
 	// rejects the request (ErrIntercomActive), and a call starting mid-utterance
 	// cuts it off (ErrPreempted).
-	turnCtx, release, err := b.take(ctx, handle, priority, false)
+	turnCtx, release, err := b.take(ctx, handle, priority, ordinaryTurn)
 	if err != nil {
 		return fmt.Errorf("node '%s': %w", nodeID, err)
 	}
@@ -263,13 +263,13 @@ func (b *Brain) PlaySamples(ctx context.Context, nodeID string, samples []int16,
 		return err
 	}
 
-	turnCtx, release, err := b.take(ctx, handle, priority, false)
+	turnCtx, release, err := b.take(ctx, handle, priority, ordinaryTurn)
 	if err != nil {
 		return fmt.Errorf("node '%s': %w", nodeID, err)
 	}
 	defer release()
 
-	return turnErr(turnCtx, b.playSamplesToHandle(turnCtx, handle, samples, sampleRate))
+	return turnErr(turnCtx, playSamplesToHandle(turnCtx, handle, samples, sampleRate))
 }
 
 // PlaySamplesAll plays the same recording on every node a broadcast reaches
@@ -293,7 +293,7 @@ func (b *Brain) PlaySamplesAll(ctx context.Context, samples []int16, sampleRate 
 // playSamplesToHandle plays pre-recorded samples on a single node with the same
 // state transitions and output-gain handling as speakToHandle. The caller must
 // already hold the node's turn slot (via the queue).
-func (b *Brain) playSamplesToHandle(ctx context.Context, handle *NodeHandle, baseSamples []int16, sampleRate int) error {
+func playSamplesToHandle(ctx context.Context, handle *NodeHandle, baseSamples []int16, sampleRate int) error {
 	if len(baseSamples) == 0 {
 		return nil
 	}
@@ -326,7 +326,7 @@ func (b *Brain) AcquireNode(ctx context.Context, nodeID string, priority int) (*
 	if handle == nil {
 		return nil, fmt.Errorf("node '%s' not registered", nodeID)
 	}
-	turnCtx, release, err := b.take(ctx, handle, priority, false)
+	turnCtx, release, err := b.take(ctx, handle, priority, ordinaryTurn)
 	if err != nil {
 		return nil, fmt.Errorf("node '%s': %w", nodeID, err)
 	}
@@ -344,7 +344,29 @@ func (b *Brain) AcquireNodeIntercom(ctx context.Context, nodeID string) (*Turn, 
 	if handle == nil {
 		return nil, fmt.Errorf("node '%s' not registered", nodeID)
 	}
-	turnCtx, release, err := b.take(ctx, handle, 0, true)
+	turnCtx, release, err := b.take(ctx, handle, 0, exclusiveTurn)
+	if err != nil {
+		return nil, fmt.Errorf("node '%s': %w", nodeID, err)
+	}
+	return &Turn{Handle: handle, ctx: turnCtx, release: release}, nil
+}
+
+// AcquireNodeBackground reserves a node for a turn that only fills a gap, such
+// as an intercom call's ring-back tone. The turn starts once no other turn holds
+// or waits for the node, and any turn requested while it holds the node cuts it
+// off (its context ends with cause ErrYielded) and goes first, so the node
+// works for everything else as if it were free. A node in an intercom call
+// rejects it with ErrIntercomActive, and a node somebody has to answer is
+// refused: background sound must not ring a phone.
+func (b *Brain) AcquireNodeBackground(ctx context.Context, nodeID string) (*Turn, error) {
+	handle := b.GetNodeHandle(nodeID)
+	if handle == nil {
+		return nil, fmt.Errorf("node '%s' not registered", nodeID)
+	}
+	if _, callee := handle.Audio.(audionode.Callee); callee {
+		return nil, fmt.Errorf("node '%s' has to be answered: no background turn", nodeID)
+	}
+	turnCtx, release, err := b.take(ctx, handle, 0, backgroundTurn)
 	if err != nil {
 		return nil, fmt.Errorf("node '%s': %w", nodeID, err)
 	}
@@ -394,7 +416,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, samples []in
 				errs[i] = err
 				return
 			}
-			turnCtx, release, err := b.take(ctx, handle, priority, false)
+			turnCtx, release, err := b.take(ctx, handle, priority, ordinaryTurn)
 			if errors.Is(err, ErrIntercomActive) {
 				log.Printf("[Brain] broadcast skips node '%s': %v\n", handle.Node.NodeID, err)
 				skipped[i] = true
@@ -402,7 +424,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, samples []in
 			}
 			if err == nil {
 				defer release()
-				err = turnErr(turnCtx, b.playSamplesToHandle(turnCtx, handle, samples, rate))
+				err = turnErr(turnCtx, playSamplesToHandle(turnCtx, handle, samples, rate))
 			}
 			if err != nil {
 				errs[i] = fmt.Errorf("node %s: %w", handle.Node.NodeID, err)
@@ -494,6 +516,19 @@ func (t *Turn) HungUp() bool {
 	return t.ctx != nil && errors.Is(context.Cause(t.ctx), audionode.ErrHungUp)
 }
 
+// PlayClip plays a clip on the turn's node the way PlaySamples does, unlike
+// Play: the node is SPEAKING while it plays (so a half-duplex node does not
+// hear itself) and IDLE after.
+func (t *Turn) PlayClip(ctx context.Context, samples []int16, sampleRate int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if sampleRate <= 0 {
+		return fmt.Errorf("invalid sample rate")
+	}
+	return turnErr(t.ctx, playSamplesToHandle(ctx, t.Handle, samples, sampleRate))
+}
+
 func (t *Turn) Play(ctx context.Context, samples []int16, sampleRate int) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -551,25 +586,30 @@ func (b *Brain) IsCallee(nodeID string) bool {
 	return callee
 }
 
-// take reserves the node for a turn. It waits for the node's turn slot (or,
-// exclusive, takes the node over for an intercom call), connects a node that is
-// connected on demand (audionode.OnDemand) and holds it connected until the
-// turn is released, and then, on a node somebody has to answer, calls it: the
-// node is RINGING until they do. The
-// returned context is the turn's: besides what the queue ends it for, it ends
-// with cause audionode.ErrHungUp when the far side goes. release must be called
-// exactly once; it also lets the line go, hanging up at once after an
-// exclusive turn.
-func (b *Brain) take(ctx context.Context, handle *NodeHandle, priority int, exclusive bool) (context.Context, func(), error) {
+// take reserves the node for a turn of the given kind. It waits for the node's
+// turn slot (or, exclusive, takes the node over for an intercom call; in the
+// background, waits behind everybody), connects a node that is connected on
+// demand (audionode.OnDemand) and holds it connected until the turn is
+// released, and then, on a node somebody has to answer, calls it: the node is
+// RINGING until they do. The returned context is the turn's: besides what the
+// queue ends it for, it ends with cause audionode.ErrHungUp when the far side
+// goes. release must be called exactly once; it also lets the line go, hanging
+// up at once after an exclusive turn.
+func (b *Brain) take(ctx context.Context, handle *NodeHandle, priority int, kind turnKind) (context.Context, func(), error) {
 	var (
 		turnCtx context.Context
 		release func()
 		err     error
 	)
-	if exclusive {
+	exclusive := kind == exclusiveTurn
+	switch kind {
+	case exclusiveTurn:
 		// Ahead of every ordinary waiter, whatever its priority.
 		turnCtx, release, err = handle.queue.acquireExclusive(ctx)
-	} else {
+	case backgroundTurn:
+		// Behind every other waiter, whatever its priority.
+		turnCtx, release, err = handle.queue.acquireBackground(ctx)
+	default:
 		turnCtx, release, err = handle.queue.acquire(ctx, priority)
 	}
 	if err != nil {

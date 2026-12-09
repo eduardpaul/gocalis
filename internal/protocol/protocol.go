@@ -65,11 +65,29 @@ type Request struct {
 	// Intercom fields. action == "intercom" puts NodeIDs (two or more) in a call
 	// together: a new call when none of them is in one, otherwise the others
 	// join the call some already are in. DurationSeconds is how long the call
-	// lasts from now at least (0 = the configured default). "intercom_leave"
-	// takes NodeID out of its call; "intercom_stop" ends the whole call NodeID
-	// is in.
+	// lasts from now at least (0 = the configured default), counted from when
+	// it starts.
+	//
+	// A new call waits for an answer when Wait asks for it (then NodeIDs may be
+	// a single node: a doorbell waiting for somebody at home), or when one of
+	// its nodes is one somebody has to answer and nobody is on (that node is
+	// rung). It starts once a rung node answers or any other participant joins
+	// it. WaitSeconds is how long it waits before it ends unanswered (0 = with
+	// Wait, the configured default_wait_seconds; without it, as long as a node
+	// is rung); a call that waits with a deadline goes on waiting when a rung
+	// node is not answered. WaitTone has a call that waits play a ring-back
+	// tone (425 Hz, 1.5 s on, 3 s off) to its nodes that are not rung; other
+	// turns on those nodes (tts, play, ask) go ahead of it. Wait, WaitSeconds
+	// and WaitTone do nothing on a call that does not wait, or for nodes that
+	// join a call already there.
+	//
+	// "intercom_leave" takes NodeID out of its call; "intercom_stop" ends the
+	// whole call NodeID is in.
 	NodeIDs         []string `json:"node_ids,omitempty"`
 	DurationSeconds float64  `json:"duration_seconds,omitempty"`
+	Wait            bool     `json:"wait,omitempty"`
+	WaitSeconds     float64  `json:"wait_seconds,omitempty"`
+	WaitTone        bool     `json:"wait_tone,omitempty"`
 
 	// Plugin fields. action == "plugin" sends Command to the plugin whose id
 	// (from the configuration) is Plugin. NodeID is the node the command is
@@ -125,15 +143,23 @@ type Response struct {
 
 	// Intercom event fields (event == "intercom_ringing" / "intercom_started" /
 	// "intercom_joined" / "intercom_left" / "intercom_ended"). NodeIDs and
-	// RemoteIDs (intercom pages) list who is in the call after the event;
+	// RemoteIDs (intercom pages) list who is in the call after the event,
+	// NodeIDs including the nodes still being rung, which RingingIDs lists;
 	// ParticipantID is who joined or left. "intercom_ringing" tells that a node
-	// somebody has to answer is being rung: for a new call, which starts
-	// ("intercom_started") once they answer, or, with ParticipantID, to join a
-	// running one. Reason is why the call ended ("timeout", "stopped", "left",
-	// "unanswered", "shutdown", "error") and DurationSeconds how long it
-	// lasted; on "intercom_left" it is "unanswered" or "hung_up" for a node
-	// somebody had to answer. The other events carry RemainingSeconds, the time
-	// left to its deadline.
+	// somebody has to answer is being rung: for a new call, which waits for an
+	// answer, or, with ParticipantID, to join a running one. A call that waits
+	// starts ("intercom_started") once that node answers or anybody else joins
+	// it; ParticipantID then says who started it, and a node still being rung
+	// goes on ringing to join it ("intercom_joined" when answered,
+	// "intercom_left" with reason "unanswered" when not). Reason is why the
+	// call ended ("timeout", "stopped", "left", "unanswered", "shutdown",
+	// "error") and DurationSeconds how long it lasted; on "intercom_left" it is
+	// "unanswered" or "hung_up" for a node somebody had to answer. The other
+	// events carry RemainingSeconds, the time left to its deadline (while the
+	// call waits, its whole length, which counts from the answer), and, while
+	// a call waits with a deadline, WaitRemainingSeconds, the time left until
+	// it gives up. Every call that waits is announced with "intercom_ringing"
+	// when it is created, RingingIDs empty when it rings nobody.
 	//
 	// Reason is also set on the "error" that answers a tts or play for a node
 	// somebody has to answer: "unanswered" when nobody did, "hung_up" when they
@@ -141,13 +167,15 @@ type Response struct {
 	//
 	// CallID identifies the call ("call-1", ...) on every intercom event, and
 	// "intercom_extended" tells that the call's deadline was pushed back.
-	CallID           string   `json:"call_id,omitempty"`
-	NodeIDs          []string `json:"node_ids,omitempty"`
-	RemoteIDs        []string `json:"remote_ids,omitempty"`
-	ParticipantID    string   `json:"participant_id,omitempty"`
-	Reason           string   `json:"reason,omitempty"`
-	DurationSeconds  float64  `json:"duration_seconds,omitempty"`
-	RemainingSeconds float64  `json:"remaining_seconds,omitempty"`
+	CallID               string   `json:"call_id,omitempty"`
+	NodeIDs              []string `json:"node_ids,omitempty"`
+	RemoteIDs            []string `json:"remote_ids,omitempty"`
+	RingingIDs           []string `json:"ringing_ids,omitempty"`
+	WaitRemainingSeconds float64  `json:"wait_remaining_seconds,omitempty"`
+	ParticipantID        string   `json:"participant_id,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
+	DurationSeconds      float64  `json:"duration_seconds,omitempty"`
+	RemainingSeconds     float64  `json:"remaining_seconds,omitempty"`
 
 	// Plugin is the id of the plugin an event comes from: one of its own
 	// events, whose name and Data belong to the plugin type, or the "error"

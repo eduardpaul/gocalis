@@ -112,6 +112,7 @@ func (s *Server) handleIntercomCalls(w http.ResponseWriter, r *http.Request) {
 		// A call shows the nodes in it the caller may use, and is listed when
 		// there is one.
 		if c.NodeIDs = visibleNodes(p, c.NodeIDs); len(c.NodeIDs) > 0 {
+			c.RingingIDs = visibleNodes(p, c.RingingIDs)
 			calls = append(calls, c)
 		}
 	}
@@ -129,11 +130,13 @@ type intercomMessage struct {
 	// to a connection that took the session back) | "error".
 	Event            string   `json:"event,omitempty"`
 	CallID           string   `json:"call_id,omitempty"`
-	RemoteID         string   `json:"remote_id,omitempty"`      // the remote's own id in the call
-	ResumeToken      string   `json:"resume_token,omitempty"`   // WebSocket: takes the session back after a drop
-	ParticipantID    string   `json:"participant_id,omitempty"` // who joined or left
-	NodeIDs          []string `json:"node_ids,omitempty"`       // nodes in the call; nodes to invite
-	RemoteIDs        []string `json:"remote_ids,omitempty"`     // remotes in the call
+	RemoteID         string   `json:"remote_id,omitempty"`              // the remote's own id in the call
+	ResumeToken      string   `json:"resume_token,omitempty"`           // WebSocket: takes the session back after a drop
+	ParticipantID    string   `json:"participant_id,omitempty"`         // who joined or left
+	NodeIDs          []string `json:"node_ids,omitempty"`               // nodes in the call; nodes to invite
+	RemoteIDs        []string `json:"remote_ids,omitempty"`             // remotes in the call
+	RingingIDs       []string `json:"ringing_ids,omitempty"`            // nodes in the call still being rung
+	WaitRemaining    float64  `json:"wait_remaining_seconds,omitempty"` // while the call waits with a deadline: seconds left until it gives up
 	Status           string   `json:"status,omitempty"`
 	Reason           string   `json:"reason,omitempty"`
 	Message          string   `json:"message,omitempty"`

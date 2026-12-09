@@ -81,6 +81,12 @@ type IntercomConfig struct {
 	// ends earlier. Defaults to 60s when unset (<=0).
 	DefaultTimeoutSeconds float64 `yaml:"default_timeout_seconds"`
 
+	// DefaultWaitSeconds is how long a call asked to wait for an answer
+	// ("wait") waits when the request does not say ("wait_seconds"): nobody
+	// answering or joining it by then ends it unanswered. Defaults to 60s when
+	// unset (<=0).
+	DefaultWaitSeconds float64 `yaml:"default_wait_seconds"`
+
 	// EchoCancellation controls the software acoustic echo canceller applied to
 	// each node's mic before it is mixed into the call, so a device without
 	// hardware echo cancellation does not feed its own speaker output (the
@@ -148,6 +154,15 @@ type IntercomAECConfig struct {
 func (c IntercomConfig) GetDefaultTimeoutSeconds() float64 {
 	if c.DefaultTimeoutSeconds > 0 {
 		return c.DefaultTimeoutSeconds
+	}
+	return 60
+}
+
+// GetDefaultWaitSeconds returns how long a call asked to wait for an answer
+// waits by default, falling back to 60s when unset (<=0).
+func (c IntercomConfig) GetDefaultWaitSeconds() float64 {
+	if c.DefaultWaitSeconds > 0 {
+		return c.DefaultWaitSeconds
 	}
 	return 60
 }

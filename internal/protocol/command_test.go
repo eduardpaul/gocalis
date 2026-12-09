@@ -75,6 +75,9 @@ func TestValidateIntercomActions(t *testing.T) {
 		{"intercom empty node id", Request{Action: "intercom", NodeIDs: []string{"a", ""}}, true},
 		{"intercom with duration", Request{Action: "intercom", NodeIDs: []string{"a", "b"}, DurationSeconds: 30}, false},
 		{"intercom negative duration", Request{Action: "intercom", NodeIDs: []string{"a", "b"}, DurationSeconds: -1}, true},
+		{"intercom single node with wait", Request{Action: "intercom", NodeIDs: []string{"a"}, Wait: true}, false},
+		{"intercom single node with wait_seconds only", Request{Action: "intercom", NodeIDs: []string{"a"}, WaitSeconds: 30}, true},
+		{"intercom negative wait_seconds", Request{Action: "intercom", NodeIDs: []string{"a"}, Wait: true, WaitSeconds: -1}, true},
 		{"intercom too many nodes", Request{Action: "intercom", NodeIDs: make([]string, intercom.MaxParticipants+1)}, true},
 		{"intercom_leave", Request{Action: "intercom_leave", NodeID: "a"}, false},
 		{"intercom_leave without node", Request{Action: "intercom_leave"}, true},
@@ -478,5 +481,115 @@ func TestExecutorSwitchesTheSoundMeter(t *testing.T) {
 	}
 	if err := (Request{Action: "sound", NodeID: "x", Enabled: &on, Seconds: 5 * 3600}).Validate(); err == nil {
 		t.Fatal("5 h accepted")
+	}
+}
+
+// An intercom request with wait_tone reaches the engine, and the events tell
+// who is still being rung.
+func TestIntercomRequestWithWaitTone(t *testing.T) {
+	var req Request
+	if err := json.Unmarshal([]byte(`{"action": "intercom", "node_ids": ["front_door", "telegram"], "wait_tone": true}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if !req.WaitTone {
+		t.Fatal("wait_tone was not read")
+	}
+
+	b := brain.New(nil)
+	doorNode := node.NewPhysicalNode("front_door", "local")
+	rang := make(chan struct{})
+	var once sync.Once
+	doorNode.OnStateChanged(func(_, now node.NodeState) {
+		if now == node.StateSpeaking {
+			once.Do(func() { close(rang) })
+		}
+	})
+	b.RegisterNode("front_door", &brain.NodeHandle{Node: doorNode, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}})
+	b.RegisterNode("telegram", &brain.NodeHandle{Node: node.NewPhysicalNode("telegram", "phone"), Audio: &audionode.PhoneStub{}, Config: config.NodeConfig{NodeID: "telegram"}})
+	out := &recorder{}
+	e := NewExecutor(t.Context(), b, nil, nil, out, config.SpeakerIDConfig{}, config.IntercomConfig{})
+	t.Cleanup(e.IntercomEngine.Shutdown)
+	if err := e.Submit(req); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		out.mu.Lock()
+		i := slices.IndexFunc(out.events, func(ev Response) bool { return ev.Event == "intercom_ringing" })
+		var ringing Response
+		if i >= 0 {
+			ringing = out.events[i]
+		}
+		out.mu.Unlock()
+		if i >= 0 {
+			if !slices.Equal(ringing.RingingIDs, []string{"telegram"}) || !slices.Equal(ringing.NodeIDs, []string{"front_door", "telegram"}) {
+				t.Fatalf("ringing event = %+v", ringing)
+			}
+			if data, _ := json.Marshal(ringing); !strings.Contains(string(data), `"ringing_ids":["telegram"]`) {
+				t.Fatalf("ringing event on the wire: %s", data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no intercom_ringing event")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The door plays the ring-back tone while the group is rung.
+	select {
+	case <-rang:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the door did not ring back")
+	}
+}
+
+// A door waits alone for an answer: "wait" and "wait_seconds" reach the engine,
+// and the events say how long it still waits.
+func TestIntercomRequestToWaitAlone(t *testing.T) {
+	var req Request
+	if err := json.Unmarshal([]byte(`{"action": "intercom", "node_ids": ["front_door"], "wait": true, "wait_seconds": 30}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if !req.Wait || req.WaitSeconds != 30 {
+		t.Fatalf("request = %+v", req)
+	}
+
+	b := brain.New(nil)
+	b.RegisterNode("front_door", &brain.NodeHandle{Node: node.NewPhysicalNode("front_door", "local"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}})
+	out := &recorder{}
+	e := NewExecutor(t.Context(), b, nil, nil, out, config.SpeakerIDConfig{}, config.IntercomConfig{})
+	t.Cleanup(e.IntercomEngine.Shutdown)
+	if err := e.Submit(Request{Action: "intercom", NodeIDs: []string{"front_door"}}); err == nil {
+		t.Fatal("a single node without wait was accepted")
+	}
+	if err := e.Submit(req); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		out.mu.Lock()
+		i := slices.IndexFunc(out.events, func(ev Response) bool { return ev.Event == "intercom_ringing" })
+		var ringing Response
+		if i >= 0 {
+			ringing = out.events[i]
+		}
+		out.mu.Unlock()
+		if i >= 0 {
+			if !slices.Equal(ringing.NodeIDs, []string{"front_door"}) || ringing.WaitRemainingSeconds < 29 || ringing.WaitRemainingSeconds > 30 {
+				t.Fatalf("ringing event = %+v", ringing)
+			}
+			if data, _ := json.Marshal(ringing); !strings.Contains(string(data), `"wait_remaining_seconds":`) {
+				t.Fatalf("ringing event on the wire: %s", data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no intercom_ringing event")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if calls := e.IntercomEngine.Calls(); len(calls) != 1 || !calls[0].Ringing {
+		t.Fatalf("calls = %+v", calls)
 	}
 }

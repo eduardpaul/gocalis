@@ -20,9 +20,31 @@ var ErrIntercomActive = errors.New("node is in an intercom call")
 // the human voice takes the node's speaker over TTS and assistant turns.
 var ErrPreempted = errors.New("interrupted by an intercom call")
 
+// ErrYielded is the cancellation cause of a background turn that gave way to
+// another turn requested for its node.
+var ErrYielded = errors.New("gave way to another turn")
+
 // exclusivePriority orders an exclusive (intercom) waiter ahead of every
-// ordinary one.
-const exclusivePriority = math.MaxInt
+// ordinary one, and backgroundPriority a background waiter behind every one.
+const (
+	exclusivePriority  = math.MaxInt
+	backgroundPriority = math.MinInt
+)
+
+// turnKind is how a turn shares its node with the others.
+type turnKind int
+
+const (
+	// ordinaryTurn waits for its node in priority/FIFO order.
+	ordinaryTurn turnKind = iota
+	// exclusiveTurn (an intercom call) takes the node over: it preempts the
+	// holder and rejects every ordinary request until it is released.
+	exclusiveTurn
+	// backgroundTurn (sound that only fills a gap, such as a ring-back tone)
+	// waits behind every other request and gives way to any that arrives
+	// while it holds the node: it is cut off with ErrYielded.
+	backgroundTurn
+)
 
 // nodeQueue serializes access to a single node's audio output so that at most
 // one "turn" owns the device at a time. A turn is either a speak utterance
@@ -39,6 +61,11 @@ const exclusivePriority = math.MaxInt
 // holder's turn context with ErrPreempted, and from the moment it is requested
 // until it is released every ordinary turn request, queued or new, fails with
 // ErrIntercomActive.
+//
+// A background acquire is the opposite: it is admitted only when nobody else
+// waits, and any request that arrives while it holds the node cancels its turn
+// context with ErrYielded, so the newcomer gets the node as soon as the
+// background turn has let go.
 type nodeQueue struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
@@ -47,6 +74,7 @@ type nodeQueue struct {
 	busy      bool
 	closed    bool
 	exclusive bool                    // an exclusive turn holds or is taking over the node
+	yielding  bool                    // the current holder is a background turn
 	preempt   context.CancelCauseFunc // cancels the current holder's turn context
 }
 
@@ -63,17 +91,25 @@ func newNodeQueue() *nodeQueue {
 // turn context. On failure it returns a nil context, a nil release and the
 // error (ctx.Err(), ErrIntercomActive, or a closed/full queue error).
 func (q *nodeQueue) acquire(ctx context.Context, priority int) (context.Context, func(), error) {
-	return q.acquireMode(ctx, priority, false)
+	return q.acquireMode(ctx, priority, ordinaryTurn)
 }
 
 // acquireExclusive takes the node over for an exclusive turn: the current
 // holder (if any) is preempted, ordinary waiters are rejected, and the call
 // blocks only until the preempted holder has released the node.
 func (q *nodeQueue) acquireExclusive(ctx context.Context) (context.Context, func(), error) {
-	return q.acquireMode(ctx, exclusivePriority, true)
+	return q.acquireMode(ctx, exclusivePriority, exclusiveTurn)
 }
 
-func (q *nodeQueue) acquireMode(ctx context.Context, priority int, exclusive bool) (context.Context, func(), error) {
+// acquireBackground reserves the node for a background turn: it waits until
+// no other turn holds or waits for the node, and its turn context is cancelled
+// (cause ErrYielded) as soon as another turn is requested.
+func (q *nodeQueue) acquireBackground(ctx context.Context) (context.Context, func(), error) {
+	return q.acquireMode(ctx, backgroundPriority, backgroundTurn)
+}
+
+func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind) (context.Context, func(), error) {
+	exclusive := kind == exclusiveTurn
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
@@ -94,6 +130,9 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, exclusive boo
 		}
 		// Ordinary waiters must notice the takeover and leave.
 		q.cond.Broadcast()
+	} else if kind == ordinaryTurn && q.busy && q.yielding && q.preempt != nil {
+		// A background turn gives way to every other.
+		q.preempt(ErrYielded)
 	}
 
 	w := &waiter{priority: priority, seq: q.seq}
@@ -130,6 +169,7 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, exclusive boo
 		if !q.busy && q.pq.Len() > 0 && q.pq[0] == w {
 			heap.Pop(&q.pq)
 			q.busy = true
+			q.yielding = kind == backgroundTurn
 			turnCtx, cancel := context.WithCancelCause(ctx)
 			q.preempt = cancel
 			q.mu.Unlock()
@@ -139,6 +179,7 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, exclusive boo
 				once.Do(func() {
 					q.mu.Lock()
 					q.busy = false
+					q.yielding = false
 					q.preempt = nil
 					if exclusive {
 						q.exclusive = false
@@ -154,14 +195,14 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, exclusive boo
 }
 
 // turnErr reports the error of a turn that was cut short as what cut it: an
-// intercom call taking the node over (ErrPreempted) or the far side of a node
-// hanging up (audionode.ErrHungUp), so callers see why instead of a bare
-// "context canceled".
+// intercom call taking the node over (ErrPreempted), the far side of a node
+// hanging up (audionode.ErrHungUp), or, for a background turn, another turn
+// (ErrYielded), so callers see why instead of a bare "context canceled".
 func turnErr(turnCtx context.Context, err error) error {
 	if err == nil || turnCtx == nil {
 		return err
 	}
-	if cause := context.Cause(turnCtx); errors.Is(cause, ErrPreempted) || errors.Is(cause, audionode.ErrHungUp) {
+	if cause := context.Cause(turnCtx); errors.Is(cause, ErrPreempted) || errors.Is(cause, audionode.ErrHungUp) || errors.Is(cause, ErrYielded) {
 		return cause
 	}
 	return err
