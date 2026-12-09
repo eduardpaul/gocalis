@@ -240,6 +240,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	var continuing atomic.Bool
 	// kws.asr_fallback: the idle node's utterances, cut by the VAD, go to the
 	// recognizer, one at a time (one arriving while it is busy is dropped).
+	// With kws.wake_in_call so do those of the node in an intercom call.
 	var cutter *utteranceCutter
 	asrTasks := taskgroup.New(ctx, 1)
 	if fallback := nodeCfg.KWS.ASRFallback; fallback.Enabled && verifier != nil {
@@ -386,6 +387,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	previousState := node.StateIdle
 	wakeActive := false // whether the wake stream is currently being fed
 	askInCall := false  // whether an ask was listening to the node on the last chunk of a call
+	// The recognizer listens for the wake word in a call too (kws.asr_fallback
+	// with kws.wake_in_call).
+	cutInCall := cutter != nil && nodeCfg.KWS.WakeInCall
 	// After an intercom call the device keeps playing the tail of the human's
 	// voice from its jitter buffer for a moment; that echo must not reach the
 	// wake word detector or a new ask either.
@@ -439,8 +443,14 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 					samplesToSeconds(len(utt)), len(wakematch.Words(text)), verdict.Reason, verdict.Similarity, elapsed)
 				return
 			}
-			if !handle.WakeOn() || pNode.GetState() != node.StateIdle {
-				log.Printf("[Node:%s] ASR wake: wake phrase heard, but the node is no longer idle with its wake word on\n", nodeCfg.NodeID)
+			// As for the spotter: a turn on an idle node, or, where the node
+			// opted in (kws.wake_in_call), on a node in an intercom call that
+			// no other turn is listening to.
+			state := pNode.GetState()
+			inCall := state == node.StateIntercom && nodeCfg.KWS.WakeInCall
+			free := state == node.StateIdle || (inCall && r.brain.Sessions().ActiveCount(nodeCfg.NodeID) == 0)
+			if !handle.WakeOn() || !free {
+				log.Printf("[Node:%s] ASR wake: wake phrase heard, but the node is no longer free with its wake word on\n", nodeCfg.NodeID)
 				return
 			}
 			wakeCtx, finish, err := wakeTasks.Start(ctx)
@@ -460,6 +470,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				pre:        utt,
 				heard:      text,
 				command:    command,
+				inCall:     inCall,
 				ask:        r.ask,
 				sessions:   r.brain.Sessions(),
 				events:     r.events,
@@ -565,12 +576,28 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			} else {
 				wakeActive = false
 			}
+			if listening != askInCall && (listening || cutInCall) {
+				// An ask starts: the VAD last ran before the call, for an
+				// earlier ask or (below) on the call's talk. Or it ends, and
+				// the VAD goes back to the call's talk.
+				vadGate.Reset()
+			}
 			if listening {
-				if !askInCall {
-					// The VAD last ran before the call, or for an earlier ask.
-					vadGate.Reset()
-				}
 				feedSessions(samples, state)
+			}
+			if cutInCall {
+				// The utterances said into the node during the call, cut by
+				// the VAD, go to the recognizer as those of an idle node do.
+				// Not while a turn listens to the node (the wake word's own
+				// ask, or one sent into the call), a detection is being
+				// played out, or the wake word is off.
+				if !listening && !wakePending.Load() && handle.WakeOn() {
+					if utt := cutter.feed(samples, vadGate.Speech(samples)); utt != nil {
+						asrWake(utt)
+					}
+				} else {
+					cutter.reset()
+				}
 			}
 			askInCall = listening
 			return

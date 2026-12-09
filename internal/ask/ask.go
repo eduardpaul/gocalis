@@ -68,7 +68,8 @@ type Config struct {
 	// verification, the result): no prompt, no start chime, no listening.
 	// Transcript, when set too, is what the caller wants reported as said
 	// (the command without the wake phrase) and saves the recognizer's run.
-	// Not with Continuation or InCall.
+	// With InCall the stop chime is for the node alone, set aside from its
+	// call while it plays. Not with Continuation.
 	Captured   []float32
 	Transcript string
 }
@@ -571,6 +572,12 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	sess, closeSession := e.openSession(cfg)
 	defer closeSession()
 
+	// An utterance in hand (cfg.Captured) is what the turn heard: there is
+	// nothing to prompt or listen for, only its end to announce to the node.
+	if len(cfg.Captured) > 0 {
+		return e.endInCall(request, cfg, handle, hold, sess, cfg.Captured, failed)
+	}
+
 	// The prompt, then the "listening" chime, as one clip.
 	cue, rate := chimePCM(chimeStart), chimeSampleRate
 	if strings.TrimSpace(cfg.TTSText) != "" {
@@ -640,9 +647,18 @@ func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHa
 	if len(captured) == 0 {
 		return result("silence_timeout", "")
 	}
-	transcription, err := e.transcribe(ctx, cfg, handle, captured)
-	if err != nil {
-		return result("error", "ASR failed: "+err.Error())
+	var transcription string
+	if len(cfg.Captured) > 0 && cfg.Transcript != "" {
+		// What the caller heard in the utterance it brought.
+		transcription = cfg.Transcript
+		if err := handle.Recorder.Save(captured); err != nil {
+			log.Printf("[Ask:%s] recording: %v", cfg.NodeID, err)
+		}
+	} else {
+		var err error
+		if transcription, err = e.transcribe(ctx, cfg, handle, captured); err != nil {
+			return result("error", "ASR failed: "+err.Error())
+		}
 	}
 	res := result("success", "")
 	res.Transcription = transcription
@@ -706,8 +722,8 @@ func (c Config) Validate() error {
 	if len(c.TTSText) > ai.MaxTextBytes {
 		return fmt.Errorf("prompt exceeds %d bytes", ai.MaxTextBytes)
 	}
-	if len(c.Captured) > 0 && (c.Continuation != nil || c.InCall) {
-		return fmt.Errorf("an utterance already captured is not with a continuation or in a call")
+	if len(c.Captured) > 0 && c.Continuation != nil {
+		return fmt.Errorf("an utterance already captured is not with a continuation")
 	}
 	if c.Transcript != "" && len(c.Captured) == 0 {
 		return fmt.Errorf("a transcript needs the utterance it is of")

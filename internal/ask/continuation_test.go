@@ -141,7 +141,7 @@ func TestCapturedPlaysTheStopChimeOnly(t *testing.T) {
 
 // An utterance in hand without a transcript goes through the recognizer like
 // speech the ask captured itself; a transcript without its utterance, or an
-// utterance in a call, is refused.
+// utterance with a continuation, is refused.
 func TestCapturedWithoutTranscriptIsTranscribed(t *testing.T) {
 	b := brain.New(testTTS{err: errorPromptNotExpected{}})
 	asr := &testASR{}
@@ -159,7 +159,6 @@ func TestCapturedWithoutTranscriptIsTranscribed(t *testing.T) {
 	}
 	for name, cfg := range map[string]Config{
 		"transcript alone":  {NodeID: "test", Transcript: "hola"},
-		"captured in call":  {NodeID: "test", Captured: utt, InCall: true},
 		"with continuation": {NodeID: "test", Captured: utt, Continuation: session.New("s", "test")},
 	} {
 		if err := cfg.Validate(); err == nil {

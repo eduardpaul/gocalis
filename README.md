@@ -476,7 +476,11 @@ Four per-node options under `kws:`, after Home Assistant's Voice Support app
   listens. `max_seconds`, `end_silence_seconds`, `pre_roll_seconds` and
   `min_speech_seconds` say how utterances are cut. It runs the recognizer on
   everything said near the node: enable it only where that is acceptable. The
-  `wake` event's `detector` is then `recognizer`.
+  `wake` event's `detector` is then `recognizer`. With `wake_in_call` it also
+  listens while the node is in an intercom call, to what the node says into
+  the call (and, on a node that hears its own speaker, to what the others
+  say): a command in the same utterance is taken at once, the node hearing
+  the stop chime alone.
 
 `tools/wakeeval` measures the first three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.
@@ -775,6 +779,9 @@ a call does not put a node out of the assistant's reach.
   an ordinary command. The others still hear the wake word itself, and the
   start of a command said in the same breath: the node is set aside once the
   wake word has been recognised.
+
+  With `kws.asr_fallback` the recognizer listens for the wake word in the
+  call too, as it does on the idle node.
 
   Enable it only on a node whose microphone does not pick up its own speaker
   (a speakerphone with hardware echo cancellation). On any other node, whoever

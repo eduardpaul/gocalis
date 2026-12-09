@@ -516,6 +516,9 @@ type KWSConfig struct {
 // replies and listens, as after the spotter. It costs a recognizer run per
 // utterance said near the node, it transcribes whoever speaks there, and the
 // turn starts when the utterance ends. Needs verify.enabled with phrases.
+//
+// With WakeInCall it also listens while the node is in an intercom call, to
+// what the node's microphone sends into the call.
 type ASRFallbackConfig struct {
 	Enabled bool `yaml:"enabled"`
 
