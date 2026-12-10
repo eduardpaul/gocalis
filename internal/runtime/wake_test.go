@@ -312,3 +312,42 @@ func TestWakeTurnInCallRefused(t *testing.T) {
 		t.Fatalf("events = %v, last = %+v, turns = %d", events.names(), ev, len(asker.calls))
 	}
 }
+
+// A command said with the wake word and already over when the check ran
+// ("Ambrosio, cuelga" in a call: nothing follows the detection): the check's
+// own transcript is the command, with no reply and no listening for another.
+func TestWakeTurnCommandHeardByTheCheck(t *testing.T) {
+	for _, inCall := range []bool{false, true} {
+		turn, asker, events, sessions := newTurn(t, turnSetup{
+			verify: true, heard: "Ambrosio cuelga.", oneBreath: true, speech: pause, inCall: inCall,
+			results: []ask.Result{{Status: "success", Transcription: "cuelga.", InCall: inCall}},
+		})
+		turn.run(context.Background())
+
+		if len(asker.calls) != 1 || asker.calls[0].Transcript != "cuelga." || len(asker.calls[0].Captured) == 0 || asker.calls[0].Continuation != nil {
+			t.Fatalf("in call %v: turns = %+v, want one with the command in hand", inCall, asker.calls)
+		}
+		if ev := events.last(); !slices.Equal(events.names(), []string{"wake"}) || ev.Text != "cuelga." || ev.InCall != inCall {
+			t.Fatalf("in call %v: events = %v, wake = %+v", inCall, events.names(), ev)
+		}
+		if n := sessions.ActiveCount(testNode); n != 0 {
+			t.Fatalf("in call %v: %d sessions left on the node", inCall, n)
+		}
+	}
+}
+
+// Speech after the detection is still one breath: the check's transcript is
+// only the start of the command, so the turn listens on as before.
+func TestWakeTurnCheckTranscriptDoesNotCutOneBreath(t *testing.T) {
+	turn, asker, events, _ := newTurn(t, turnSetup{
+		verify: true, heard: "ambrosio enciende", oneBreath: true, speech: commandAt,
+		results: []ask.Result{{Status: "success", Transcription: "Ambrosio, enciende la luz del patio."}},
+	})
+	turn.run(context.Background())
+	if len(asker.calls) != 1 || asker.calls[0].Continuation == nil {
+		t.Fatalf("turns = %+v, want the one-breath turn", asker.calls)
+	}
+	if ev := events.last(); ev.Text != "enciende la luz del patio." {
+		t.Fatalf("wake = %+v", ev)
+	}
+}

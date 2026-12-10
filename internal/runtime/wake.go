@@ -98,6 +98,10 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 
+	// What the second opinion heard after the wake phrase: a command said in
+	// the same breath and already over by the time the check ran ("Ambrosio,
+	// cuelga" in a call, where the spotter fires late). "" when none.
+	spotted := ""
 	if t.verifier != nil {
 		wakeflow.WaitFed(wakeCtx, t.follow, t.postroll)
 		after := t.follow.Snapshot()
@@ -123,6 +127,11 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 			})
 			return
 		}
+		if verdict.Accepted && verdict.Transcript != "" {
+			if after, found := ai.StripWake(t.node.KWS.Verify, t.keyword, verdict.Transcript, t.lang); found && len(wakematch.Words(after)) > 0 {
+				spotted = after
+			}
+		}
 	}
 
 	// The recognizer found the wake phrase with a command after it, in the
@@ -139,6 +148,12 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	if !followed {
 		dropFollow()
+	}
+	// Nothing follows, but the check already heard a command after the wake
+	// word: it is in hand, as the recognizer's would be.
+	if !inHand && !followed && spotted != "" {
+		log.Printf("[Node:%s] AutoAsk: the wake check heard a command with the wake word, said before the detection settled.\n", t.node.NodeID)
+		t.command, inHand = spotted, true
 	}
 
 	// The spoken reply to the wake word, played on the node. When no
