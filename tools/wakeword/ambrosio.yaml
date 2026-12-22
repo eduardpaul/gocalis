@@ -1,0 +1,67 @@
+# The wake word "Ambrosio" for openWakeWord. Read by generate.py, train.py and evaluate.py.
+name: ambrosio                # also what the recognizer must hear in every wake word clip
+
+# As a Spanish voice should say them: "Hey" is written "Ey" and "Jey".
+positive: ["Ambrosio.", "Ambrosio.", "Ambrosio.", "¡Ambrosio!", "¿Ambrosio?", "Ey, Ambrosio.", "Jey Ambrosio.", "Oye, Ambrosio."]
+
+# Must not fire: close in sound, or parts of the wake word.
+near_misses:
+  - ambrosía
+  - la ambrosía de los dioses
+  - Ambrosia
+  - ámbar
+  - hambre
+  - un hombre
+  - hay un hombre
+  - hombros
+  - ambos
+  - ambos lados
+  - Ambrona
+  - embrollo
+  - embrague
+  - en brazos
+  - sombrío
+  - el sombrero
+  - asombroso
+  - Eusebio
+  - Eugenio
+  - Antonio
+  - Ambroz
+  - brócoli
+  - curioso
+  - precioso
+  - gracioso
+  - el negocio
+  - el socio
+  - el divorcio
+  - un sorbo
+  - ambicioso
+  - amoroso
+  - hey, Antonio
+  - ey, un momento
+  - oye, Eusebio
+
+# Said after the wake word in one breath, and on their own as negatives.
+commands:
+  - enciende la luz del salón
+  - apaga la televisión
+  - qué hora es
+  - sube la persiana
+  - pon música
+  - abre la puerta del garaje
+  - baja la temperatura
+  - qué tiempo hará mañana
+  - apaga todas las luces
+  - pon una alarma a las siete
+  - quién está en la puerta
+  - cuelga
+  - añade el salón a la llamada
+
+# Voices kept out of training, to test on speakers the model never heard.
+test_voices: {piper: [es_ES-sharvard-medium], supertonic: [8, 9]}
+supertonic_blends: 200        # training speakers mixed from the other Supertonic voices
+
+sizes:
+  # clips per split; windows = augmented copies of each training clip
+  pilot: {positive: 500, negative: 350, positive_test: 100, negative_test: 100, windows: 3, speech_hours: 0.6, eval_hours: 1, steps: 8000}
+  full: {positive: 12000, negative: 12000, positive_test: 600, negative_test: 600, windows: 4, speech_hours: 19, eval_hours: 10, steps: 50000}

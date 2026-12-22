@@ -1,0 +1,28 @@
+# openWakeWord training (setup.sh installs these; torch from the CPU index).
+# onnxruntime is gocalis's own version (sherpa-onnx-go bundles 1.24.4), so training computes what the node will.
+# Newer ones (seen in 1.27) can return wrong convolutions on arm64: move both together.
+acoustics==0.2.6
+audiomentations==0.43.1
+audioop-lts==0.3.1
+mutagen==1.48.1
+numpy==2.5.5
+onnx==1.24.0
+onnxruntime==1.24.4
+onnxscript==0.7.2
+piper-tts==1.9.2
+pronouncing==0.3.0
+pyarrow==27.0.0
+PyYAML==6.0.5
+requests==2.34.2
+scikit-learn==1.10.0
+scipy==1.18.1
+sherpa-onnx==2.0.4
+soundfile==0.14.0
+soxr==0.5.0.post1
+speechbrain==1.1.2
+torch==2.16.0+cpu
+torch-audiomentations==0.12.0
+torchaudio==2.11.1+cpu
+torchinfo==1.8.0
+torchmetrics==1.9.0
+tqdm==4.70.2
