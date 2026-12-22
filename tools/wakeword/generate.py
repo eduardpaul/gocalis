@@ -15,7 +15,7 @@ import soundfile as sf
 import soxr
 import yaml
 
-from audio import DATA, HOME, RATE, trim
+from audio import DATA, HOME, LEAD, RATE, trim
 
 MODELS = os.path.join(os.environ.get("GOCALIS_DIR", os.path.join(os.path.dirname(__file__), "../..")), "models")
 SUPERTONIC = f"{MODELS}/supertonic"
@@ -94,7 +94,7 @@ def job(args):
         x, sr = (piper if kind == "piper" else supertonic)(voice, speaker, text, rng)
         x = trim(soxr.resample(x, sr, RATE))
         x = x * 0.7 / max(np.abs(x).max(), 1e-6)
-        if len(x) >= 0.25 * RATE and (not name or heard(x, name) >= 0.8):
+        if len(x) >= LEAD + 0.25 * RATE and (not name or heard(x, name) >= 0.8):
             sf.write(path + ".tmp", x, RATE, format="WAV", subtype="PCM_16")
             os.rename(path + ".tmp", path)
             return 1
@@ -105,6 +105,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "ambrosio.yaml"))
     p.add_argument("--size", default="pilot")
+    p.add_argument("--only", choices=("train", "test"), help="just this split")
     p.add_argument("--workers", type=int, default=2)
     a = p.parse_args()
     cfg = yaml.safe_load(open(a.config))
@@ -115,7 +116,7 @@ def main():
                 "test": [("piper", v, s) for v in held["piper"] for s in (0, 1)] + [("supertonic", f"{SUPERTONIC}/voice.bin", s) for s in held["supertonic"]]}
     negatives = [t.capitalize() + "." for t in cfg["near_misses"]] * 2 + [c.capitalize() + "." for c in cfg["commands"]]
     jobs = []
-    for split in ("train", "test"):
+    for split in (a.only,) if a.only else ("train", "test"):
         for label, texts in (("positive", cfg["positive"]), ("negative", negatives)):
             out = HOME / cfg["name"] / "clips" / f"{label}_{split}"
             out.mkdir(parents=True, exist_ok=True)

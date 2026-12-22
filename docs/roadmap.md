@@ -102,7 +102,11 @@ spotter's CPU, and its card's evidence is one 9-minute clip. Not adopted. As
 a second spotter beside the English one it might add the quiet and faint
 rooms; that union is not measured.
 
-#### Or: a wake word model trained for "Hey Alfred"
+#### Next: a wake word model of our own
+
+**Started:** the training kit is in [`tools/wakeword`](../tools/wakeword/README.md); the choice of engine, how it
+fits in gocalis and the first measurement in [openwakeword.md](openwakeword.md). What was thought before:
+
 
 openWakeWord and microWakeWord train a small model for one wake word from
 synthesized speech, and community tools train them in Spanish. It would need

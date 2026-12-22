@@ -14,7 +14,7 @@ import numpy as np
 import scipy.special
 import yaml
 
-from audio import DATA, HOME, RATE, Features, Room, level, load, place, spanish
+from audio import DATA, HOME, LEAD, RATE, Features, Room, level, load, place, spanish, trim
 
 if not hasattr(scipy.special, "sph_harm"):  # acoustics (an openWakeWord import) wants the old name
     scipy.special.sph_harm = lambda m, n, t, p: scipy.special.sph_harm_y(n, m, p, t)
@@ -31,7 +31,7 @@ def _init(seed, neg):
 def clip_windows(args):
     path, positive, n = args
     room, f, rng = _w["room"], _w["features"], _w["room"].rng
-    x, out = load(path), []
+    x, out = trim(load(path)) if positive else load(path), []
     for _ in range(n):
         other = lambda p: load(rng.choice(_w["negatives"])) if rng.random() < p else None
         if positive:
@@ -46,7 +46,7 @@ def clip_windows(args):
 def half_windows(path):
     """The first half of the wake word alone, which must not fire."""
     room, rng, x = _w["room"], _w["room"].rng, load(path)
-    x = x[: int(len(x) * rng.uniform(0.35, 0.6))]
+    x = x[: LEAD + int((len(x) - LEAD) * rng.uniform(0.35, 0.6))]
     return _w["features"].window(room.hear(place(x, int(rng.uniform(0, 1) * RATE)), level(x)))[None].astype(np.float16)
 
 

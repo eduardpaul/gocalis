@@ -21,7 +21,11 @@ $py evaluate.py --size full     # against sherpa's spotter, on voices it never h
 Keep the `taskset`: this Pi also runs the house. With all four cores taken and memory short, the cameras
 stalled and Zigbee2MQTT restarted (2026-12-22). `/tmp` is in memory here: put nothing big there.
 
-`--size pilot` (the default) is the same path in small, to check a change; its model is not one to use.
+The full run is long: about 7 hours to speak 25000 clips (1 s each), then some 4 hours
+of features and training (reckoned from the pilot, not yet run). `--size smoke` runs the
+whole path in minutes, to check a change; `pilot` (the default) gives a first idea. Neither is a model to use
+(the smoke one hears nothing).
+Clips that exist are kept whatever the size, so delete `ambrosio/clips/` after changing how they are made.
 Feature files are kept in `ambrosio/features-<size>/`: delete that folder after changing the clips,
 the household recordings or how `audio.py` makes a clip sound.
 
@@ -35,7 +39,7 @@ good, and only they tell which threshold to use. WAV files of any rate in:
 
 | folder (in `$WAKEWORD_HOME/ambrosio/household/`) | what |
 |---|---|
-| `train/positive/` | one "Ambrosio" a file, cut close: each person, near and far, through each microphone |
+| `train/positive/` | one "Ambrosio" a file, starting at least 0.3 s before it and ending right after it: each person, near and far, through each microphone |
 | `train/negative/` | ordinary sound of the rooms, any length, nobody saying it |
 | `test/positive/`, `test/negative/` | the same, from another day; never trained on. An hour or more of `negative` |
 

@@ -63,5 +63,6 @@ supertonic_blends: 200        # training speakers mixed from the other Supertoni
 
 sizes:
   # clips per split; windows = augmented copies of each training clip
+  smoke: {positive: 40, negative: 40, positive_test: 8, negative_test: 8, windows: 1, speech_hours: 0.05, eval_hours: 0.05, steps: 300}
   pilot: {positive: 500, negative: 350, positive_test: 100, negative_test: 100, windows: 3, speech_hours: 0.6, eval_hours: 1, steps: 8000}
   full: {positive: 12000, negative: 12000, positive_test: 600, negative_test: 600, windows: 4, speech_hours: 19, eval_hours: 10, steps: 50000}

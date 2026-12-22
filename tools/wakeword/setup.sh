@@ -45,7 +45,10 @@ data() {
 mww() {
   [ -x "$home/venv-mww/bin/python" ] || python3 -m venv "$home/venv-mww"
   "$home/venv-mww/bin/pip" install -q -r "$here/requirements-mww.txt"
-  "$home/venv-mww/bin/pip" install -q --no-deps "microwakeword @ git+https://github.com/OHF-Voice/micro-wake-word@4665173"
+  # From a checkout: installed as a package it comes without its audio folder.
+  [ -d "$home/micro-wake-word" ] || git clone -q https://github.com/OHF-Voice/micro-wake-word "$home/micro-wake-word"
+  git -C "$home/micro-wake-word" checkout -q 4665173
+  "$home/venv-mww/bin/pip" install -q --no-deps -e "$home/micro-wake-word"
 }
 
 mww_negatives() {

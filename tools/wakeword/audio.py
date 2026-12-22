@@ -22,15 +22,22 @@ def load(path_or_bytes):
     return x if sr == RATE else soxr.resample(x, sr, RATE).astype(np.float32)
 
 
-def trim(x, db=-40.0, pad=0.02):
-    """Cut the silence around the speech, so where the word ends is known."""
+LEAD = int(0.3 * RATE)
+
+
+def trim(x, db=-40.0):
+    """Cut the silence around the speech, so where the word ends is known; it starts LEAD samples in.
+
+    The lead keeps the voice's soft onset. Cut 20 ms before the speech, sherpa's spotter hears 1 of 10
+    "Ambrosio"s; with 200 ms or more, 10 of 10. A comparison without it is unfair to it.
+    """
     n = 160
     frames = np.sqrt(np.mean(x[: len(x) // n * n].reshape(-1, n) ** 2, axis=1) + 1e-12)
     loud = np.flatnonzero(frames > frames.max() * 10 ** (db / 20))
     if not len(loud):
         return x
-    p = int(pad * RATE)
-    return x[max(0, loud[0] * n - p): (loud[-1] + 1) * n + p]
+    a = loud[0] * n
+    return np.concatenate([np.zeros(max(0, LEAD - a), x.dtype), x[max(0, a - LEAD): (loud[-1] + 1) * n + n]])
 
 
 def level(x):
