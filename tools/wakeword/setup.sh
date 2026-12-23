@@ -2,14 +2,13 @@
 # Set up what training a wake word needs, outside the repository: $WAKEWORD_HOME (~/wakeword-training).
 #   setup.sh                   openWakeWord: Python environment, base models, voices, rooms, noise, Spanish speech (1.5 GB)
 #   setup.sh --negatives       and its 2000 h of general audio, as features (17 GB); training needs it
-#   setup.sh --mww             microWakeWord's environment
-#   setup.sh --mww-negatives   and its negative features (5.6 GB)
+#   setup.sh --home            what a home sounds like, for evaluate.py (2 GB)
 # What is already there is kept, so it can be run again after a failure.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 home=${WAKEWORD_HOME:-$HOME/wakeword-training}
 hf=https://huggingface.co
-mkdir -p "$home"/data/{oww-base,voices,rirs,noise,negatives,speech-es,mww-negatives}
+mkdir -p "$home"/data/{oww-base,voices,rirs,noise,negatives,speech-es,home}
 
 get() { # url file: resumes, and the file has its name only once it is whole
   [ -s "$2" ] && return
@@ -42,29 +41,10 @@ data() {
   [ -n "$(ls "$home"/data/noise/*.wav 2>/dev/null)" ] || "$home/venv-oww/bin/python" "$here/noise.py" "$home/data/noise/audioset-bal-00.parquet"
 }
 
-mww() {
-  [ -x "$home/venv-mww/bin/python" ] || python3 -m venv "$home/venv-mww"
-  "$home/venv-mww/bin/pip" install -q -r "$here/requirements-mww.txt"
-  # From a checkout: installed as a package it comes without its audio folder.
-  [ -d "$home/micro-wake-word" ] || git clone -q https://github.com/OHF-Voice/micro-wake-word "$home/micro-wake-word"
-  git -C "$home/micro-wake-word" checkout -q 4665173
-  "$home/venv-mww/bin/pip" install -q --no-deps -e "$home/micro-wake-word"
-}
-
-mww_negatives() {
-  local f
-  for f in dinner_party dinner_party_eval no_speech speech; do
-    [ -d "$home/data/mww-negatives/$f" ] && continue
-    get "$hf/datasets/kahrendt/microwakeword/resolve/main/$f.zip" "$home/data/mww-negatives/$f.zip"
-    python3 -m zipfile -e "$home/data/mww-negatives/$f.zip" "$home/data/mww-negatives/" && rm "$home/data/mww-negatives/$f.zip"
-  done
-}
-
 case "${1:-}" in
   "") oww; data ;;
   --negatives) get $hf/datasets/davidscripka/openwakeword_features/resolve/main/openwakeword_features_ACAV100M_2000_hrs_16bit.npy "$home/data/negatives/openwakeword_features_ACAV100M_2000_hrs_16bit.npy" ;;
-  --mww) mww ;;
-  --mww-negatives) mww_negatives ;;
-  *) sed -n '2,8p' "$0"; exit 2 ;;
+  --home) for i in 00 01 02; do get $hf/datasets/agkphysics/AudioSet/resolve/main/data/eval/$i.parquet "$home/data/home/$i.parquet"; done ;;
+  *) sed -n '2,7p' "$0"; exit 2 ;;
 esac
 echo "ready: $home"

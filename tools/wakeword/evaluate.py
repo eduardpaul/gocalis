@@ -1,7 +1,10 @@
-"""Measure a wake word model, and sherpa's spotter beside it, on speakers it was not trained on.
+"""Measure wake word models, and sherpa's spotter beside them, on speakers they were not trained on.
 
 Recall in a room and through a camera's 8 kHz microphone, near misses that fire, and false alarms per
-hour of read Spanish speech. Recordings in <name>/household/test/{positive,negative} are measured apart:
+hour of read Spanish speech and of what a home hears (AudioSet: music, television, chores). A model is
+openWakeWord's classifier or LiveKit's standard or micro network; which one shows in its inputs. A
+threshold means something else in each, so they are compared at the same false alarms per hour.
+Recordings in <name>/household/test/{positive,negative} are measured apart:
 those are the numbers to choose the threshold by.
 """
 import argparse
@@ -13,28 +16,79 @@ import numpy as np
 import onnxruntime as ort
 import yaml
 
-from audio import HOME, RATE, Features, Room, level, load, spanish
+from audio import DATA, HOME, RATE, STEP, Features, Room, level, load, spanish
 
 REPO = Path(os.environ.get("GOCALIS_DIR", Path(__file__).resolve().parents[2]))
 KWS = REPO / "models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 _w = {}
 
 
-def _init(model):
-    import sherpa_onnx as so
+def session(path):
     o = ort.SessionOptions()
     o.intra_op_num_threads = 1
     o.log_severity_level = 3
-    _w.update(features=Features(), cls=ort.InferenceSession(model, o, providers=["CPUExecutionProvider"]))
+    return ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"])
+
+
+class OpenWakeWord:
+    def __init__(self, path):
+        self.f, self.s = Features(), session(path)
+        self.name = self.s.get_inputs()[0].name
+
+    def __call__(self, x):
+        f = np.concatenate([np.zeros((15, 96), np.float32), self.f.stream(x)])
+        return np.array([self.s.run(None, {self.name: f[None, i: i + 16]})[0].item() for i in range(len(f) - 15)])
+
+
+class LiveKit:
+    """One step per 80 ms, its state carried along; it starts from two seconds of silence."""
+
+    def __init__(self, path):
+        self.s = session(path)
+        self.outs = [o.name.removesuffix("_out") for o in self.s.get_outputs()[1:]]
+        self.zero = {i.name: np.zeros(i.shape, np.int64 if "int64" in i.type else np.float32) for i in self.s.get_inputs()}
+        self.input = "chunk" if "chunk" in self.zero else "mel"
+        del self.zero[self.input]
+        if self.input == "mel":   # the micro network leaves the log-mel to its host
+            import json
+            import librosa
+            meta = self.s.get_modelmeta().custom_metadata_map
+            self.params = next(json.loads(v) for k, v in meta.items() if "mel" in k)
+            self.fb = librosa.filters.mel(sr=RATE, n_fft=512, n_mels=40, fmin=40, fmax=7600).T.astype(np.float32)
+            self.win = np.concatenate([np.zeros(112), np.hanning(402)[1:-1]]).astype(np.float32)
+
+    def steps(self, x):
+        x = x[: len(x) // STEP * STEP]
+        if self.input == "chunk":
+            return x.reshape(-1, 1, STEP).astype(np.float32)
+        f = np.lib.stride_tricks.sliding_window_view(np.concatenate([np.zeros(352, np.float32), x]), 512)[::160]
+        out = []
+        for i in range(0, len(f), 4096):
+            z = np.fft.rfft(f[i: i + 4096] * self.win, axis=1)
+            floor, offset, scale = self.params
+            out.append((np.log((z.real ** 2 + z.imag ** 2) @ self.fb + floor) + offset) / scale)
+        return np.concatenate(out).reshape(-1, 1, 8, 40).astype(np.float32)
+
+    def __call__(self, x):
+        state, out = dict(self.zero), []
+        for c in self.steps(np.concatenate([np.zeros(25 * STEP, np.float32), x])):
+            r = self.s.run(None, {self.input: c, **state})
+            state = dict(zip(self.outs, r[1:]))
+            out.append(r[0].item())
+        return np.array(out[25:])
+
+
+def _init(models):
+    import sherpa_onnx as so
+    _w["models"] = [(OpenWakeWord if not {"chunk", "mel"} & {i.name for i in session(m).get_inputs()} else LiveKit)(m) for m in models]
     part = lambda n: str(KWS / f"{n}-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
     _w["kws"] = so.KeywordSpotter(tokens=str(KWS / "tokens.txt"), encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"),
                                   keywords_file=str(REPO / "keywords.txt"), keywords_threshold=0.25, num_threads=1)
 
 
 def scores(x):
-    f = np.concatenate([np.zeros((15, 96), np.float32), _w["features"].stream(x)])
-    name = _w["cls"].get_inputs()[0].name
-    return np.array([_w["cls"].run(None, {name: f[None, i: i + 16]})[0].item() for i in range(len(f) - 15)])
+    """Each model's score per 80 ms."""
+    return [m(x) for m in _w["models"]]
 
 
 def spotter(x):
@@ -60,11 +114,10 @@ def clip(args):
     s = np.concatenate([np.zeros(int(1.5 * RATE), np.float32), x, load(follow) if follow else np.zeros(0, np.float32), np.zeros(RATE, np.float32)])
     s = Room(rng).hear(s, level(x), snr=(3, 20), p_camera=float(cond == "camera"))
     a, end = 1.5, 1.5 + len(x) / RATE
-    sc = scores(s)[int(a / 0.08): int((end + 0.8) / 0.08) + 1]
+    sc = [m[int(a / 0.08): int((end + 0.8) / 0.08) + 1] for m in scores(s)]
     at = [t for t in spotter(s) if a <= t <= end + 0.8]
-    # When each fired, from the end of the word: kws.one_breath looks for a command after that.
-    fired = np.flatnonzero(sc >= 0.5)
-    return cond, sc.max(), bool(at), (int(a / 0.08) + fired[0] + 1) * 0.08 - end if len(fired) else None, at[0] - end if at else None
+    # Beside the scores, when each step ends, from the end of the word: kws.one_breath looks for a command after that.
+    return cond, sc, (int(a / 0.08) + 1) * 0.08 - end, at[0] - end if at else None
 
 
 def long(args):
@@ -74,56 +127,87 @@ def long(args):
     return len(x) / RATE / 3600, scores(x), len(spotter(x))
 
 
-def alarms(sc, th, hold=25):
-    """Detections at th, one per two seconds."""
-    n, last = 0, -hold
+def home_sounds():
+    """A minute at a time of AudioSet's evaluation clips, which no training here uses."""
+    import pyarrow.parquet as pq
+    held = []
+    for f in sorted((DATA / "home").glob("*.parquet")):
+        for b in pq.ParquetFile(f).iter_batches(batch_size=16):
+            for r in b.to_pylist():
+                held.append(load(r["audio"]["bytes"]))
+                if len(held) == 6:
+                    yield np.concatenate(held)
+                    held = []
+
+
+HOLD = 25   # one detection per two seconds
+
+
+def alarms(sc, th):
+    n, last = 0, -HOLD
     for i in np.flatnonzero(sc >= th):
-        if i - last >= hold:
+        if i - last >= HOLD:
             n, last = n + 1, i
     return n
+
+
+def threshold(streams, hours, rate):
+    """The lowest threshold with at most `rate` detections per hour."""
+    peaks = np.unique(np.concatenate([[s[i: i + HOLD].max() for i in range(0, len(s), HOLD)] for s in streams]))
+    lo, hi = 0, len(peaks)          # peaks[hi:] are few enough; past the last one nothing fires
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if sum(alarms(s, peaks[mid]) for s in streams) <= rate * hours:
+            hi = mid
+        else:
+            lo = mid + 1
+    return peaks[lo] if lo < len(peaks) else np.nextafter(peaks[-1], 2)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "ambrosio.yaml"))
     p.add_argument("--size", default="pilot")
-    p.add_argument("--model")
+    p.add_argument("--model", nargs="+", help="models to compare (default: the one trained at --size)")
+    p.add_argument("--rates", type=float, nargs="+", default=[1, 0.5, 0.2], help="false alarms per hour to compare at")
     p.add_argument("--workers", type=int, default=2)
     a = p.parse_args()
     cfg = yaml.safe_load(open(a.config))
     home, size = HOME / cfg["name"], cfg["sizes"][a.size]
-    model = a.model or str(home / f"{cfg['name']}-{a.size}.onnx")
+    models = a.model or [str(home / f"{cfg['name']}-{a.size}.onnx")]
     neg = sorted((home / "clips/negative_test").glob("*.wav"))
-    jobs = {k: [(q, c, neg[i % len(neg)] if i % 2 and k == "positive" else None, [i, c == "camera"]) for c in ("room", "camera") for i, q in
-                enumerate(sorted((home / f"clips/{k}_test").glob("*.wav")))] for k in ("positive", "negative")}
-    ths = (0.3, 0.5, 0.7, 0.8, 0.9, 0.95)
-    rows, late = [], {}
-    with ProcessPoolExecutor(a.workers, initializer=_init, initargs=(model,)) as pool:
-        for kind, js in jobs.items():
-            r = list(pool.map(clip, js, chunksize=4))
-            if kind == "positive":
-                late = {n: [x[i] for x in r if x[i] is not None] for n, i in (("model at 0.5", 3), ("sherpa", 4))}
-            for c in ("room", "camera"):
-                s, k = np.array([x[1] for x in r if x[0] == c]), np.mean([x[2] for x in r if x[0] == c])
-                what = "wake words heard" if kind == "positive" else "near misses that fire"
-                rows.append((f"{what}, {c} (%, {len(s)})", [100 * np.mean(s >= t) for t in ths], 100 * k))
-        def hours(name, items):
-            r = list(pool.map(long, items, chunksize=2))
-            h = sum(x[0] for x in r)
-            rows.append((f"{name} (per hour, {h:.1f} h)", [sum(alarms(x[1], t) for x in r) / h for t in ths], sum(x[2] for x in r) / h))
-        hours("false alarms, Spanish speech", ((x, i) for i, x in enumerate(spanish(["test"], size["eval_hours"]))))
+    clips, quiet = {}, {}
+    with ProcessPoolExecutor(a.workers, initializer=_init, initargs=(models,)) as pool:
+        for kind in ("positive", "negative"):
+            jobs = [(q, c, neg[i % len(neg)] if i % 2 and kind == "positive" else None, [i, c == "camera"]) for c in ("room", "camera")
+                    for i, q in enumerate(sorted((home / f"clips/{kind}_test").glob("*.wav")))]
+            clips[kind] = list(pool.map(clip, jobs, chunksize=4))
+        quiet["speech"] = list(pool.map(long, ((x, i) for i, x in enumerate(spanish(["test"], size["eval_hours"]))), chunksize=2))
+        quiet["home"] = list(pool.map(long, ((x, None) for x in home_sounds()), chunksize=2))
         house = home / "household/test"
-        if real := sorted((house / "positive").glob("*.wav")):
-            r = [(x[1].max(), x[2] > 0) for x in pool.map(long, [(load(q), None) for q in real])]
-            rows.append((f"HOUSEHOLD wake words heard (%, {len(r)})", [100 * np.mean([s >= t for s, _ in r]) for t in ths], 100 * np.mean([k for _, k in r])))
-        if real := sorted((house / "negative").glob("*.wav")):
-            hours("HOUSEHOLD false alarms", ((load(q), None) for q in real))
-    print("| | " + " | ".join(f"≥{t}" for t in ths) + " | sherpa now |\n|---" * 1 + "|---" * (len(ths) + 1) + "|")
-    for name, v, k in rows:
-        print(f"| {name} | " + " | ".join(f"{x:.1f}" for x in v) + f" | {k:.1f} |")
-    for name, t in late.items():
-        if t:
-            print(f"fires after the end of the word, {name}: median %.2f s, 10%% before %.2f, 90%% before %.2f" % tuple(np.percentile(t, (50, 10, 90))))
+        for k in ("positive", "negative"):
+            if real := sorted((house / k).glob("*.wav")):
+                quiet["household " + k] = list(pool.map(long, [(load(q), None) for q in real]))
+    recorded = quiet.pop("household positive", None)
+    hours = {k: sum(r[0] for r in v) for k, v in quiet.items() if v}
+    names = [f"{k}, {c}" for k in ("heard %", "near misses %") for c in ("room", "camera")] + [f"alarms/h {k} ({h:.1f} h)" for k, h in hours.items()]
+    names += ["household heard %"] if recorded else []
+    print("| | threshold | " + " | ".join(names) + " |\n|---|---|" + "---|" * len(names))
+
+    def row(name, th, fired, count):
+        v = [100 * np.mean([fired(r) for r in clips[k] if r[0] == c]) for k in ("positive", "negative") for c in ("room", "camera")]
+        v += [sum(count(r) for r in quiet[k]) / h for k, h in hours.items()] + ([100 * np.mean([count(r) > 0 for r in recorded])] if recorded else [])
+        print(f"| {name} | {th} | " + " | ".join(f"{x:.2f}" if n.startswith("alarms") else f"{x:.1f}" for n, x in zip(names, v)) + " |")
+    for m, path in enumerate(models):
+        streams = [r[1][m] for v in quiet.values() for r in v]
+        for rate in a.rates:
+            th = threshold(streams, sum(hours.values()), rate)
+            row(f"{Path(path).stem} at ≤{rate}/h", f"{th:.3f}", lambda r: r[1][m].max() >= th, lambda r: alarms(r[1][m], th))
+        late = [np.flatnonzero(r[1][m] >= th)[0] * 0.08 + r[2] for r in clips["positive"] if r[1][m].max() >= th]
+        print(f"<!-- fires {np.median(late):+.2f} s from the end of the word (median) -->" if late else "<!-- never fires -->")
+    row("sherpa now", "", lambda r: r[3] is not None, lambda r: r[2])
+    late = [r[3] for r in clips["positive"] if r[3] is not None]
+    print(f"<!-- sherpa fires {np.median(late):+.2f} s from the end of the word (median) -->" if late else "")
 
 
 if __name__ == "__main__":
