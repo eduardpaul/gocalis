@@ -500,6 +500,9 @@ func runWakeFileVADMode(cfg *config.Config, nodeID, audioFile string, threadsPer
 		wakeStream.AcceptAudio(seg.Samples)
 		vadGate.Pop()
 	}
+	// The segments end with the speech, and a wake word is reported a little
+	// after it: a node goes on hearing the room.
+	wakeStream.AcceptAudio(make([]float32, 8000))
 
 	log.Printf("WakeFileVAD: VAD produced %d speech segment(s); wake detections=%d", segments, atomic.LoadInt64(&detections))
 }

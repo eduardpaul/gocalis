@@ -38,6 +38,11 @@ each engine, so they are compared at the same false alarms per hour. All before 
 | LiveKit micro | 93.2% | 93.8% | 5.8% / 7.5% |
 | openWakeWord | 74.5% | 70.0% | 2.0% / 2.5% |
 
+In half of those wake word clips a command follows, but after a pause of 0.3 s. Said straight after the word, over
+100 other mixes of the same test voices at the ≤0.5/h thresholds, LiveKit standard hears 99% in the room and 99%
+through the camera, openWakeWord 87% and 79%, sherpa 45% and 29%. openWakeWord was trained with that pause too,
+which `train.py` no longer leaves; it has not been trained again, as it would still cost more CPU.
+
 What each costs on this Raspberry Pi 5: one thread, ONNX Runtime 1.24.4, the trained models.
 
 | | CPU per second of audio, one node | four nodes | slowest steps (p95) | private memory | files |

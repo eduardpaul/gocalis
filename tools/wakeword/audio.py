@@ -1,6 +1,7 @@
 """Shared audio code: how a clip becomes what a gocalis node hears, and openWakeWord's features."""
 import io
 import os
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,25 @@ def load(path_or_bytes):
     return x if sr == RATE else soxr.resample(x, sr, RATE).astype(np.float32)
 
 
+def pieces(path, minutes=10):
+    """A recording of any length, some minutes at a time: a night of it does not fit in memory."""
+    with sf.SoundFile(path) as f:
+        while len(x := f.read(minutes * 60 * f.samplerate, dtype="float32", always_2d=True)):
+            x = x.mean(axis=1)
+            yield x if f.samplerate == RATE else soxr.resample(x, f.samplerate, RATE).astype(np.float32)
+
+
+def in_turn(pool, fn, items, ahead=16):
+    """pool.map, but reading only a few items ahead of the work: map reads them all, hours of audio, at once."""
+    held = deque()
+    for x in items:
+        held.append(pool.submit(fn, x))
+        if len(held) == ahead:
+            yield held.popleft().result()
+    while held:
+        yield held.popleft().result()
+
+
 LEAD = int(0.3 * RATE)
 
 
@@ -38,6 +58,11 @@ def trim(x, db=-40.0):
         return x
     a = loud[0] * n
     return np.concatenate([np.zeros(max(0, LEAD - a), x.dtype), x[max(0, a - LEAD): (loud[-1] + 1) * n + n]])
+
+
+def following(x, gap):
+    """A trimmed clip as said `gap` seconds after another (at most 0.3), without the rest of its lead."""
+    return x[LEAD - int(gap * RATE):]
 
 
 def level(x):
@@ -111,8 +136,8 @@ def place(x, end, before=None, after=None):
     return out[-WINDOW:]
 
 
-def spanish(split, hours):
-    """Read Spanish speech (Multilingual LibriSpeech), without what says the wake word."""
+def spanish(split, hours, name):
+    """Read Spanish speech (Multilingual LibriSpeech), without what says the wake word `name`, or all but its ending."""
     import pyarrow.parquet as pq
     left = hours * 3600
     for name in split:
@@ -120,7 +145,7 @@ def spanish(split, hours):
             for r in b.to_pylist():
                 if left <= 0:
                     return
-                if "ambrosi" not in r["transcript"].lower():
+                if name[:-1] not in r["transcript"].lower():
                     left -= r["audio_duration"]
                     yield load(r["audio"]["bytes"])
 

@@ -2,7 +2,7 @@
 
 LiveKit's own setup buys its speech from LiveKit Cloud. Its trainer only reads a parquet dataset, so
 this writes one from our clips: no account, and the same speech openWakeWord trains on. The network,
-the augmentation, the schedule and the calibration are LiveKit's. Needs CUDA (see colab.md).
+the augmentation, the schedule and the calibration are LiveKit's. Needs CUDA (colab.sh).
 """
 import argparse
 import logging
@@ -12,7 +12,7 @@ import shutil
 import numpy as np
 import yaml
 
-from audio import HOME, LEAD, RATE, load
+from audio import HOME, LEAD, RATE, following, load
 
 
 def dataset(cfg, out):
@@ -27,7 +27,7 @@ def dataset(cfg, out):
         end = len(x) - 160   # trim() leaves 10 ms after the word
         # In LiveKit's sets 35% of the wake words are inside a sentence; ours are followed by a command.
         if rng.random() < 0.35:
-            x = np.concatenate([x, load(neg[rng.integers(len(neg))])[LEAD - int(rng.uniform(0.05, 0.3) * RATE):]])
+            x = np.concatenate([x, following(load(neg[rng.integers(len(neg))]), rng.uniform(0.05, 0.3))])
         t = dict(phrase_onset_s=LEAD / RATE, phrase_offset_s=end / RATE, onset_s=LEAD / RATE, offset_s=len(x) / RATE)
         w.add(x, dict(id=f"p{i:05d}", label=1, category="positive", wake_word=cfg["name"], **t))
     for i, p in enumerate(neg):

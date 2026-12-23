@@ -14,7 +14,7 @@ import numpy as np
 import scipy.special
 import yaml
 
-from audio import DATA, HOME, LEAD, RATE, Features, Room, level, load, place, spanish, trim
+from audio import DATA, HOME, LEAD, RATE, Features, Room, following, in_turn, level, load, pieces, place, spanish, trim
 
 if not hasattr(scipy.special, "sph_harm"):  # acoustics (an openWakeWord import) wants the old name
     scipy.special.sph_harm = lambda m, n, t, p: scipy.special.sph_harm_y(n, m, p, t)
@@ -36,7 +36,8 @@ def clip_windows(args):
         other = lambda p: load(rng.choice(_w["negatives"])) if rng.random() < p else None
         if positive:
             # The word has just ended: up to 240 ms ago, with a command already under way in 4 of 10.
-            w = place(x, int(rng.uniform(0, 0.24) * RATE), other(0.3), other(0.4))
+            before, after = other(0.3), other(0.4)
+            w = place(x, int(rng.uniform(0, 0.24) * RATE), before, None if after is None else following(after, rng.uniform(0, 0.1)))
         else:
             w = place(x, int(rng.uniform(0, max(0.24, 2 - len(x) / RATE)) * RATE), other(0.3), other(0.3))
         out.append(f.window(room.hear(w, level(x))))
@@ -74,16 +75,16 @@ def features(cfg, size, out, workers):
         "adversarial": (clip_windows, [(p, False, n) for i, p in enumerate(neg) if i % 10]),
         "half": (half_windows, pos),
         "noise": (stream_features, ((p, True) for p in sorted((DATA / "noise").glob("*.wav")))),
-        "speech_es": (stream_features, ((x, True) for x in spanish(["9_hours", "dev"], size["speech_hours"]))),
+        "speech_es": (stream_features, ((x, True) for x in spanish(["9_hours", "dev"], size["speech_hours"], cfg["name"]))),
     }
     if real_neg:
-        work["household"] = (stream_features, ((p, False) for p in real_neg))
+        work["household"] = (stream_features, ((x, False) for p in real_neg for x in pieces(p)))
     out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(workers, initializer=_init, initargs=(1, neg)) as pool:
         for name, (fn, items) in work.items():
             if (out / f"{name}.npy").exists():
                 continue
-            x = np.concatenate(list(pool.map(fn, items, chunksize=4)))
+            x = np.concatenate(list(in_turn(pool, fn, items)))
             np.save(out / "tmp.npy", x)
             os.rename(out / "tmp.npy", out / f"{name}.npy")
             print(f"features: {name} {x.shape}", flush=True)

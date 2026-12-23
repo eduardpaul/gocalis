@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 home=${WAKEWORD_HOME:-$HOME/wakeword-training}
 hf=https://huggingface.co
-mkdir -p "$home"/data/{oww-base,voices,rirs,noise,negatives,speech-es,home}
+mkdir -p "$home"/data/{oww-base,voices,negatives,speech-es,home}
 
 get() { # url file: resumes, and the file has its name only once it is whole
   [ -s "$2" ] && return
@@ -31,14 +31,21 @@ data() {
   done
   for f in 9_hours dev test; do get "$hf/datasets/facebook/multilingual_librispeech/resolve/main/spanish/$f-00000-of-00001.parquet" "$home/data/speech-es/$f.parquet" & pids+=($!); done
   get $hf/datasets/davidscripka/openwakeword_features/resolve/main/validation_set_features.npy "$home/data/negatives/validation_set_features.npy" & pids+=($!)
-  get $hf/datasets/agkphysics/AudioSet/resolve/main/data/bal_train/00.parquet "$home/data/noise/audioset-bal-00.parquet" & pids+=($!)
+  get $hf/datasets/agkphysics/AudioSet/resolve/main/data/bal_train/00.parquet "$home/data/audioset-bal-00.parquet" & pids+=($!)
   for p in "${pids[@]}"; do wait "$p"; done
-  if [ -z "$(ls "$home"/data/rirs/*.wav 2>/dev/null)" ]; then
+  # rirs and noise have their names only once they are whole.
+  if [ ! -d "$home/data/rirs" ]; then
+    rm -rf "$home/data/rirs.part" && mkdir "$home/data/rirs.part"
     curl -sSfL "$hf/api/datasets/davidscripka/MIT_environmental_impulse_responses/tree/main/16khz" |
       python3 -c 'import json,sys; [print(sys.argv[1] + f["path"]) for f in json.load(sys.stdin)]' "$hf/datasets/davidscripka/MIT_environmental_impulse_responses/resolve/main/" |
-      (cd "$home/data/rirs" && xargs -P 8 -n 8 curl -sSfL --remote-name-all)
+      (cd "$home/data/rirs.part" && xargs -P 8 -n 8 curl -sSfL --retry 5 --remote-name-all)
+    mv "$home/data/rirs.part" "$home/data/rirs"
   fi
-  [ -n "$(ls "$home"/data/noise/*.wav 2>/dev/null)" ] || "$home/venv-oww/bin/python" "$here/noise.py" "$home/data/noise/audioset-bal-00.parquet"
+  if [ ! -d "$home/data/noise" ]; then
+    rm -rf "$home/data/noise.part" && mkdir "$home/data/noise.part"
+    "$home/venv-oww/bin/python" "$here/noise.py" "$home/data/audioset-bal-00.parquet" "$home/data/noise.part"
+    mv "$home/data/noise.part" "$home/data/noise"
+  fi
 }
 
 case "${1:-}" in

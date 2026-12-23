@@ -16,7 +16,7 @@ import numpy as np
 import onnxruntime as ort
 import yaml
 
-from audio import DATA, HOME, RATE, STEP, Features, Room, level, load, spanish
+from audio import DATA, HOME, RATE, STEP, Features, Room, following, in_turn, level, load, pieces, spanish
 
 REPO = Path(os.environ.get("GOCALIS_DIR", Path(__file__).resolve().parents[2]))
 KWS = REPO / "models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
@@ -111,7 +111,7 @@ def clip(args):
     path, cond, follow, seed = args
     rng = np.random.default_rng(seed)
     x = load(path)
-    s = np.concatenate([np.zeros(int(1.5 * RATE), np.float32), x, load(follow) if follow else np.zeros(0, np.float32), np.zeros(RATE, np.float32)])
+    s = np.concatenate([np.zeros(int(1.5 * RATE), np.float32), x, following(load(follow), 0.1) if follow else np.zeros(0, np.float32), np.zeros(RATE, np.float32)])
     s = Room(rng).hear(s, level(x), snr=(3, 20), p_camera=float(cond == "camera"))
     a, end = 1.5, 1.5 + len(x) / RATE
     sc = [m[int(a / 0.08): int((end + 0.8) / 0.08) + 1] for m in scores(s)]
@@ -182,12 +182,14 @@ def main():
             jobs = [(q, c, neg[i % len(neg)] if i % 2 and kind == "positive" else None, [i, c == "camera"]) for c in ("room", "camera")
                     for i, q in enumerate(sorted((home / f"clips/{kind}_test").glob("*.wav")))]
             clips[kind] = list(pool.map(clip, jobs, chunksize=4))
-        quiet["speech"] = list(pool.map(long, ((x, i) for i, x in enumerate(spanish(["test"], size["eval_hours"]))), chunksize=2))
-        quiet["home"] = list(pool.map(long, ((x, None) for x in home_sounds()), chunksize=2))
+        quiet["speech"] = list(in_turn(pool, long, ((x, i) for i, x in enumerate(spanish(["test"], size["eval_hours"], cfg["name"])))))
+        quiet["home"] = list(in_turn(pool, long, ((x, None) for x in home_sounds())))
         house = home / "household/test"
-        for k in ("positive", "negative"):
-            if real := sorted((house / k).glob("*.wav")):
-                quiet["household " + k] = list(pool.map(long, [(load(q), None) for q in real]))
+        if real := sorted((house / "positive").glob("*.wav")):
+            # They end with the word, and a network needs to hear a little more: a live node always does.
+            quiet["household positive"] = list(in_turn(pool, long, ((np.pad(load(q), (0, RATE // 2)), None) for q in real)))
+        if real := sorted((house / "negative").glob("*.wav")):
+            quiet["household negative"] = list(in_turn(pool, long, ((x, None) for q in real for x in pieces(q))))
     recorded = quiet.pop("household positive", None)
     hours = {k: sum(r[0] for r in v) for k, v in quiet.items() if v}
     names = [f"{k}, {c}" for k in ("heard %", "near misses %") for c in ("room", "camera")] + [f"alarms/h {k} ({h:.1f} h)" for k, h in hours.items()]

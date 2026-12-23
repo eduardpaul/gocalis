@@ -37,7 +37,8 @@ Evaluating 14 h of audio takes hours on two cores of the Pi and 25 minutes on Co
 are kept whatever the size, so delete `ambrosio/clips/` after changing how they are made.
 
 `ambrosio.yaml` holds the ways of saying the wake word, the near misses, the voices kept for the test,
-and the sizes. A new wake word is a copy of it (`--config`).
+and the sizes. A new wake word is a copy of it with another `name`: `--config <file>`, and for Colab
+`./colab.sh compare 5000 <file>`. `evaluate.py`'s sherpa row still listens for gocalis's `keywords.txt`.
 
 ## Recordings of the household
 
