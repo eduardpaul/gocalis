@@ -3,7 +3,8 @@
 Status, 2026-12-23: "Ambrosio" is trained and measured for LiveKit and openWakeWord, on the same clips.
 LiveKit is the choice: it hears more and costs less. The training kit is in
 [tools/wakeword](../tools/wakeword/README.md), and gocalis runs the model with `kws.engine: livekit`.
-It is on trial on one node, `living_room`, since that day; no recording of the house has tested it.
+Every node is set to it since that day. `living_room` has woken to real voices; the cameras and Telegram have not been
+tried with them yet, and no recording of the house has tested the model.
 
 ## Why replace sherpa's spotter
 
@@ -30,7 +31,7 @@ each engine, so they are compared at the same false alarms per hour. All before 
 | **LiveKit standard** | **99.2%** | **99.0%** | 1.5% / 1.2% |
 | LiveKit micro | 97.2% | 96.8% | 9.0% / 10.5% |
 | openWakeWord | 91.8% | 88.5% | 6.5% / 8.0% |
-| sherpa now (2.5 false alarms/h) | 48.0% | 25.8% | 5.5% / 4.0% |
+| sherpa's spotter (2.5 false alarms/h) | 48.0% | 25.8% | 5.5% / 4.0% |
 
 | at ≤0.1 false alarms/h | heard, room | heard, camera | near misses that fire, room / camera |
 |---|---|---|---|
@@ -50,7 +51,7 @@ What each costs on this Raspberry Pi 5: one thread, ONNX Runtime 1.24.4, the tra
 | **LiveKit standard** | **41 ms** | 0.17 s | 5 ms | 16 MB | one, 7.4 MB |
 | LiveKit micro | 23 ms | 0.09 s | 3 ms | 7 MB | one, 0.7 MB |
 | openWakeWord | 65 ms | 0.26 s | 7 ms | 6 MB | three |
-| sherpa now | 60 ms | 0.23 s | 20 ms | 35 MB | four, and `keywords.txt` |
+| sherpa's spotter | 60 ms | 0.23 s | 20 ms | 35 MB | four, and `keywords.txt` |
 
 How far to trust it: every voice is synthetic, and only clips gocalis's recognizer understands are used, so
 real people will be heard less often than this. With 400 clips a figure is good to about ±3 points near 90%
@@ -101,6 +102,8 @@ convolutions on arm64 unless `mlas.disable_kleidiai` is set. The test against Py
 
 ### Order
 
-1. `living_room` alone on `engine: livekit` (since 2026-12-23).
-2. Recordings of the household, to choose the threshold and to train again if they show a gap.
-3. The other nodes. Then sherpa's spotter, `keywords.txt` and its keys can go, and `engine` with them.
+1. Done: `living_room` alone on `engine: livekit`, then the other nodes (both 2026-12-23).
+2. Real voices on the cameras and Telegram. If the network hears nearly everything there, the cameras can do
+   without `asr_fallback`.
+3. Recordings of the household, to choose the threshold and to train again if they show a gap.
+4. Then sherpa's spotter, `keywords.txt` and its keys can go, and `engine` with them.

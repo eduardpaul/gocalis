@@ -106,12 +106,14 @@ rooms; that union is not measured.
 
 **Started:** "Ambrosio" is trained for LiveKit WakeWord 2 and for openWakeWord on the same clips, and LiveKit
 is the choice: [wake-word-engine.md](wake-word-engine.md) has the comparison and how it fits in gocalis,
-[`tools/wakeword`](../tools/wakeword/README.md) the training. gocalis runs it with `kws.engine: livekit`. On trial on `living_room`
-since 2026-12-23. To do: recordings of the household to check it.
+[`tools/wakeword`](../tools/wakeword/README.md) the training. gocalis runs it with `kws.engine: livekit`,
+on every node since 2026-12-23. To do: try it with real voices on the cameras and Telegram, and recordings of the
+household to check it.
 
 #### Done: a wake word the spotter hears better ("Ambrosio")
 
-In use: `keywords.txt` and `config.yaml`. "Hey Alfred"'s spellings are kept in
+The wake word in use. Its spellings in `keywords.txt` are for sherpa's spotter, which no node uses since
+2026-12-23. "Hey Alfred"'s spellings are kept in
 `docs/wake-names/keywords-alfred.txt` to switch back.
 
 Measured with `tools/wakeeval` (synthetic voices, threshold 0.25), against
