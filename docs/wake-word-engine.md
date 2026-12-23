@@ -2,8 +2,8 @@
 
 Status, 2026-12-23: "Ambrosio" is trained and measured for LiveKit and openWakeWord, on the same clips.
 LiveKit is the choice: it hears more and costs less. The training kit is in
-[tools/wakeword](../tools/wakeword/README.md); the Go inference is proven in a throwaway program.
-Nothing in gocalis runs it yet.
+[tools/wakeword](../tools/wakeword/README.md), and gocalis runs the model with `kws.engine: livekit`.
+No node of the house uses it yet, and no recording of the house has tested it.
 
 ## Why replace sherpa's spotter
 
@@ -61,58 +61,41 @@ microWakeWord is out: it is made for microcontrollers, and needs TensorFlow Lite
 
 ## How it fits in gocalis
 
-The runtime knows only `ai.WakeDetector` and `ai.WakeStream` (`internal/ai/wake.go`). A second
-implementation of those two is the whole integration: `kws.verify`, `one_breath`, `asr_fallback`,
-`wake_in_call`, the `wake` events and the `set` command stay as they are.
+The runtime knows only `ai.WakeDetector` and `ai.WakeStream`. `ai.NewWakeDetector` picks the engine, and
+`internal/ai/wakelivekit.go` is the new one, so `kws.verify`, `one_breath`, `asr_fallback`, `wake_in_call`,
+the `wake` events and the `set` command are the same with both. The keys are in the
+[README](../README.md#wake-word-the-engine).
 
-Proven in a throwaway Go program with the trained standard model:
+- **One ONNX Runtime.** `github.com/yalue/onnxruntime_go` v1.27.0 speaks the API of ONNX Runtime 1.24, the
+  version sherpa-onnx-go v1.13.3 bundles, and uses that copy. The Docker image needs nothing new.
+- **One model for all nodes.** It is loaded once; each stream has its own state. The inputs and their shapes
+  are read from the file.
+- **After a detection the stream starts over.** The score stays high for several steps, so a detection
+  `kws.verify` refuses would fire again 80 ms later.
+- **A stream starts from the state after two seconds of silence**, as LiveKit's own runtimes do, not from
+  zeros. `Reset`, which the runtime calls each time the node goes back to idle, returns to it.
+- **A detection is reported 0.16 s after the network makes it.** The network is sure as the word ends; the
+  spotter fires a median 0.16 s later, and the times in `kws.verify` and `kws.one_breath` were set for that.
 
-- `github.com/yalue/onnxruntime_go` v1.27.0 speaks the API of ONNX Runtime 1.24, the version
-  sherpa-onnx-go v1.13.3 bundles, and uses that copy: one library in the process, nothing new in the
-  Docker image.
-- The scores are Python's to 3e-8, over 382 steps, and it costs the same 41 ms.
-- Four streams at once on one shared model gave the scores of one alone. Today each node loads a
-  spotter of its own.
+  | 24 "Ambrosio" alone, 24 with a command | reported at once | 0.08 s later | **0.16 s later** | 0.24 s later |
+  |---|---|---|---|---|
+  | the check's recognizer wrote nothing (`reject_empty` refuses these) | 11 of 48 | 7 | **3** | 5 |
+  | alone, but taken for one breath (no reply) | 5 of 24 | 1 | **1** | 1 |
+  | with a command, taken for one breath | 24 of 24 | 24 | **24** | 24 |
 
-### Per node
+- **The test** (`internal/ai/wakelivekit_test.go`) runs a tiny network that is in the repository. With
+  `GOCALIS_WAKE_LIVEKIT=<model.onnx>` it also compares a trained model with the scores Python gives, which
+  `tools/wakeword/reference.py` writes beside it.
 
-```yaml
-kws:
-  enabled: true
-  engine: livekit                   # or sherpa, until every node has moved
-  model: ./models/wake/ambrosio.onnx
-  keyword: AMBROSIO                 # what the events and verify.phrases call it
-  threshold: 0.5
-```
-
-`encoder`, `decoder`, `joiner`, `tokens` and `keywords_file` are then sherpa's keys only.
-
-### What to write
-
-1. `internal/ai/wakelivekit.go`: the detector. Each 80 ms: 1,280 samples (-1 to 1) and the state tensors
-   in, the score and the new state out. The inputs and their shapes are read from the model. The model is
-   loaded once per process and shared; the state belongs to the stream.
-2. `ai.NewWakeDetector(cfg, threads)`, which picks the engine, in place of the five calls to
-   `NewSherpaONNXWakeDetector` (runtime, `cmd/main.go` twice, `tools/wakeeval` twice).
-3. Config: the keys above, their validation and `ValidateModelFiles`.
-4. Tests: the detector against scores saved from Python, and the integration tests in
-   `internal/runtime` on the new engine.
-
-### Three things to get right
-
-- **After a detection the score stays high** for several steps, where sherpa resets. The stream has to
-  start over, or a detection refused by `kws.verify` fires again 80 ms later.
-- **`Reset` must leave the state after two seconds of silence**, worked out once and copied, not zeros:
-  LiveKit's own runtimes start that way. The runtime resets the stream each time the node goes back to idle.
-- **`one_breath` counts from the detection.** `wakeflow.FollowSkip` (0.3 s) and `FollowWindow` (1 s) are
-  set for sherpa, which fires 0.21 s after the end of the word (median). LiveKit fires 0.01 s after it, so
-  both have to be measured again.
+In `tools/wakeeval`, the same 40 streams through both engines (before the 0.16 s): LiveKit heard 40, sherpa 30.
+In the reverberant room it was 12 of 12 against 4. The voices are three of those the model was trained on, so
+this shows that the flow works, not how well strangers are heard; the comparison above is for that.
 
 When sherpa-onnx-go is updated, look at its ONNX Runtime: LiveKit found that 1.27.0 returns wrong
 convolutions on arm64 unless `mlas.disable_kleidiai` is set. The test against Python's scores would show it.
 
 ### Order
 
-1. The detector behind `kws.engine`, tried on `living_room` alone.
+1. `living_room` alone on `engine: livekit`.
 2. Recordings of the household, to choose the threshold and to train again if they show a gap.
 3. The other nodes. Then sherpa's spotter, `keywords.txt` and its keys can go, and `engine` with them.

@@ -402,8 +402,8 @@ func runWakeFileMode(cfg *config.Config, nodeID, audioFile string, threadsPerMod
 		log.Fatalf("node %q not found in config", nodeID)
 	}
 
-	log.Printf("WakeFile: loading detector for node %s (keywords: %s)", nodeCfg.NodeID, nodeCfg.KWS.KeywordsFile)
-	wakeDetector, err := ai.NewSherpaONNXWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(threadsPerModel))
+	log.Printf("WakeFile: loading detector for node %s (%s)", nodeCfg.NodeID, nodeCfg.KWS.Describe())
+	wakeDetector, err := ai.NewWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(threadsPerModel))
 	if err != nil {
 		log.Fatalf("WakeFile: failed to initialize wake detector: %v", err)
 	}
@@ -453,7 +453,7 @@ func runWakeFileVADMode(cfg *config.Config, nodeID, audioFile string, threadsPer
 	}
 	defer sherpa.DeleteVoiceActivityDetector(vadGate)
 
-	wakeDetector, err := ai.NewSherpaONNXWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(threadsPerModel))
+	wakeDetector, err := ai.NewWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(threadsPerModel))
 	if err != nil {
 		log.Fatalf("WakeFileVAD: failed to initialize wake detector: %v", err)
 	}

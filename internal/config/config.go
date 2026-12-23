@@ -429,14 +429,27 @@ func (r RTCStreamConfig) GetReadyTimeoutSeconds() float64 {
 
 // KWSConfig holds Wake Word / Keyword Spotting parameters for a node.
 type KWSConfig struct {
-	Enabled      bool    `yaml:"enabled"`
-	Encoder      string  `yaml:"encoder"`
-	Decoder      string  `yaml:"decoder"`
-	Joiner       string  `yaml:"joiner"`
-	Tokens       string  `yaml:"tokens"`
-	KeywordsFile string  `yaml:"keywords_file"`
-	Threshold    float32 `yaml:"threshold"`
-	AutoAsk      bool    `yaml:"auto_ask"`
+	Enabled bool `yaml:"enabled"`
+
+	// Engine is what listens for the wake word: "sherpa" (the default), an
+	// English keyword spotter told its spellings (encoder, decoder, joiner,
+	// tokens, keywords_file), or "livekit", a network trained for the wake
+	// word (model, keyword).
+	Engine string `yaml:"engine"`
+	// Model is LiveKit's network, and Keyword the name its wake word goes by in
+	// the events and in verify.phrases.
+	Model   string `yaml:"model"`
+	Keyword string `yaml:"keyword"`
+
+	Encoder      string `yaml:"encoder"`
+	Decoder      string `yaml:"decoder"`
+	Joiner       string `yaml:"joiner"`
+	Tokens       string `yaml:"tokens"`
+	KeywordsFile string `yaml:"keywords_file"`
+	// Threshold is how sure the engine has to be: 0.25 when unset for sherpa,
+	// 0.5 for livekit. The two are not on one scale.
+	Threshold float32 `yaml:"threshold"`
+	AutoAsk   bool    `yaml:"auto_ask"`
 
 	// AutoAskBargeIn enables interruption of the wake reply: when true, the user
 	// may start speaking over the prompt to interrupt it and go straight to
@@ -503,6 +516,28 @@ type KWSConfig struct {
 	Priority      int      `yaml:"priority"`
 	WakeResponses []string `yaml:"wake_responses"`
 	NumThreads    int      `yaml:"num_threads"`
+}
+
+// The wake word engines (kws.engine).
+const (
+	WakeEngineSherpa  = "sherpa"
+	WakeEngineLivekit = "livekit"
+)
+
+// modelFiles is what the engine reads.
+func (k *KWSConfig) modelFiles() []string {
+	if k.Engine == WakeEngineLivekit {
+		return []string{k.Model}
+	}
+	return []string{k.Encoder, k.Decoder, k.Joiner, k.Tokens, k.KeywordsFile}
+}
+
+// Describe says what listens for the wake word, for the log.
+func (k *KWSConfig) Describe() string {
+	if k.Engine == WakeEngineLivekit {
+		return fmt.Sprintf("%s, model: %s, keyword: %s", k.Engine, k.Model, k.Keyword)
+	}
+	return fmt.Sprintf("%s, model: %s, keywords: %s", WakeEngineSherpa, k.Encoder, k.KeywordsFile)
 }
 
 // ASRFallbackConfig configures the recognizer as a second spotter
@@ -653,11 +688,29 @@ func validateSound(nodeID string, s SoundConfig) error {
 
 func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 	if k.Enabled {
-		if k.Encoder == "" || k.Decoder == "" || k.Joiner == "" || k.Tokens == "" || k.KeywordsFile == "" {
-			return fmt.Errorf("%s: all KWS model paths are required", owner)
+		defaultThreshold := float32(0.25)
+		switch k.Engine {
+		case "", WakeEngineSherpa:
+			k.Engine = WakeEngineSherpa
+			if k.Model != "" || k.Keyword != "" {
+				return fmt.Errorf("%s: kws.model and kws.keyword need kws.engine: %s", owner, WakeEngineLivekit)
+			}
+			if slices.Contains(k.modelFiles(), "") {
+				return fmt.Errorf("%s: all KWS model paths are required", owner)
+			}
+		case WakeEngineLivekit:
+			defaultThreshold = 0.5
+			if k.Model == "" || k.Keyword == "" {
+				return fmt.Errorf("%s: kws.engine: %s needs kws.model and kws.keyword", owner, WakeEngineLivekit)
+			}
+			if k.Encoder != "" || k.Decoder != "" || k.Joiner != "" || k.Tokens != "" || k.KeywordsFile != "" {
+				return fmt.Errorf("%s: kws.encoder, decoder, joiner, tokens and keywords_file need kws.engine: %s", owner, WakeEngineSherpa)
+			}
+		default:
+			return fmt.Errorf("%s: kws.engine must be %s or %s", owner, WakeEngineSherpa, WakeEngineLivekit)
 		}
 		if k.Threshold == 0 {
-			k.Threshold = 0.25
+			k.Threshold = defaultThreshold
 		}
 		if !validNumber(float64(k.Threshold), 0.01, 1) {
 			return fmt.Errorf("%s: invalid KWS threshold", owner)
@@ -1097,12 +1150,12 @@ func (c *Config) ValidateModelFiles(mode, nodeID string) error {
 	}
 	for _, n := range c.Nodes {
 		if kws && n.KWS.Enabled && (mode == "webrtc" || n.NodeID == nodeID) {
-			files = append(files, n.KWS.Encoder, n.KWS.Decoder, n.KWS.Joiner, n.KWS.Tokens, n.KWS.KeywordsFile)
+			files = append(files, n.KWS.modelFiles()...)
 		}
 	}
 	for _, p := range c.Plugins {
 		if k := p.Node.KWS; kws && k.Enabled && mode == "webrtc" {
-			files = append(files, k.Encoder, k.Decoder, k.Joiner, k.Tokens, k.KeywordsFile)
+			files = append(files, k.modelFiles()...)
 		}
 	}
 	for _, path := range files {

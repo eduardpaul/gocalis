@@ -5,7 +5,7 @@ This project implements a Go-based local Speech/AI Service proxy utilizing the *
 It exposes four main speech modules decoupled behind clear interfaces:
 - **TTS (Text-to-Speech)**: High-quality **VITS** or **Supertonic 3** voice models, backed by an **internal sequential worker queue** to prevent CPU thrashing.
 - **ASR (Automatic Speech Recognition)**: Quantized **Whisper Tiny**, **Moonshine** or **NeMo FastConformer transducer** speech-to-text models.
-- **Wake Word (Keyword Spotting)**: Streaming **Sherpa-ONNX KWS** keyword spotter, configured per node via `config.yaml`.
+- **Wake Word (Keyword Spotting)**: Per node (`kws.engine`), the streaming **Sherpa-ONNX KWS** keyword spotter or a **LiveKit WakeWord** network trained for the wake word.
 - **Speaker ID (Speaker Identification/Verification)**: Local speaker biometric fingerprinting using **WeSpeaker CAM++** embedding models.
 
 Additionally, it runs an embedded **Node-RED WebSocket Server API**, allowing automation platforms to trigger speech commands (TTS, ASR, Speaker ID) and subscribe to live voice events (Wake Word triggers, Speaker matches).
@@ -445,6 +445,26 @@ Speaker profile WAVs under `models.speaker_id.embeddings_dir` reload after a 500
 HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `text`, `node_id`, `context_id`, `barge_in`, `require_speaker_id`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `priority`, and `output_format`. The response's audio is the captured response, not the spoken prompt. Detached `/api/execute` commands return HTTP 202 after admission; invalid requests return 400 and overload/shutdown returns 503.
 
 Each service admits at most 32 concurrent commands. Model and per-node queues hold at most 32 pending jobs/turns. Text is limited to 4,000 bytes; audio and capture to 120 seconds; HTTP and WebSocket command messages to 8 MiB. Each WebSocket server admits at most 64 clients with 32 queued outbound events per client and a five-second write deadline. Slow consumers are disconnected. Talkback buffers at most 100 encoded frames and discards pending playback on cancellation.
+
+### Wake word: the engine
+
+`kws.engine` is what listens on a node. `sherpa` (the default) is a general
+English keyword spotter, told in `keywords_file` how the wake word sounds.
+`livekit` is a network trained for one wake word
+([comparison](docs/wake-word-engine.md), [training](tools/wakeword/README.md)):
+
+```yaml
+kws:
+  enabled: true
+  engine: livekit
+  model: ./models/wake/ambrosio.onnx   # a standard LiveKit WakeWord 2 model
+  keyword: AMBROSIO                    # its name in the events and in verify.phrases
+  threshold: 0.5                       # the default; not on the scale of sherpa's
+```
+
+Each engine refuses the other's keys. Everything below works the same with both.
+Nodes with the same `model` share one copy of it. `gocalis -channel wake-file -node-id <id> -audio-file x.wav`
+tries a node's engine on a recording.
 
 ### Wake word: second opinion, one breath, VAD gain, the recognizer as a spotter
 

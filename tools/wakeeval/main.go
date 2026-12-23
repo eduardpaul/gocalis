@@ -83,6 +83,7 @@ func main() {
 		kws := fs.String("kws", "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01", "KWS model directory")
 		asr := fs.String("asr", "./models/sherpa-onnx-moonshine-base-es-quantized-2026-02-27", "Moonshine model directory")
 		vad := fs.String("vad", "./models/silero_vad.onnx", "Silero VAD model")
+		livekit := fs.String("livekit", "", "listen with this LiveKit model instead of the spotter in -kws (its thresholds are around 0.5)")
 		thresholds := fs.String("thresholds", "0.25,0.15", "spotter thresholds to compare; the first is the one in use")
 		workers := fs.Int("workers", runtime.NumCPU(), "parallel workers (each loads every model)")
 		asrThreads := fs.Int("asr-threads", 1, "recognizer threads per worker")
@@ -122,7 +123,7 @@ func main() {
 			}
 			ths = append(ths, th)
 		}
-		ecfg := evalConfig{corpus: *corpus, kwsDir: *kws, asrDir: *asr, vadPath: *vad, thresholds: ths,
+		ecfg := evalConfig{corpus: *corpus, kwsDir: *kws, livekit: *livekit, asrDir: *asr, vadPath: *vad, thresholds: ths,
 			workers: *workers, asrThreads: *asrThreads, limit: *limit, out: *out, verify: v, vadGain: *vadGain, forced: *forced,
 			keywordLine: *keyword, keyword: keywordLabel(*keyword)}
 		ecfg.kinds = map[string]bool{}

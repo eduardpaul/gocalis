@@ -74,6 +74,7 @@ type stream struct {
 
 type evalConfig struct {
 	corpus, kwsDir, asrDir, vadPath string
+	livekit                         string // a LiveKit model, instead of the spotter in kwsDir
 	thresholds                      []float64
 	workers, asrThreads             int
 	vadGain, forced                 bool
@@ -315,24 +316,19 @@ type worker struct {
 
 func newWorker(cfg evalConfig, kwFile string) (*worker, error) {
 	w := &worker{cfg: cfg, spotters: map[string]ai.WakeDetector{}}
-	model := map[string]string{}
-	for _, part := range []string{"encoder", "decoder", "joiner"} {
-		p, err := kwsFile(cfg.kwsDir, part)
-		if err != nil {
-			return nil, err
+	kws := config.KWSConfig{Enabled: true, Engine: config.WakeEngineLivekit, Model: cfg.livekit, Keyword: cfg.keyword}
+	if cfg.livekit == "" {
+		kws = config.KWSConfig{Enabled: true, Engine: config.WakeEngineSherpa, Tokens: filepath.Join(cfg.kwsDir, "tokens.txt"), KeywordsFile: kwFile}
+		for part, path := range map[string]*string{"encoder": &kws.Encoder, "decoder": &kws.Decoder, "joiner": &kws.Joiner} {
+			var err error
+			if *path, err = kwsFile(cfg.kwsDir, part); err != nil {
+				return nil, err
+			}
 		}
-		model[part] = p
 	}
 	for _, th := range cfg.thresholds {
-		d, err := ai.NewSherpaONNXWakeDetector(config.KWSConfig{
-			Enabled:      true,
-			Encoder:      model["encoder"],
-			Decoder:      model["decoder"],
-			Joiner:       model["joiner"],
-			Tokens:       filepath.Join(cfg.kwsDir, "tokens.txt"),
-			KeywordsFile: kwFile,
-			Threshold:    float32(th),
-		}, 1)
+		kws.Threshold = float32(th)
+		d, err := ai.NewWakeDetector(kws, 1)
 		if err != nil {
 			return nil, err
 		}

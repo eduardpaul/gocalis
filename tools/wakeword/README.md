@@ -2,8 +2,8 @@
 
 Trains a small model for one wake word ("Ambrosio") on synthesized Spanish speech, for
 [LiveKit WakeWord 2](https://github.com/livekit/livekit-wakeword), and for
-[openWakeWord](https://github.com/dscripka/openWakeWord) to compare. Why LiveKit, and how gocalis is to
-run the model: [docs/wake-word-engine.md](../../docs/wake-word-engine.md).
+[openWakeWord](https://github.com/dscripka/openWakeWord) to compare. Why LiveKit, and how gocalis
+runs the model: [docs/wake-word-engine.md](../../docs/wake-word-engine.md).
 
 The clips are spoken on the Raspberry Pi 5; LiveKit trains on a Colab GPU. Data, environments and models are
 kept outside the repository, in `$WAKEWORD_HOME` (default `~/wakeword-training`).
@@ -19,6 +19,10 @@ $py generate.py --size compare   # speak the clips; continues where it stopped
 ./setup.sh --home                # once, for evaluate.py: 2 GB
 $py evaluate.py --size compare --model ~/wakeword-training/ambrosio/ambrosio-compare-livekit.onnx
 ```
+
+To use a model, copy it to gocalis's `models/wake/` and set `kws.engine: livekit` on a node
+([README](../../README.md#wake-word-the-engine)). `reference.py` writes the scores Python gives for a clip
+beside the model, which gocalis's test compares with its own (`GOCALIS_WAKE_LIVEKIT=<model.onnx> go test ./internal/ai`).
 
 `colab.sh` opens a T4, trains, brings the models back and stops the session, also when it fails; check with
 `colab sessions`. It takes about 75 minutes and 1.5 compute units. It needs no LiveKit account:

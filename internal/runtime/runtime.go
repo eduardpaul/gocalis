@@ -203,12 +203,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 	defer vadGate.Close()
 
-	// Initialize Wake Word Detector (Sherpa-ONNX streaming KWS from config);
+	// Initialize the Wake Word Detector (kws.engine);
 	// a node without a wake word gets one that never fires.
 	if nodeCfg.KWS.Enabled {
-		log.Printf("[Node:%s] Loading Wake Word Detector (model: %s, keywords: %s)...\n", nodeCfg.NodeID, nodeCfg.KWS.Encoder, nodeCfg.KWS.KeywordsFile)
+		log.Printf("[Node:%s] Loading Wake Word Detector (%s)...\n", nodeCfg.NodeID, nodeCfg.KWS.Describe())
 	}
-	wakeDetector, err := ai.NewSherpaONNXWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(r.threads))
+	wakeDetector, err := ai.NewWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(r.threads))
 	if err != nil {
 		log.Printf("[Node:%s] Failed to initialize Wake Word Detector: %v\n", nodeCfg.NodeID, err)
 		return
