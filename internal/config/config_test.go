@@ -429,6 +429,45 @@ func TestTalkbackIdleSeconds(t *testing.T) {
 	}
 }
 
+func TestWakeEngines(t *testing.T) {
+	sherpa := "      encoder: e\n      decoder: d\n      joiner: j\n      tokens: t\n      keywords_file: k\n"
+	livekit := "      engine: livekit\n      model: ambrosio.onnx\n      keyword: AMBROSIO\n"
+	kws := minimalConfig + "    kws:\n      enabled: true\n"
+	for name, tc := range map[string]struct {
+		keys, engine string
+		threshold    float32
+		missing      string // the first file ValidateModelFiles asks for
+	}{
+		"sherpa by default": {sherpa, WakeEngineSherpa, 0.25, "model file e:"},
+		"sherpa named":      {"      engine: sherpa\n" + sherpa, WakeEngineSherpa, 0.25, "model file e:"},
+		"livekit":           {livekit, WakeEngineLivekit, 0.5, "model file ambrosio.onnx:"},
+		"livekit threshold": {livekit + "      threshold: 0.4\n", WakeEngineLivekit, 0.4, "model file ambrosio.onnx:"},
+	} {
+		cfg, err := loadText(t, kws+tc.keys)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if k := cfg.Nodes[0].KWS; k.Engine != tc.engine || k.Threshold != tc.threshold {
+			t.Errorf("%s: engine %q at %v, want %q at %v", name, k.Engine, k.Threshold, tc.engine, tc.threshold)
+		}
+		if err := cfg.ValidateModelFiles("wake-file", "room"); err == nil || !strings.Contains(err.Error(), tc.missing) {
+			t.Errorf("%s: ValidateModelFiles = %v, want %q", name, err, tc.missing)
+		}
+	}
+	for name, keys := range map[string]string{
+		"another engine":            "      engine: porcupine\n" + sherpa,
+		"livekit without a model":   "      engine: livekit\n      keyword: AMBROSIO\n",
+		"livekit without a keyword": "      engine: livekit\n      model: ambrosio.onnx\n",
+		"livekit with sherpa's":     livekit + "      keywords_file: k\n",
+		"a model for sherpa":        sherpa + "      model: ambrosio.onnx\n",
+	} {
+		if _, err := loadText(t, kws+keys); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestASRFallbackNeedsTheWakePhrases(t *testing.T) {
 	kws := "    kws:\n      enabled: true\n      encoder: e\n      decoder: d\n      joiner: j\n      tokens: t\n      keywords_file: k\n"
 	fallback := "      asr_fallback:\n        enabled: true\n"

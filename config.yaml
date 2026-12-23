@@ -182,6 +182,13 @@ nodes:
       gain: 1.5
     kws:
       enabled: true
+      # What listens: "sherpa" (the default), with the model files and the
+      # keywords below, or "livekit", a network trained for the wake word
+      # (docs/wake-word-engine.md), with these keys in place of encoder to threshold:
+      # engine: livekit
+      # model: "./models/wake/ambrosio.onnx"
+      # keyword: "AMBROSIO"
+      # threshold: 0.5
       encoder: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
       decoder: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
       joiner: "./models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"

@@ -53,3 +53,6 @@ wakeeval-*.jsonl
 
 # What the "set" command changed (state_file), per installation.
 /state/
+
+# Python (tools/wakeword)
+__pycache__/

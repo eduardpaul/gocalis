@@ -121,21 +121,23 @@ func startWakeNode(t *testing.T, models string, kws config.KWSConfig) *wakeHarne
 	return h
 }
 
-// wakeModels completes kws with the models in models and the given keywords,
-// and loads the recognizer the turns use.
+// wakeModels completes kws with the models in models and, for sherpa's
+// spotter, the given keywords, and loads the recognizer the turns use.
 func wakeModels(t *testing.T, models string, kws config.KWSConfig, keywords string) (config.KWSConfig, *config.Config, ai.Transcriber) {
 	t.Helper()
-	kwFile := filepath.Join(t.TempDir(), "keywords.txt")
-	if err := os.WriteFile(kwFile, []byte(keywords), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	kws.Enabled = true
-	kws.Encoder = filepath.Join(models, kwsModel, "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
-	kws.Decoder = filepath.Join(models, kwsModel, "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
-	kws.Joiner = filepath.Join(models, kwsModel, "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
-	kws.Tokens = filepath.Join(models, kwsModel, "tokens.txt")
-	kws.KeywordsFile = kwFile
-	kws.Threshold = 0.25
+	if kws.Engine != config.WakeEngineLivekit {
+		kwFile := filepath.Join(t.TempDir(), "keywords.txt")
+		if err := os.WriteFile(kwFile, []byte(keywords), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		kws.Encoder = filepath.Join(models, kwsModel, "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
+		kws.Decoder = filepath.Join(models, kwsModel, "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
+		kws.Joiner = filepath.Join(models, kwsModel, "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx")
+		kws.Tokens = filepath.Join(models, kwsModel, "tokens.txt")
+		kws.KeywordsFile = kwFile
+		kws.Threshold = 0.25
+	}
 	kws.AutoAsk = true
 	kws.PostSpeechSilenceSeconds = 1.0
 	if err := kws.Verify.Normalize(); err != nil {

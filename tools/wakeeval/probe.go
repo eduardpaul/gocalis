@@ -117,7 +117,7 @@ func newProbeWorker(cfg probeConfig, baseFile, allFile string) (*probeWorker, er
 		model[part] = p
 	}
 	spotter := func(file string, th float64) (ai.WakeDetector, error) {
-		return ai.NewSherpaONNXWakeDetector(config.KWSConfig{
+		return ai.NewWakeDetector(config.KWSConfig{
 			Enabled:      true,
 			Encoder:      model["encoder"],
 			Decoder:      model["decoder"],

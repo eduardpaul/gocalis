@@ -102,14 +102,12 @@ spotter's CPU, and its card's evidence is one 9-minute clip. Not adopted. As
 a second spotter beside the English one it might add the quiet and faint
 rooms; that union is not measured.
 
-#### Or: a wake word model trained for "Hey Alfred"
+#### Next: a wake word model of our own
 
-openWakeWord and microWakeWord train a small model for one wake word from
-synthesized speech, and community tools train them in Spanish. It would need
-its own inference in Go (openWakeWord is three ONNX models: mel spectrogram,
-speech embedding, classifier), training data from voices other than the
-Supertonic ones `wakeeval` measures with, and real recordings to check it.
-The most work of the three, and the only one that is a model of this wake word.
+**Started:** "Ambrosio" is trained for LiveKit WakeWord 2 and for openWakeWord on the same clips, and LiveKit
+is the choice: [wake-word-engine.md](wake-word-engine.md) has the comparison and how it fits in gocalis,
+[`tools/wakeword`](../tools/wakeword/README.md) the training. gocalis runs it with `kws.engine: livekit`. To do: try it on
+`living_room`, and recordings of the household to check it.
 
 #### Done: a wake word the spotter hears better ("Ambrosio")
 

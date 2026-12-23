@@ -35,6 +35,20 @@ type WakeStream interface {
 	Close()
 }
 
+// NewWakeDetector loads the wake word detector cfg asks for (kws.engine), or
+// one that never fires when the wake word is not enabled. numThreads is for
+// sherpa's spotter; LiveKit's network runs on one unless kws.num_threads is set.
+func NewWakeDetector(cfg config.KWSConfig, numThreads int) (WakeDetector, error) {
+	switch {
+	case !cfg.Enabled:
+		return &noopWakeDetector{}, nil
+	case cfg.Engine == config.WakeEngineLivekit:
+		return newLivekitWakeDetector(cfg)
+	default:
+		return newSherpaONNXWakeDetector(cfg, numThreads)
+	}
+}
+
 // --- No-op Wake Word Detector (used when KWS is disabled) ---
 
 type noopWakeDetector struct{}
@@ -62,12 +76,7 @@ type sherpaONNXWakeDetector struct {
 	config  config.KWSConfig
 }
 
-// NewSherpaONNXWakeDetector initializes a WakeDetector using Sherpa-ONNX streaming KWS.
-func NewSherpaONNXWakeDetector(cfg config.KWSConfig, numThreads int) (WakeDetector, error) {
-	if !cfg.Enabled {
-		return &noopWakeDetector{}, nil
-	}
-
+func newSherpaONNXWakeDetector(cfg config.KWSConfig, numThreads int) (WakeDetector, error) {
 	spotterConfig := sherpa.KeywordSpotterConfig{
 		FeatConfig: sherpa.FeatureConfig{
 			SampleRate: 16000,

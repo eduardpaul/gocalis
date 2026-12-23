@@ -209,6 +209,8 @@ go run ./tools/wakeeval asr -corpus ./wakeeval-corpus -phrases "hey alfred,alfre
 `gen -wake "Hey Ambrosio" -near-misses near.txt -kinds wake,wake_cmd,near_miss`
 builds a corpus for another wake word (its own near misses, one a line), and
 `asr` reports how often the recognizer writes each wake clip as the wake phrase.
+`run -livekit <model.onnx> -keyword @AMBROSIO -phrases "ambrosio" -thresholds 0.5`
+measures the same flow with a [LiveKit model](wake-word-engine.md) in place of the spotter.
 
 `probe` runs the spotter alone, fast, to compare keywords file spellings
 (one a line, the first being the baseline), thresholds, an automatic gain in
@@ -223,7 +225,8 @@ settings, without running the ASR again.
 
 `internal/runtime/wake_integration_test.go` runs a whole node (real models,
 a stub transport, audio in real time) when `GOCALIS_WAKE_MODELS` and
-`GOCALIS_WAKE_CORPUS` are set.
+`GOCALIS_WAKE_CORPUS` are set. `TestWakeLivekit` does it with the model in
+`GOCALIS_WAKE_LIVEKIT`, and needs a corpus made with `-wake Ambrosio`.
 
 ## Measurements
 
