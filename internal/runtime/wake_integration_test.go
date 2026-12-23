@@ -315,7 +315,8 @@ func TestWakeRefusesWhatIsNotTheWakeWord(t *testing.T) {
 	models, corpus, clips := loadCorpus(t)
 	h := startWakeNode(t, models, config.KWSConfig{
 		OneBreath: true,
-		Verify: config.WakeVerifyConfig{Enabled: true, RejectEmpty: true,
+		// Past its time the check accepts, and Moonshine takes over 3 s on a busy Pi.
+		Verify: config.WakeVerifyConfig{Enabled: true, RejectEmpty: true, TimeoutSeconds: 15,
 			Phrases: map[string][]string{"HEY_ALFRED": {"abracadabra"}}},
 		WakeResponses: []string{"¿Qué desea?"},
 	})
@@ -324,7 +325,7 @@ func TestWakeRefusesWhatIsNotTheWakeWord(t *testing.T) {
 			continue
 		}
 		h.play(readClip(t, corpus, c))
-		ev, ok := h.awaitWake(6 * time.Second)
+		ev, ok := h.awaitWake(18 * time.Second)
 		if !ok {
 			t.Logf("voice %d: the spotter did not fire; trying the next voice", c.Voice)
 			continue

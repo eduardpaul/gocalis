@@ -3,7 +3,7 @@
 Status, 2026-12-23: "Ambrosio" is trained and measured for LiveKit and openWakeWord, on the same clips.
 LiveKit is the choice: it hears more and costs less. The training kit is in
 [tools/wakeword](../tools/wakeword/README.md), and gocalis runs the model with `kws.engine: livekit`.
-No node of the house uses it yet, and no recording of the house has tested it.
+It is on trial on one node, `living_room`, since that day; no recording of the house has tested it.
 
 ## Why replace sherpa's spotter
 
@@ -101,6 +101,6 @@ convolutions on arm64 unless `mlas.disable_kleidiai` is set. The test against Py
 
 ### Order
 
-1. `living_room` alone on `engine: livekit`.
+1. `living_room` alone on `engine: livekit` (since 2026-12-23).
 2. Recordings of the household, to choose the threshold and to train again if they show a gap.
 3. The other nodes. Then sherpa's spotter, `keywords.txt` and its keys can go, and `engine` with them.

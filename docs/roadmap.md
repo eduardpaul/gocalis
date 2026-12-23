@@ -106,8 +106,8 @@ rooms; that union is not measured.
 
 **Started:** "Ambrosio" is trained for LiveKit WakeWord 2 and for openWakeWord on the same clips, and LiveKit
 is the choice: [wake-word-engine.md](wake-word-engine.md) has the comparison and how it fits in gocalis,
-[`tools/wakeword`](../tools/wakeword/README.md) the training. gocalis runs it with `kws.engine: livekit`. To do: try it on
-`living_room`, and recordings of the household to check it.
+[`tools/wakeword`](../tools/wakeword/README.md) the training. gocalis runs it with `kws.engine: livekit`. On trial on `living_room`
+since 2026-12-23. To do: recordings of the household to check it.
 
 #### Done: a wake word the spotter hears better ("Ambrosio")
 
