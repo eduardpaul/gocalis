@@ -17,6 +17,16 @@ import (
 	"gocalis/internal/config"
 )
 
+// The microphone is opened again when arecord stops (the USB speakerphone dropped off the bus
+// and came back, 2026-12-14): first after reopenMin, then twice as long each time up to
+// reopenMax; a capture that ran stableAfter starts again from reopenMin. Variables for the tests.
+var (
+	recordCommand = "arecord"
+	reopenMin     = time.Second
+	reopenMax     = 10 * time.Second
+	stableAfter   = 30 * time.Second
+)
+
 // LocalAudioNode implements audionode.AudioNode by running arecord and aplay subprocesses.
 type LocalAudioNode struct {
 	nodeCfg   config.NodeConfig
@@ -37,22 +47,30 @@ func New(nodeCfg config.NodeConfig) *LocalAudioNode {
 	}
 }
 
-// resolveALSADevice parses aplay -l or arecord -l to find the card shortname matching deviceStr.
+// resolveALSADevice parses aplay -l or arecord -l to find the card shortname matching deviceStr;
+// "default" when none matches.
 func resolveALSADevice(ctx context.Context, deviceStr string, isCapture bool) string {
+	device, _ := findALSADevice(ctx, deviceStr, isCapture)
+	return device
+}
+
+// findALSADevice is resolveALSADevice that also says whether the card asked for was found (an
+// empty or "default" deviceStr is always found).
+func findALSADevice(ctx context.Context, deviceStr string, isCapture bool) (string, bool) {
 	if deviceStr == "" || strings.ToLower(deviceStr) == "default" {
-		return "default"
+		return "default", true
 	}
 
 	cmdName := "aplay"
 	if isCapture {
-		cmdName = "arecord"
+		cmdName = recordCommand
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, cmdName, "-l").Output()
 	if err != nil {
-		return "default"
+		return "default", false
 	}
 
 	// Format: card <num>: <shortname> [<longname>], device <dev>...
@@ -68,12 +86,12 @@ func resolveALSADevice(ctx context.Context, deviceStr string, isCapture bool) st
 			if strings.Contains(strings.ToLower(shortname), strings.ToLower(deviceStr)) ||
 				strings.Contains(strings.ToLower(longname), strings.ToLower(deviceStr)) ||
 				strings.Contains(strings.ToLower(num), strings.ToLower(deviceStr)) {
-				return fmt.Sprintf("plughw:%s", shortname)
+				return fmt.Sprintf("plughw:%s", shortname), true
 			}
 		}
 	}
 
-	return "default"
+	return "default", false
 }
 
 // Connect implements audionode.AudioNode.
@@ -88,7 +106,26 @@ func (l *LocalAudioNode) Connect(ctx context.Context) error {
 		return nil
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
 	device := resolveALSADevice(ctx, l.nodeCfg.Audio.InputDeviceIndex, true)
+	cmd, stdout, err := l.startRecord(ctx, device)
+	if err != nil {
+		cancel()
+		return err
+	}
+
+	l.running = true
+	l.cancel = cancel
+	l.done = make(chan struct{})
+
+	// Read audio in a background goroutine, opening the microphone again whenever arecord stops
+	go l.capture(ctx, cmd, stdout, l.done)
+
+	return nil
+}
+
+// startRecord starts arecord on device and keeps it as the node's current capture.
+func (l *LocalAudioNode) startRecord(ctx context.Context, device string) (*exec.Cmd, io.ReadCloser, error) {
 	sampleRate := l.nodeCfg.Audio.SampleRate
 	if sampleRate <= 0 {
 		sampleRate = 16000
@@ -97,8 +134,7 @@ func (l *LocalAudioNode) Connect(ctx context.Context) error {
 	log.Printf("[LocalAudioNode:%s] Starting arecord on device %s (sample rate: %d)...\n", l.nodeCfg.NodeID, device, sampleRate)
 
 	// arecord -t raw -f S16_LE -r <rate> -c 1 -D <device>
-	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, "arecord",
+	cmd := exec.CommandContext(ctx, recordCommand,
 		"-t", "raw",
 		"-f", "S16_LE",
 		"-r", fmt.Sprintf("%d", sampleRate),
@@ -110,35 +146,87 @@ func (l *LocalAudioNode) Connect(ctx context.Context) error {
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		cancel()
-		return fmt.Errorf("failed to create arecord stdout pipe: %w", err)
+		return nil, nil, fmt.Errorf("failed to create arecord stdout pipe: %w", err)
 	}
 
 	if err := cmd.Start(); err != nil {
-		cancel()
 		_ = stdout.Close()
-		return fmt.Errorf("failed to start arecord: %w", err)
+		return nil, nil, fmt.Errorf("failed to start arecord: %w", err)
 	}
 
 	l.recordCmd = cmd
 	l.recordOut = stdout
-	l.running = true
-	l.cancel = cancel
-	l.done = make(chan struct{})
-
-	// Read audio in a loop in a background goroutine
-	go l.readLoop(cmd, stdout, l.done)
-
-	return nil
+	return cmd, stdout, nil
 }
 
-func (l *LocalAudioNode) readLoop(cmd *exec.Cmd, out io.ReadCloser, done chan struct{}) {
+// capture reads the microphone until the node is closed: when arecord stops by itself (the device
+// gone: "read error: No such device"), it is started again once the card is there.
+func (l *LocalAudioNode) capture(ctx context.Context, cmd *exec.Cmd, out io.ReadCloser, done chan struct{}) {
 	defer close(done)
-	defer func() { _ = out.Close(); _ = cmd.Wait(); l.mu.Lock(); l.running = false; l.mu.Unlock() }()
+	defer func() { l.mu.Lock(); l.running = false; l.mu.Unlock() }()
+
+	delay := reopenMin
+	for {
+		started := time.Now()
+		why := l.readLoop(cmd, out)
+		if !l.capturing(ctx) {
+			return
+		}
+		if time.Since(started) >= stableAfter {
+			delay = reopenMin
+		}
+		log.Printf("[LocalAudioNode:%s] arecord stopped (%s); opening the microphone again\n", l.nodeCfg.NodeID, why)
+
+		for tries := 1; ; tries++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			wait := delay
+			delay = min(delay*2, reopenMax)
+			say := tries <= 5 || tries%30 == 0 // not every 10 s for hours while the card is gone
+
+			device, found := findALSADevice(ctx, l.nodeCfg.Audio.InputDeviceIndex, true)
+			if !found {
+				if say {
+					log.Printf("[LocalAudioNode:%s] the input device %q is not there (try %d, after %s); trying again\n", l.nodeCfg.NodeID, l.nodeCfg.Audio.InputDeviceIndex, tries, wait)
+				}
+				continue
+			}
+			l.mu.Lock()
+			if !l.running || l.closed {
+				l.mu.Unlock()
+				return
+			}
+			var err error
+			cmd, out, err = l.startRecord(ctx, device)
+			l.mu.Unlock()
+			if err == nil {
+				log.Printf("[LocalAudioNode:%s] microphone open again (try %d)\n", l.nodeCfg.NodeID, tries)
+				break
+			}
+			if say {
+				log.Printf("[LocalAudioNode:%s] could not open the microphone (try %d): %v\n", l.nodeCfg.NodeID, tries, err)
+			}
+		}
+	}
+}
+
+// capturing: the node still wants the microphone (not closed).
+func (l *LocalAudioNode) capturing(ctx context.Context) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.running && !l.closed && ctx.Err() == nil
+}
+
+// readLoop passes the audio of one arecord run to the callback until it ends; it says why.
+func (l *LocalAudioNode) readLoop(cmd *exec.Cmd, out io.ReadCloser) string {
 	// 20ms chunk size in samples.
 	// At 16000Hz, 20ms is 320 samples. Each sample is 2 bytes (int16).
 	chunkSamples := 320
 	byteBuf := make([]byte, chunkSamples*2)
+	why := "end of its output"
 
 	for {
 		l.mu.Lock()
@@ -156,6 +244,7 @@ func (l *LocalAudioNode) readLoop(cmd *exec.Cmd, out io.ReadCloser, done chan st
 		if err != nil {
 			if err != io.EOF && err != io.ErrUnexpectedEOF {
 				log.Printf("[LocalAudioNode] Read error: %v\n", err)
+				why = err.Error()
 			}
 			break
 		}
@@ -188,7 +277,11 @@ func (l *LocalAudioNode) readLoop(cmd *exec.Cmd, out io.ReadCloser, done chan st
 			cb(floatSamples)
 		}
 	}
-
+	_ = out.Close()
+	if err := cmd.Wait(); err != nil {
+		why = fmt.Sprintf("%s, %v", why, err)
+	}
+	return why
 }
 
 // Play implements audionode.AudioNode.
