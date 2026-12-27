@@ -289,6 +289,10 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		}
 	}()
 
+	// What the node shows of its turns, when it has a light to show it with.
+	signs := newSigns(audioNode)
+	pNode.OnStateChanged(func(_, state node.NodeState) { signs.setState(state) })
+
 	// Register this active connection with the central brain orchestrator.
 	handle := &brain.NodeHandle{
 		Node:   pNode,
@@ -335,6 +339,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			finish()
 			return
 		}
+		signs.wake()
 		// This runs on the audio path, inside the detector: take the wake word's
 		// audio now, and start keeping what follows it before the next chunk
 		// arrives. follow is a capture from the detection on, for the second
@@ -364,6 +369,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			speak:      speak,
 			vadGain:    &vadGain,
 			floor:      &floor,
+			signs:      signs,
 			continuing: &continuing,
 		}
 		go func() {
@@ -483,6 +489,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				speak:      speak,
 				vadGain:    &vadGain,
 				floor:      &floor,
+				signs:      signs,
 				continuing: &continuing,
 			}
 			go func() {

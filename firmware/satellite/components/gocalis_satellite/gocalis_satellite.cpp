@@ -3,6 +3,7 @@
 #ifdef USE_ESP32
 
 #include <algorithm>
+#include <cstring>
 
 #include "esphome/components/network/util.h"
 #include "esphome/core/hal.h"
@@ -14,6 +15,7 @@ static const char *const TAG = "gocalis_satellite";
 
 // What the microphone hears while the network holds back is kept for this long
 static constexpr size_t HEARD_MS = 400;
+static const char *const SIGN_NAMES[] = {"off", "listening", "thinking", "refused"};
 static constexpr uint32_t REPORT_INTERVAL_MS = 10000;
 static constexpr TickType_t SEND_TIMEOUT = pdMS_TO_TICKS(1000);
 // gocalis sends at the speaker's pace, so its buffer is full only when something is wrong
@@ -68,6 +70,10 @@ void GocalisSatellite::loop() {
       this->mark_failed(LOG_STR("WebSocket start failed"));
   }
 
+  const Sign sign = this->sign_.exchange(Sign::NONE);
+  if (sign != Sign::NONE)
+    this->sign_triggers_[static_cast<size_t>(sign)].trigger();
+
   const uint32_t now = millis();
   if (now - this->last_report_ < REPORT_INTERVAL_MS)
     return;
@@ -98,8 +104,10 @@ void GocalisSatellite::websocket_event(void *arg, esp_event_base_t base, int32_t
       break;
     case WEBSOCKET_EVENT_DISCONNECTED:
     case WEBSOCKET_EVENT_CLOSED:
-      if (self->connected_.exchange(false))
+      if (self->connected_.exchange(false)) {
         ESP_LOGW(TAG, "Disconnected from gocalis");
+        self->sign_ = Sign::OFF;
+      }
       break;
     case WEBSOCKET_EVENT_ERROR:
       if (event->error_handle.esp_ws_handshake_status_code == 401)
@@ -109,6 +117,8 @@ void GocalisSatellite::websocket_event(void *arg, esp_event_base_t base, int32_t
       // Binary, or the continuation of a binary message
       if (event->op_code == 0x2 || event->op_code == 0x0)
         self->play_(reinterpret_cast<const uint8_t *>(event->data_ptr), event->data_len);
+      if (event->op_code == 0x1)
+        self->take_sign_(event->data_ptr, event->data_len);
       break;
     default:
       break;
@@ -138,6 +148,16 @@ void GocalisSatellite::play_(const uint8_t *data, size_t length) {
   }
   if (samples != 0)
     flush();
+}
+
+void GocalisSatellite::take_sign_(const char *name, size_t length) {
+  for (size_t i = 0; i < static_cast<size_t>(Sign::NONE); i++) {
+    if (length == strlen(SIGN_NAMES[i]) && memcmp(name, SIGN_NAMES[i], length) == 0) {
+      ESP_LOGD(TAG, "Sign: %s", SIGN_NAMES[i]);
+      this->sign_ = static_cast<Sign>(i);
+      return;
+    }
+  }
 }
 
 void GocalisSatellite::send_task(void *arg) {

@@ -11,6 +11,7 @@ import (
 
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
+	"gocalis/internal/audionode"
 	"gocalis/internal/config"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
@@ -160,6 +161,7 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		vadGain:    &wakeflow.Gain{},
 		floor:      &wakeflow.Floor{},
 		continuing: &continuing,
+		signs:      newSigns(&audionode.Stub{}),
 	}
 	return turn, asker, events, sessions
 }

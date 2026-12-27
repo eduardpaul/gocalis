@@ -12,12 +12,17 @@
 
 #include "esphome/components/microphone/microphone_source.h"
 #include "esphome/components/speaker/speaker.h"
+#include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 
 namespace esphome::gocalis_satellite {
 
+/// What gocalis wants shown, by its place in SIGN_NAMES
+enum class Sign : uint8_t { OFF, LISTENING, THINKING, REFUSED, NONE };
+
 /// Keeps a WebSocket to gocalis's "satellite" plugin. What the microphone hears goes out all the
-/// time, what comes in is played. Both are mono 16 kHz PCM16, in binary messages.
+/// time, what comes in is played. Both are mono 16 kHz PCM16, in binary messages. Text messages
+/// are signs for the light.
 class GocalisSatellite final : public Component {
  public:
   void setup() override;
@@ -32,6 +37,8 @@ class GocalisSatellite final : public Component {
 
   bool is_connected() const { return this->connected_; }
 
+  Trigger<> *get_sign_trigger(uint8_t sign) { return &this->sign_triggers_[sign]; }
+
  protected:
   static constexpr uint32_t RATE = 16000;
   static constexpr size_t FRAME_SAMPLES = RATE / 50;  // 20 ms
@@ -40,6 +47,7 @@ class GocalisSatellite final : public Component {
   static void websocket_event(void *arg, esp_event_base_t base, int32_t id, void *data);
   static void send_task(void *arg);
   void play_(const uint8_t *data, size_t length);
+  void take_sign_(const char *name, size_t length);
 
   microphone::MicrophoneSource *microphone_{nullptr};
   speaker::Speaker *speaker_{nullptr};
@@ -49,6 +57,9 @@ class GocalisSatellite final : public Component {
   esp_websocket_client_handle_t client_{nullptr};
   StreamBufferHandle_t heard_{nullptr};  // from the microphone's task to send_task
   std::atomic<bool> connected_{false};
+
+  std::atomic<Sign> sign_{Sign::NONE};  // from the WebSocket's task to loop(); the latest counts
+  Trigger<> sign_triggers_[static_cast<size_t>(Sign::NONE)];
 
   // Only for the WebSocket's task: a sample cut in two by the end of a read, and the audio as the
   // speaker takes it.

@@ -64,6 +64,8 @@ type wakeTurn struct {
 	vadGain    *wakeflow.Gain
 	floor      *wakeflow.Floor
 	continuing *atomic.Bool
+	// signs is what the node shows of the turn.
+	signs *signs
 }
 
 // What heard the wake word, as the "wake" and "wake_rejected" events tell it.
@@ -84,6 +86,9 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 	defer dropFollow()
+	// toAnswer is whether the turn ends with a command, for somebody to answer.
+	toAnswer := false
+	defer func() { t.signs.done(toAnswer) }()
 	detector := detectorSpotter
 	if t.heard != "" {
 		detector = detectorRecognizer
@@ -124,6 +129,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		// What was said near the node is not for the log, unless asked for.
 		logx.Debugf("[Node:%s] Wake check heard %q\n", t.node.NodeID, verdict.Transcript)
 		if !verdict.Accepted {
+			t.signs.refuse()
 			t.events.Publish(protocol.Response{
 				Event:     "wake_rejected",
 				NodeID:    t.node.NodeID,
@@ -265,6 +271,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				log.Printf("[Node:%s] AutoAsk: session ended with status '%s' (%s)\n", t.node.NodeID, result.Status, result.ErrorMessage)
 			}
 
+			toAnswer = result.Status == "success" && event.Text != ""
 			t.events.Publish(event)
 		}()
 		return
@@ -283,6 +290,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	if inHand {
 		wake.Text = t.command
+		toAnswer = true
 	}
 	t.events.Publish(wake)
 
