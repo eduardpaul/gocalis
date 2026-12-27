@@ -8,6 +8,7 @@ import (
 
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
+	"gocalis/internal/audionode"
 	"gocalis/internal/config"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
@@ -143,6 +144,7 @@ func asrTurn(t *testing.T, heard, command string) (*wakeTurn, *fakeAsk, *wakeEve
 		speak:      func(context.Context, string) error { return nil },
 		vadGain:    &wakeflow.Gain{},
 		continuing: &continuing,
+		signs:      newSigns(&audionode.Stub{}),
 	}, asker, events
 }
 

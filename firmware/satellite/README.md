@@ -38,7 +38,19 @@ The compiled firmware contains the Wi-Fi password and the token. Do not share it
   two tokens differ. `Audio lost in the last 10 s` means that the Wi-Fi is too weak where it stands.
 - gocalis's log: `[Plugin kitchen] The satellite connected from ...`, then the usual `[Node:kitchen]` lines.
 
+## The light
+
+| Light | Meaning |
+|---|---|
+| Blue | It hears you: from the wake word until you stop talking. Off for a moment while the chime sounds. |
+| Amber, breathing | It heard a command and the answer is on its way (20 s at most). |
+| A red flash | It heard something like the wake word, but the second check refused it. Say it again. |
+| Off | Nothing is going on, or it is speaking. |
+
+The colours are in `respeaker-lite.yaml` (`on_listening` and the ones after it). The mute button's red LED is another
+one.
+
 ## Not there yet
 
-The LED, the USR button and the volume are not used. The mute button works on its own: the XMOS chip silences the
+The USR button and the volume are not used. The mute button works on its own: the XMOS chip silences the
 microphones and lights the red LED, and gocalis then hears silence.

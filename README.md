@@ -908,7 +908,10 @@ the network unencrypted: keep the port inside the home network.
 For a device of another make, the protocol is a WebSocket opened with
 `Authorization: Bearer <token>`, with binary messages of mono 16 kHz PCM16
 (little endian) in both directions. The device has to send without pause: after
-5 s without audio gocalis takes it for gone.
+5 s without audio gocalis takes it for gone. It also gets text messages with
+what to show on its light, one word each: `listening` (what is said now is
+heard), `thinking` (the answer to a command is on its way), `refused` (that was
+not taken for the wake word: a flash, nothing follows it) and `off`.
 
 #### `telegram_call`: a Telegram group as a node
 

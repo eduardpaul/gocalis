@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -109,6 +110,7 @@ type device struct {
 	mu    sync.Mutex
 	heard []int16
 	last  time.Time
+	signs []string
 }
 
 func connect(t *testing.T, r *rig) *device {
@@ -122,11 +124,16 @@ func connect(t *testing.T, r *rig) *device {
 	go func() {
 		defer close(d.gone)
 		for {
-			_, data, err := conn.ReadMessage()
+			kind, data, err := conn.ReadMessage()
 			if err != nil {
 				return
 			}
 			d.mu.Lock()
+			if kind == websocket.TextMessage {
+				d.signs = append(d.signs, string(data))
+				d.mu.Unlock()
+				continue
+			}
 			for i := 0; i+1 < len(data); i += 2 {
 				d.heard = append(d.heard, int16(binary.LittleEndian.Uint16(data[i:])))
 			}
@@ -350,5 +357,29 @@ func TestInGocalis(t *testing.T) {
 		}
 		turn.Release()
 		eventually(t, "the node is out of the brain", func() bool { return b.GetNodeHandle("kitchen") == nil })
+	}
+}
+
+func TestSignsReachTheDevice(t *testing.T) {
+	r := start(t, nil)
+	r.Indicate(audionode.SignListening) // nobody there: nothing happens
+	d := connect(t, r)
+	deadline := time.Now().Add(2 * time.Second)
+	for added, _ := r.counts(); added == 0 && time.Now().Before(deadline); added, _ = r.counts() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.Indicate(audionode.SignListening)
+	r.Indicate(audionode.SignOff)
+	for {
+		d.mu.Lock()
+		got := slices.Clone(d.signs)
+		d.mu.Unlock()
+		if slices.Equal(got, []string{"listening", "off"}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the device got %v", got)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

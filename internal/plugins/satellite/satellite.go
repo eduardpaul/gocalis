@@ -9,7 +9,8 @@
 // when the device connects and taken out when it is gone.
 //
 // The wire is binary messages of mono 16 kHz PCM16, little endian, in both
-// directions. The device proves who it is with "Authorization: Bearer <token>".
+// directions, and to the device also text messages with the sign for its light
+// (audionode.Sign): one word each. The device proves who it is with "Authorization: Bearer <token>".
 package satellite
 
 import (
@@ -91,7 +92,10 @@ type Plugin struct {
 	onAudio func(samples []float32)
 }
 
-var _ audionode.AudioNode = (*Plugin)(nil)
+var (
+	_ audionode.AudioNode = (*Plugin)(nil)
+	_ audionode.Indicator = (*Plugin)(nil)
+)
 
 // session is one connection of the device.
 type session struct {
@@ -101,6 +105,7 @@ type session struct {
 	gone     chan struct{} // closed when the connection is over
 	finished chan struct{} // closed when its node is out too
 	writeMu  sync.Mutex
+	signs    chan audionode.Sign // on their way to the device
 }
 
 func (s *session) close() {
@@ -178,9 +183,10 @@ func (p *Plugin) handle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	s := &session{conn: conn, from: r.RemoteAddr, gone: make(chan struct{}), finished: make(chan struct{})}
+	s := &session{conn: conn, from: r.RemoteAddr, gone: make(chan struct{}), finished: make(chan struct{}), signs: make(chan audionode.Sign, 16)}
 	defer close(s.finished)
 	defer s.close()
+	go s.sendSigns()
 
 	p.mu.Lock()
 	if p.stopping {
@@ -422,14 +428,46 @@ func (s *session) send(frame []int16) error {
 	for i, v := range frame {
 		binary.LittleEndian.PutUint16(data[2*i:], uint16(v))
 	}
+	return s.write(websocket.BinaryMessage, data)
+}
+
+func (s *session) write(kind int, data []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_ = s.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-	if err := s.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+	if err := s.conn.WriteMessage(kind, data); err != nil {
 		s.close()
 		return fmt.Errorf("%w: %v", errGone, err)
 	}
 	return nil
+}
+
+// Indicate implements audionode.Indicator.
+func (p *Plugin) Indicate(sign audionode.Sign) {
+	p.mu.Lock()
+	s := p.current
+	p.mu.Unlock()
+	if s == nil {
+		return
+	}
+	select {
+	case s.signs <- sign:
+	default: // the network is stuck: the connection is about to end
+	}
+}
+
+// sendSigns takes the signs to the device, until the connection is over.
+func (s *session) sendSigns() {
+	for {
+		select {
+		case <-s.gone:
+			return
+		case sign := <-s.signs:
+			if s.write(websocket.TextMessage, []byte(sign)) != nil {
+				return
+			}
+		}
+	}
 }
 
 // Command implements plugin.Plugin.
