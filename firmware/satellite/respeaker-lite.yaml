@@ -27,6 +27,11 @@ wifi:
   password: !secret wifi_password
   power_save_mode: none # the audio does not wait for the radio to wake up
 
+# The stock buffer holds a tenth of a second of audio on its way: any delay of the network
+# beyond that lost some, and a longer one the connection.
+network:
+  tcp_send_buffer: 65534
+
 logger:
   hardware_uart: USB_SERIAL_JTAG
 

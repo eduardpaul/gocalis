@@ -17,7 +17,10 @@ static const char *const TAG = "gocalis_satellite";
 static constexpr size_t HEARD_MS = 400;
 static const char *const SIGN_NAMES[] = {"off", "listening", "thinking", "refused"};
 static constexpr uint32_t REPORT_INTERVAL_MS = 10000;
-static constexpr TickType_t SEND_TIMEOUT = pdMS_TO_TICKS(1000);
+// The WebSocket client gives the connection up when a send takes longer. Below its reconnect
+// time, so that no send is still waiting on the old connection when the new one opens.
+static constexpr uint32_t RECONNECT_MS = 2000;
+static constexpr TickType_t SEND_TIMEOUT = pdMS_TO_TICKS(RECONNECT_MS - 200);
 // gocalis sends at the speaker's pace, so its buffer is full only when something is wrong
 static constexpr TickType_t PLAY_TIMEOUT = pdMS_TO_TICKS(100);
 
@@ -31,7 +34,7 @@ void GocalisSatellite::setup() {
   esp_websocket_client_config_t config{};
   config.uri = this->url_;
   config.headers = this->authorization_;
-  config.reconnect_timeout_ms = 2000;
+  config.reconnect_timeout_ms = RECONNECT_MS;
   config.network_timeout_ms = 5000;
   config.enable_close_reconnect = true;
   config.ping_interval_sec = 5;
@@ -51,7 +54,7 @@ void GocalisSatellite::setup() {
     const size_t sent = xStreamBufferSend(this->heard_, capture.data.data(), capture.data.size(), 0);
     this->unsent_bytes_ += capture.data.size() - sent;
   });
-  if (xTaskCreate(GocalisSatellite::send_task, "satellite_send", 4096, this, 5, nullptr) != pdPASS) {
+  if (xTaskCreate(GocalisSatellite::send_task, "satellite_send", 6144, this, 5, nullptr) != pdPASS) {
     this->mark_failed(LOG_STR("No memory for the sending task"));
     return;
   }
@@ -78,6 +81,9 @@ void GocalisSatellite::loop() {
   if (now - this->last_report_ < REPORT_INTERVAL_MS)
     return;
   this->last_report_ = now;
+  // The echo canceller's reference has to run all the time
+  if (this->speaker_->is_stopped())
+    this->speaker_->start();
   const uint32_t unsent = this->unsent_bytes_.exchange(0) / sizeof(int16_t);
   const uint32_t unplayed = this->unplayed_samples_.exchange(0);
   if (unsent != 0 || unplayed != 0) {
@@ -118,7 +124,7 @@ void GocalisSatellite::websocket_event(void *arg, esp_event_base_t base, int32_t
       if (event->op_code == 0x2 || event->op_code == 0x0)
         self->play_(reinterpret_cast<const uint8_t *>(event->data_ptr), event->data_len);
       if (event->op_code == 0x1)
-        self->take_sign_(event->data_ptr, event->data_len);
+        self->take_sign_(event->data_ptr, event->data_len, event->payload_offset, event->payload_len);
       break;
     default:
       break;
@@ -150,9 +156,15 @@ void GocalisSatellite::play_(const uint8_t *data, size_t length) {
     flush();
 }
 
-void GocalisSatellite::take_sign_(const char *name, size_t length) {
+void GocalisSatellite::take_sign_(const char *data, size_t length, size_t offset, size_t total) {
+  // A read may end in the middle of the word
+  if (total > sizeof(this->sign_name_) || offset + length > total)
+    return;
+  memcpy(this->sign_name_ + offset, data, length);
+  if (offset + length < total)
+    return;
   for (size_t i = 0; i < static_cast<size_t>(Sign::NONE); i++) {
-    if (length == strlen(SIGN_NAMES[i]) && memcmp(name, SIGN_NAMES[i], length) == 0) {
+    if (total == strlen(SIGN_NAMES[i]) && memcmp(this->sign_name_, SIGN_NAMES[i], total) == 0) {
       ESP_LOGD(TAG, "Sign: %s", SIGN_NAMES[i]);
       this->sign_ = static_cast<Sign>(i);
       return;

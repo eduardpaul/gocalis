@@ -16,8 +16,8 @@ ESP32's.
 2. **Leave the XMOS chip as it is.** The kit comes with the 16 kHz I2S firmware this needs. To see what it has,
    connect its port and run `sudo dfu-util -l`: product and version are in the answer. Boards have been left dead by
    an update of this chip ([report](https://github.com/formatBCE/Respeaker-ESPHome-integration/issues/94)), so change
-   it only when gocalis's log says the device sends at the wrong rate (it then has a 48 kHz firmware). Nothing here
-   writes to it.
+   it only when gocalis's log says the device sends about 48000 samples a second. Fewer than 16000 is the network's
+   doing, not this chip's. Nothing here writes to it.
 
 ## Build and flash
 
@@ -28,15 +28,18 @@ venv/bin/esphome run respeaker-lite.yaml --device /dev/ttyACM0   # the ESP32's p
 ```
 
 Later versions go over Wi-Fi: `esphome run respeaker-lite.yaml --device satellite.local`. A second device needs a name
-of its own: `esphome -s name kitchen run ...`.
+of its own, given every time: `esphome -s name kitchen run ...`. Without it an update renames the device.
 
 The compiled firmware contains the Wi-Fi password and the token. Do not share it.
 
 ## What to look for
 
 - The device's log (`esphome logs respeaker-lite.yaml`): `Connected to gocalis`. `gocalis refuses the token` means the
-  two tokens differ. `Audio lost in the last 10 s` means that the Wi-Fi is too weak where it stands.
+  two tokens differ. `Audio lost in the last 10 s` means that the Wi-Fi held the audio
+  back for longer than the device can keep it. The signal may be strong and the channel busy.
 - gocalis's log: `[Plugin kitchen] The satellite connected from ...`, then the usual `[Node:kitchen]` lines.
+  `The satellite at ... is gone: ... unexpected EOF`, and connected again some 2 s later, is the Wi-Fi having stood
+  still for 2 s: try another place or channel.
 
 ## The light
 
