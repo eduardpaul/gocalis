@@ -30,7 +30,7 @@ gocalis/
 │   │   └── config.go     # YAML Configuration module (parsing config.yaml and overrides)
 │   ├── go2rtc/           # The part of go2rtc's HTTP API gocalis depends on (routes, stream listings)
 │   ├── logx/             # log_level: debug lines
-│   ├── plugin/, plugins/ # Optional parts switched on in config.yaml (telegram_call)
+│   ├── plugin/, plugins/ # Optional parts switched on in config.yaml (satellite, telegram_call)
 │   ├── protocol/         # Commands (the action table) and events shared by every transport
 │   ├── runtime/          # One node end to end, whatever its transport: VAD, wake word, turns
 │   ├── server/
@@ -870,6 +870,39 @@ both, so a flow does not need to know which kind it talks to:
 
 Once somebody answered, what follows does not ring again while they are on the
 line: an `ask`, then a `tts` with the reply, is one call.
+
+#### `satellite`: a voice device on the network as a node
+
+A microphone and a speaker in any room, with an ESP32 that connects to
+gocalis over Wi-Fi. [`firmware/satellite`](firmware/satellite/README.md) is the
+device's side, for the ReSpeaker Lite Voice Assistant Kit.
+
+```yaml
+plugins:
+  - id: kitchen                      # the node's id
+    type: satellite
+    settings:
+      listen: "192.168.1.10:9095"    # where the device connects: an address its network reaches
+      token: "a-long-random-string"  # the same one in the device's firmware
+      output_gain_db: -12            # volume of all that is played on it (default 0)
+    node:
+      kws: {...}                     # as on any node
+```
+
+The device sends what its microphone hears all the time and plays what it
+gets, so the wake word, the recognizer and the voices are gocalis's, as on every
+node. The node is there while the device is connected (`node_ready`,
+`node_gone`); `GET /api/plugins` says where it is connected from. One entry is
+one device: a second one needs an entry with a port of its own.
+
+The microphone is not listened to while gocalis speaks on the node, as on any
+node that does not declare its echo cancelled. The audio and the token go over
+the network unencrypted: keep the port inside the home network.
+
+For a device of another make, the protocol is a WebSocket opened with
+`Authorization: Bearer <token>`, with binary messages of mono 16 kHz PCM16
+(little endian) in both directions. The device has to send without pause: after
+5 s without audio gocalis takes it for gone.
 
 #### `telegram_call`: a Telegram group as a node
 

@@ -121,6 +121,14 @@ models:
 # requests address it, and the id of the node it adds), a type (the plugin
 # code) and settings of its own.
 # plugins:
+#   # satellite: a voice device on the network (firmware/satellite) as a node. It
+#   # connects to "listen" with "token", and the node is there while it does.
+#   - id: kitchen
+#     type: satellite
+#     settings:
+#       listen: "192.168.1.10:9095"
+#       token: "a-long-random-string"
+#       output_gain_db: -12
 #   # telegram_call: makes a Telegram group's voice chat a node, one somebody
 #   # has to answer. tts, play, ask and intercom on node "telegram" open the
 #   # group's voice chat and wait there; they happen when somebody of the group
