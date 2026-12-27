@@ -143,6 +143,7 @@ func asrTurn(t *testing.T, heard, command string) (*wakeTurn, *fakeAsk, *wakeEve
 		events:     events,
 		speak:      func(context.Context, string) error { return nil },
 		vadGain:    &wakeflow.Gain{},
+		floor:      &wakeflow.Floor{},
 		continuing: &continuing,
 		signs:      newSigns(&audionode.Stub{}),
 	}, asker, events

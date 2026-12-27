@@ -22,6 +22,7 @@ type signs struct {
 	mu       sync.Mutex
 	state    node.NodeState
 	detected bool        // the wake word was heard, and its turn has not taken the node yet
+	listened bool        // the node was listened to, and has not spoken or rested since
 	waiting  *time.Timer // a command was heard and not answered yet; nil otherwise
 	shown    audionode.Sign
 }
@@ -39,10 +40,16 @@ func (s *signs) setState(state node.NodeState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state = state
-	if state != node.StateIdle {
+	switch state {
+	case node.StateIdle:
+		s.listened = false
+	case node.StateProcessing:
 		s.detected = false
-	}
-	if state != node.StateIdle && state != node.StateProcessing {
+	case node.StateListening:
+		s.detected, s.listened = false, true
+		s.stopWaiting()
+	default:
+		s.detected, s.listened = false, false
 		s.stopWaiting()
 	}
 	s.update()
@@ -70,13 +77,14 @@ func (s *signs) refuse() {
 }
 
 // done: the wake word's turn is over, with a command somebody is to answer or
-// without one.
+// without one. Said again of the same turn it changes nothing. In a call the
+// answer does not show in the node's state, so nothing waits for it.
 func (s *signs) done(command bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.detected = false
-	s.stopWaiting()
-	if command {
+	if command && s.show != nil && s.state != node.StateIntercom {
+		s.stopWaiting()
 		var timer *time.Timer
 		timer = time.AfterFunc(answerWait, func() {
 			s.mu.Lock()
@@ -89,6 +97,14 @@ func (s *signs) done(command bool) {
 		s.waiting = timer
 	}
 	s.update()
+}
+
+// close: the node is gone. Nothing is shown from here on, by a timer either.
+func (s *signs) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopWaiting()
+	s.show = nil
 }
 
 func (s *signs) stopWaiting() {
@@ -104,7 +120,10 @@ func (s *signs) update() {
 	case node.StateListening:
 		sign = audionode.SignListening
 	case node.StateProcessing:
-		sign = audionode.SignThinking
+		// Not when it is about to say something nobody asked for.
+		if s.listened || s.waiting != nil {
+			sign = audionode.SignThinking
+		}
 	case node.StateIdle:
 		if s.detected {
 			sign = audionode.SignListening

@@ -129,6 +129,19 @@ does not raise the television to speech.
 Off in `config.yaml`: it made no measurable difference on the synthesized
 corpus (see Measurements).
 
+### Quieter speech (`kws.ignore_quieter_db`)
+
+A television's voices are speech to the VAD, so a turn listened for as long as
+they talked. With this set, a chunk counts as speech only when its level (over
+128 ms) is within that many dB of the loudest 128 ms of the wake word. Measured
+on 2026-12-27 on a ReSpeaker Lite with a television on: it was 6 to 25 dB below
+the speaker, and with 8 to 14 dB three turns that had stayed open for 2 to 10 s
+ended 0.6 to 0.8 s after the last word; at 16 dB one of them did not.
+
+It is for the turns a wake word starts. An `ask` sent to the node has no wake
+word to take the level from. An ask that takes the node while a detection is
+being checked is judged by that wake word's level.
+
 Home Assistant's other two endpointing rules are already in gocalis: sherpa's
 Silero wrapper starts speech at a probability of 0.5 and ends it below 0.35
 (hysteresis), and needs 0.25 s of speech to start, so a cough does not restart

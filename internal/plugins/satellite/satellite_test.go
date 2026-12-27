@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -381,5 +382,108 @@ func TestSignsReachTheDevice(t *testing.T) {
 			t.Fatalf("the device got %v", got)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// After a power cut the address may come later than gocalis.
+func TestWaitsForItsAddress(t *testing.T) {
+	defer func(d time.Duration) { listenRetry = d }(listenRetry)
+	listenRetry = 20 * time.Millisecond
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := taken.Addr().String()
+	host := plugin.Host{ID: "kitchen", AddNode: func(audionode.AudioNode) (func(), error) { return func() {}, nil }}
+	p, err := New(settings(t, "{listen: '"+addr+"', token: "+token+"}"), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(ctx) }()
+	time.Sleep(60 * time.Millisecond)
+	taken.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		conn, _, err := websocket.DefaultDialer.Dial("ws://"+addr, http.Header{"Authorization": {"Bearer " + token}})
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never listened: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Run: %v", err)
+	}
+}
+
+// A network that stalls holds the playback back: Play returns when the device
+// is about done, not when it would have been without the stall.
+func TestPlaybackWaitsOutAStall(t *testing.T) {
+	r := start(t, nil)
+	// The device's window and segment size: the loopback's own would hold
+	// seconds of audio.
+	netDialer := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		return c.Control(func(fd uintptr) {
+			_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_MAXSEG, 1440)
+			_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 5760)
+		})
+	}}
+	dialer := websocket.Dialer{NetDial: netDialer.Dial}
+	conn, _, err := dialer.Dial(r.url, http.Header{"Authorization": {"Bearer " + token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // the microphone
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(frameTime):
+				_ = conn.WriteMessage(websocket.BinaryMessage, make([]byte, 2*frameSamples))
+			}
+		}
+	}()
+	finished := make(chan time.Time, 1)
+	go func() {
+		var speaker time.Time // when it has played what it got
+		for frames := 0; ; frames++ {
+			if frames == 50 {
+				time.Sleep(1500 * time.Millisecond)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(1200 * time.Millisecond))
+			if _, _, err := conn.ReadMessage(); err != nil {
+				finished <- speaker
+				return
+			}
+			if now := time.Now(); now.After(speaker) {
+				speaker = now
+			}
+			speaker = speaker.Add(frameTime)
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !r.Status().Ready || r.Status().Detail == "waiting for the device to connect" {
+		if time.Now().After(deadline) {
+			t.Fatal("not connected")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := r.Play(context.Background(), make([]int16, 3*wireRate), wireRate); err != nil {
+		t.Fatal(err)
+	}
+	returned := time.Now()
+	if late := (<-finished).Sub(returned); late > 900*time.Millisecond {
+		t.Errorf("the device still spoke for %s after Play returned", late)
+	} else {
+		t.Logf("the device ended %s after Play returned", late)
 	}
 }

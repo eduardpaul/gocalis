@@ -467,8 +467,8 @@ type KWSConfig struct {
 	// the wake reply finishes playing. In half-duplex transports (no echo
 	// cancellation) the doorbell keeps playing the tail of the prompt for a
 	// short jitter-buffer window after gocalis has drained the audio; without a
-	// delay the mic re-captures that TTS tail and ASR returns empty. Defaults to
-	// 1.5s when unset.
+	// delay the mic re-captures that TTS tail and ASR returns empty. None when
+	// unset.
 	AutoAskCaptureDelaySeconds float64 `yaml:"auto_ask_capture_delay_seconds"`
 
 	// PostSpeechSilenceSeconds is the trailing silence required to conclude an

@@ -66,6 +66,7 @@ type NodeRuntime struct {
 
 	newAudioNode AudioNodeFactory
 	newGate      func() (SpeechGate, error)
+	newDetector  func() (ai.WakeDetector, error)
 
 	// transport, when set, is the node's transport, given rather than built:
 	// its owner connects and closes it, and Run only listens to it.
@@ -96,6 +97,9 @@ func New(
 			return webrtc.NewClientWithConfig(cfg)
 		},
 		newGate: func() (SpeechGate, error) { return newSherpaGate(global, threads) },
+		newDetector: func() (ai.WakeDetector, error) {
+			return ai.NewWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(threads))
+		},
 	}
 }
 
@@ -208,7 +212,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	if nodeCfg.KWS.Enabled {
 		log.Printf("[Node:%s] Loading Wake Word Detector (%s)...\n", nodeCfg.NodeID, nodeCfg.KWS.Describe())
 	}
-	wakeDetector, err := ai.NewWakeDetector(nodeCfg.KWS, nodeCfg.GetKWSNumThreads(r.threads))
+	wakeDetector, err := r.newDetector()
 	if err != nil {
 		log.Printf("[Node:%s] Failed to initialize Wake Word Detector: %v\n", nodeCfg.NodeID, err)
 		return
@@ -291,6 +295,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 
 	// What the node shows of its turns, when it has a light to show it with.
 	signs := newSigns(audioNode)
+	defer signs.close()
 	pNode.OnStateChanged(func(_, state node.NodeState) { signs.setState(state) })
 
 	// Register this active connection with the central brain orchestrator.
@@ -339,7 +344,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			finish()
 			return
 		}
-		signs.wake()
+		if oneBreath {
+			signs.wake()
+		}
 		// This runs on the audio path, inside the detector: take the wake word's
 		// audio now, and start keeping what follows it before the next chunk
 		// arrives. follow is a capture from the detection on, for the second

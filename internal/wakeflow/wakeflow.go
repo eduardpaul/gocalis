@@ -85,16 +85,21 @@ func WaitFor(ctx context.Context, n int, heard func() int) bool {
 // speech level would keep a turn from ever hearing silence.
 const NoiseCeilingDBFS = -55.0
 
+// WakeAudio is the part of the pre-roll that ends at a detection which holds
+// the wake word: its last GainSeconds.
+func WakeAudio(preroll []float32) []float32 {
+	if n := SecondsToSamples(GainSeconds); len(preroll) > n {
+		return preroll[len(preroll)-n:]
+	}
+	return preroll
+}
+
 // WakeGain is the gain for the VAD during a turn the wake word started,
 // judged from the pre-roll that ends at the detection: the wake word's level
 // (its last GainSeconds), held down so the background stays below
 // NoiseCeilingDBFS.
 func WakeGain(preroll []float32) float64 {
-	wake := preroll
-	if n := SecondsToSamples(GainSeconds); len(wake) > n {
-		wake = wake[len(wake)-n:]
-	}
-	g := audio.VADGain(wake)
+	g := audio.VADGain(WakeAudio(preroll))
 	if floor := audio.NoiseFloorRMS(preroll); floor > 0 {
 		g = math.Min(g, math.Max(1, math.Pow(10, NoiseCeilingDBFS/20)/floor))
 	}
@@ -145,14 +150,9 @@ type Floor struct {
 	level levelMeter
 }
 
-// Set puts the floor db below the wake word's level, judged from the pre-roll
-// that ends at the detection (its last GainSeconds), and returns that level in
-// dBFS.
-func (f *Floor) Set(preroll []float32, db float64) float64 {
-	wake := preroll
-	if n := SecondsToSamples(GainSeconds); len(wake) > n {
-		wake = wake[len(wake)-n:]
-	}
+// Set puts the floor db below the level of the loudest voice in wake, the audio
+// that holds the wake word, and returns that level in dBFS.
+func (f *Floor) Set(wake []float32, db float64) float64 {
 	var m levelMeter
 	loudest := 0.0
 	for _, s := range wake {
@@ -168,11 +168,15 @@ func (f *Floor) Clear() { f.power.Store(0) }
 // Above takes in the node's next samples and reports whether they are loud
 // enough to be the speaker. Always so without a floor.
 func (f *Floor) Above(samples []float32) bool {
+	floor := math.Float64frombits(f.power.Load())
+	if floor == 0 {
+		return true
+	}
 	loudest := 0.0
 	for _, s := range samples {
 		loudest = math.Max(loudest, f.level.add(s))
 	}
-	return loudest >= math.Float64frombits(f.power.Load())
+	return loudest >= floor
 }
 
 // levelMeter is the mean square of the last LevelWindow of audio.

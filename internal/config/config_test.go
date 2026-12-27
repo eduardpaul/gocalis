@@ -524,3 +524,12 @@ func TestSoundMeterSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoreQuieterBounds(t *testing.T) {
+	for value, ok := range map[string]bool{"0": true, "12": true, "60": true, "-1": false, "61": false, ".nan": false} {
+		_, err := loadText(t, minimalConfig+"    kws: {enabled: true, encoder: e, decoder: d, joiner: j, tokens: t, keywords_file: k, ignore_quieter_db: "+value+"}\n")
+		if (err == nil) != ok {
+			t.Errorf("ignore_quieter_db %s: %v", value, err)
+		}
+	}
+}

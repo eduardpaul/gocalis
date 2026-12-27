@@ -42,7 +42,7 @@ func TestSignsOfATurn(t *testing.T) {
 	// One breath: the turn takes the node at once.
 	s.setState(node.StateProcessing)
 	s.setState(node.StateListening)
-	l.expect(t, "the turn starts", thinking, listening)
+	l.expect(t, "the turn starts", off, listening)
 	s.setState(node.StateProcessing)
 	s.setState(node.StateIdle)
 	s.done(true)
@@ -55,6 +55,37 @@ func TestSignsOfATurn(t *testing.T) {
 	s.setState(node.StateSpeaking)
 	s.setState(node.StateIdle)
 	l.expect(t, "the answer", off)
+}
+
+func TestSignsOfAnAnnouncement(t *testing.T) {
+	l := &lamp{}
+	s := newSigns(l)
+	s.setState(node.StateProcessing)
+	s.setState(node.StateSpeaking)
+	s.setState(node.StateIdle)
+	l.expect(t, "something nobody asked for")
+}
+
+func TestSignsOfACommandInACall(t *testing.T) {
+	l := &lamp{}
+	s := newSigns(l)
+	s.setState(node.StateIntercom)
+	s.done(true)
+	s.setState(node.StateIdle)
+	l.expect(t, "the call it ended")
+}
+
+func TestSignsEndWithTheNode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := &lamp{}
+		s := newSigns(l)
+		s.done(true)
+		l.expect(t, "a command", thinking)
+		s.close()
+		time.Sleep(answerWait + time.Second)
+		synctest.Wait()
+		l.expect(t, "after the node is gone")
+	})
 }
 
 func TestSignsWithoutACommand(t *testing.T) {
@@ -106,7 +137,7 @@ func TestWakeTurnShowsHowItEnded(t *testing.T) {
 			turn.signs = newSigns(l)
 			turn.run(context.Background())
 			l.expect(t, name, tc.want...)
-			turn.signs.done(false)
+			turn.signs.close()
 		})
 	}
 }

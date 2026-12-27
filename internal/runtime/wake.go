@@ -86,9 +86,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 	defer dropFollow()
-	// toAnswer is whether the turn ends with a command, for somebody to answer.
-	toAnswer := false
-	defer func() { t.signs.done(toAnswer) }()
+	defer t.signs.done(false)
 	detector := detectorSpotter
 	if t.heard != "" {
 		detector = detectorRecognizer
@@ -107,7 +105,11 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 
 	// Speech much quieter than the wake word is somebody else's.
 	if db := t.node.KWS.IgnoreQuieterDB; db > 0 {
-		level := t.floor.Set(t.pre, db)
+		wake := t.pre // the recognizer's utterance goes on after the wake word
+		if t.heard == "" {
+			wake = wakeflow.WakeAudio(t.pre)
+		}
+		level := t.floor.Set(wake, db)
 		defer t.floor.Clear()
 		log.Printf("[Node:%s] Wake word at %.0f dBFS: speech below %.0f does not count in this turn\n", t.node.NodeID, level, level-db)
 	}
@@ -271,7 +273,8 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				log.Printf("[Node:%s] AutoAsk: session ended with status '%s' (%s)\n", t.node.NodeID, result.Status, result.ErrorMessage)
 			}
 
-			toAnswer = result.Status == "success" && event.Text != ""
+			// Before the event: the answer may come at once.
+			t.signs.done(result.Status == "success" && event.Text != "")
 			t.events.Publish(event)
 		}()
 		return
@@ -290,8 +293,8 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	if inHand {
 		wake.Text = t.command
-		toAnswer = true
 	}
+	t.signs.done(inHand)
 	t.events.Publish(wake)
 
 	if replyText == "" {

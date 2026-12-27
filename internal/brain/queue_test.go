@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"gocalis/internal/audionode"
 )
 
 func TestNodeQueueRejectsCanceledContext(t *testing.T) {
@@ -262,5 +264,25 @@ func TestNodeQueueBackgroundTurnGivesWay(t *testing.T) {
 		r()
 	case <-time.After(time.Second):
 		t.Fatal("the request did not get the node")
+	}
+}
+
+// The turn on a node that goes away ends with it, rather than carrying on with
+// whatever comes back under the same id.
+func TestCloseEndsTheTurnInProgress(t *testing.T) {
+	q := newNodeQueue()
+	turnCtx, release, err := q.acquire(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	q.close()
+	select {
+	case <-turnCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the turn goes on")
+	}
+	if cause := context.Cause(turnCtx); !errors.Is(cause, audionode.ErrHungUp) {
+		t.Errorf("cause %v, want ErrHungUp", cause)
 	}
 }
