@@ -158,6 +158,7 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 			return nil
 		},
 		vadGain:    &wakeflow.Gain{},
+		floor:      &wakeflow.Floor{},
 		continuing: &continuing,
 	}
 	return turn, asker, events, sessions

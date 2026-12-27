@@ -57,10 +57,12 @@ type wakeTurn struct {
 	// speak plays the wake reply on the node when there is no AutoAsk.
 	speak func(ctx context.Context, text string) error
 
-	// vadGain is the gain of the node's VAD for the turn (kws.vad_gain), and
-	// continuing is set while an ask takes over a one-breath capture: both are
+	// vadGain is the gain of the node's VAD for the turn (kws.vad_gain),
+	// floor how loud speech has to be in it (kws.ignore_quieter_db), and
+	// continuing is set while an ask takes over a one-breath capture: all are
 	// read by the node's audio path.
 	vadGain    *wakeflow.Gain
+	floor      *wakeflow.Floor
 	continuing *atomic.Bool
 }
 
@@ -96,6 +98,13 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		if gain > 1 {
 			log.Printf("[Node:%s] VAD gain for this turn: x%.1f\n", t.node.NodeID, gain)
 		}
+	}
+
+	// Speech much quieter than the wake word is somebody else's.
+	if db := t.node.KWS.IgnoreQuieterDB; db > 0 {
+		level := t.floor.Set(t.pre, db)
+		defer t.floor.Clear()
+		log.Printf("[Node:%s] Wake word at %.0f dBFS: speech below %.0f does not count in this turn\n", t.node.NodeID, level, level-db)
 	}
 
 	// What the second opinion heard after the wake phrase: a command said in

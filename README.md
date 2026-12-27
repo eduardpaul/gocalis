@@ -486,6 +486,12 @@ Four per-node options under `kws:`, after Home Assistant's Voice Support app
 - `vad_gain: true` — the turn's VAD hears a quiet or distant speaker at the
   wake word's own level (up to x16, never raising the room's background above
   -55 dBFS). Off in the sample `config.yaml`: no measurable effect so far.
+- `ignore_quieter_db: 12` — for a room with a television: speech more than this
+  many dB below the wake word does not count as speech in the turn, which so
+  ends when the speaker stops, not when the television does. `0` (the default)
+  is off. The log says the wake word's level at each turn. A television as loud
+  at the microphone as the speaker still keeps the turn open, and a small value
+  ends it on a speaker who lowers their voice.
 
 - `asr_fallback: {enabled: true}` — for a microphone the keyword spotter
   hears badly (a narrowband camera): every utterance the spotter did not fire

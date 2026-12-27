@@ -2,6 +2,7 @@ package wakeflow
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -107,5 +108,47 @@ func TestWakeGainLeavesALoudRoomAlone(t *testing.T) {
 	}
 	if g := WakeGain(x); g > 1.01 {
 		t.Errorf("WakeGain = %.2f over a loud background, want none", g)
+	}
+}
+
+// tone is d of a 200 Hz tone at the level db (dBFS, mean).
+func tone(d time.Duration, db float64) []float32 {
+	x := make([]float32, Samples(d))
+	amp := math.Sqrt2 * math.Pow(10, db/20)
+	for i := range x {
+		x[i] = float32(amp * math.Sin(2*math.Pi*200*float64(i)/sampleRate))
+	}
+	return x
+}
+
+func TestFloorTellsTheSpeakerFromTheTelevision(t *testing.T) {
+	// The wake word at -12 dBFS after a television at -25 dBFS.
+	pre := append(tone(time.Second, -25), tone(500*time.Millisecond, -12)...)
+	var f Floor
+	if !f.Above(tone(20*time.Millisecond, -80)) {
+		t.Error("without a floor everything counts")
+	}
+	if level := f.Set(pre, 10); math.Abs(level+12) > 0.5 {
+		t.Errorf("wake word's level = %.1f dBFS, want -12", level)
+	}
+	// feed is what the last 20 ms of x are judged to be.
+	feed := func(x []float32) (above bool) {
+		for ; len(x) >= 320; x = x[320:] {
+			above = f.Above(x[:320])
+		}
+		return above
+	}
+	if !feed(tone(300*time.Millisecond, -18)) {
+		t.Error("a command 6 dB below the wake word does not count")
+	}
+	if feed(tone(300*time.Millisecond, -25)) {
+		t.Error("a television 13 dB below the wake word counts")
+	}
+	if !feed(tone(300*time.Millisecond, -14)) {
+		t.Error("the speaker does not count after the television")
+	}
+	f.Clear()
+	if !feed(tone(300*time.Millisecond, -60)) {
+		t.Error("the floor outlives Clear")
 	}
 }
