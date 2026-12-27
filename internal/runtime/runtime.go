@@ -235,6 +235,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// word itself when it fires.
 	preroll := audio.NewRing(wakeflow.SecondsToSamples(prerollSeconds))
 	var vadGain wakeflow.Gain
+	// floor is how loud speech has to be in a turn the wake word started.
+	var floor wakeflow.Floor
 	// continuing is set while an ask takes over a one-breath capture: the
 	// state changes it makes do not reset the VAD in the middle of the command.
 	var continuing atomic.Bool
@@ -361,6 +363,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			events:     r.events,
 			speak:      speak,
 			vadGain:    &vadGain,
+			floor:      &floor,
 			continuing: &continuing,
 		}
 		go func() {
@@ -421,6 +424,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			heard = gainBuf
 		}
 		speech := vadGate.Speech(heard)
+		if !floor.Above(samples) {
+			speech = false
+		}
 		r.brain.Sessions().FeedPCM(nodeCfg.NodeID, samples, speech)
 		return speech
 	}
@@ -476,6 +482,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				events:     r.events,
 				speak:      speak,
 				vadGain:    &vadGain,
+				floor:      &floor,
 				continuing: &continuing,
 			}
 			go func() {

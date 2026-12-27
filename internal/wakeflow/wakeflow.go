@@ -130,3 +130,68 @@ func (g *Gain) Apply(buf, samples []float32) []float32 {
 	}
 	return audio.Amplify(buf, samples, v)
 }
+
+// LevelWindow is how much audio a level is taken over: long enough to bridge
+// the dips inside a word, short enough to follow its end.
+const LevelWindow = 128 * time.Millisecond
+
+// Floor keeps what is much quieter than the wake word from counting as speech
+// during the turn it started: a television's voices are speech to the VAD, and
+// the turn would listen for as long as they talk. Set and Clear are the wake
+// word's turn's and safe for concurrent use; Above is the audio path's alone.
+// The zero value has no floor.
+type Floor struct {
+	power atomic.Uint64 // the lowest mean square that counts, as float bits
+	level levelMeter
+}
+
+// Set puts the floor db below the wake word's level, judged from the pre-roll
+// that ends at the detection (its last GainSeconds), and returns that level in
+// dBFS.
+func (f *Floor) Set(preroll []float32, db float64) float64 {
+	wake := preroll
+	if n := SecondsToSamples(GainSeconds); len(wake) > n {
+		wake = wake[len(wake)-n:]
+	}
+	var m levelMeter
+	loudest := 0.0
+	for _, s := range wake {
+		loudest = math.Max(loudest, m.add(s))
+	}
+	f.power.Store(math.Float64bits(loudest * math.Pow(10, -db/10)))
+	return 10 * math.Log10(loudest+1e-10)
+}
+
+// Clear takes the floor away.
+func (f *Floor) Clear() { f.power.Store(0) }
+
+// Above takes in the node's next samples and reports whether they are loud
+// enough to be the speaker. Always so without a floor.
+func (f *Floor) Above(samples []float32) bool {
+	loudest := 0.0
+	for _, s := range samples {
+		loudest = math.Max(loudest, f.level.add(s))
+	}
+	return loudest >= math.Float64frombits(f.power.Load())
+}
+
+// levelMeter is the mean square of the last LevelWindow of audio.
+type levelMeter struct {
+	squares [int(LevelWindow * sampleRate / time.Second)]float64
+	next    int
+	sum     float64
+}
+
+func (m *levelMeter) add(s float32) float64 {
+	sq := float64(s) * float64(s)
+	m.sum += sq - m.squares[m.next]
+	m.squares[m.next] = sq
+	if m.next++; m.next == len(m.squares) {
+		// Summed anew once a window: the rounding of a running sum adds up.
+		m.next, m.sum = 0, 0
+		for _, v := range m.squares {
+			m.sum += v
+		}
+	}
+	return math.Max(0, m.sum) / float64(len(m.squares))
+}

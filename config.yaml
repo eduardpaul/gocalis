@@ -236,6 +236,9 @@ nodes:
       # The turn's VAD hears a quiet speaker at the wake word's level. Off:
       # it made no measurable difference (docs/wake-word.md).
       vad_gain: false
+      # Speech this many dB below the wake word does not count in the turn: a
+      # television does not keep it open. 0: off.
+      ignore_quieter_db: 0
       # The recognizer as a second spotter, for a microphone the keyword
       # spotter hears badly (a narrowband camera): every utterance the spotter
       # did not fire on is transcribed, and a wake phrase in it (verify.phrases)

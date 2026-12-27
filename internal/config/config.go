@@ -509,6 +509,13 @@ type KWSConfig struct {
 	// recognizer hears is unchanged.
 	VADGain bool `yaml:"vad_gain"`
 
+	// IgnoreQuieterDB, when above 0, keeps speech more than this many dB below
+	// the wake word from counting as speech in the turn it started, so that a
+	// television talking in the room does not keep the turn open. What the
+	// recognizer hears is unchanged. Too small a value ends the turn on a
+	// speaker who lowers their voice.
+	IgnoreQuieterDB float64 `yaml:"ignore_quieter_db"`
+
 	// ASRFallback makes the speech recognizer a second spotter, for a
 	// microphone the keyword spotter hears badly. Off unless enabled.
 	ASRFallback ASRFallbackConfig `yaml:"asr_fallback"`
@@ -727,6 +734,9 @@ func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 	}
 	if !validNumber(k.AutoAskTimeoutSeconds, 0, 120) || !validNumber(k.PostSpeechSilenceSeconds, 0, 20) || !validNumber(k.AutoAskCaptureDelaySeconds, -1, 20) {
 		return fmt.Errorf("%s: invalid ask duration", owner)
+	}
+	if !validNumber(k.IgnoreQuieterDB, 0, 60) {
+		return fmt.Errorf("%s: kws.ignore_quieter_db must be between 0 and 60", owner)
 	}
 	if err := k.Verify.Normalize(); err != nil {
 		return fmt.Errorf("%s: kws.verify: %w", owner, err)
