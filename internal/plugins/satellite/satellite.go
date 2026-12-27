@@ -58,10 +58,19 @@ const (
 	// The device sends its microphone all the time, so silence on the wire
 	// means it is gone.
 	readTimeout  = 5 * time.Second
-	writeTimeout = 2 * time.Second
+	writeTimeout = 5 * time.Second
+	// sendBuffer is the kernel's share of what is on its way to the device.
+	// Small, so that a network that stalls holds the playback back too: the
+	// time the device finishes is counted from when the audio left.
+	// It still holds about 300 ms of audio, for a slow network.
+	sendBuffer = 8 << 10
 	// The largest message taken from a device: a second of audio.
 	maxMessage = wireRate * 2
 )
+
+// listenRetry is how long until another try when the address to listen on is
+// not there (yet): after a power cut gocalis may start before the network is up.
+var listenRetry = 5 * time.Second
 
 // errGone ends a playback on a device that is not connected (any more).
 var errGone = errors.New("the satellite is not connected")
@@ -139,18 +148,28 @@ func (p *Plugin) Run(ctx context.Context) error {
 	if p.host.AddNode == nil {
 		return errors.New("no way to add the node")
 	}
-	ln, err := net.Listen("tcp", p.settings.Listen)
-	if err != nil {
+	for said := ""; ; {
+		ln, err := net.Listen("tcp", p.settings.Listen)
+		if err == nil {
+			return p.serve(ctx, ln)
+		}
 		p.setDetail(err.Error())
-		return err
+		if err.Error() != said {
+			said = err.Error()
+			log.Printf("[Plugin %s] %v; trying again every %s\n", p.host.ID, err, listenRetry)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(listenRetry):
+		}
 	}
-	return p.serve(ctx, ln)
 }
 
 func (p *Plugin) serve(ctx context.Context, ln net.Listener) error {
 	log.Printf("[Plugin %s] Waiting for the satellite on %s\n", p.host.ID, ln.Addr())
 	p.setDetail("waiting for the device to connect")
-	srv := &http.Server{Handler: http.HandlerFunc(p.handle), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: http.HandlerFunc(p.handle), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(ln) }()
 
@@ -183,6 +202,9 @@ func (p *Plugin) handle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+		_ = tcp.SetWriteBuffer(sendBuffer)
+	}
 	s := &session{conn: conn, from: r.RemoteAddr, gone: make(chan struct{}), finished: make(chan struct{}), signs: make(chan audionode.Sign, 16)}
 	defer close(s.finished)
 	defer s.close()
@@ -209,6 +231,11 @@ func (p *Plugin) handle(w http.ResponseWriter, r *http.Request) {
 
 // run has the node in gocalis for as long as the connection lasts.
 func (p *Plugin) run(s *session) {
+	select {
+	case <-s.gone:
+		return // replaced while it waited for its turn
+	default:
+	}
 	remove, err := p.host.AddNode(p)
 	if err != nil {
 		log.Printf("[Plugin %s] The satellite at %s connected, but its node could not be added: %v\n", p.host.ID, s.from, err)
@@ -253,7 +280,7 @@ func (p *Plugin) listen(s *session) error {
 			samples[i] = float32(int16(binary.LittleEndian.Uint16(data[2*i:]))) / 32768
 		}
 		if hz, wrong := rate.add(len(samples), time.Now()); wrong {
-			log.Printf("[Plugin %s] The satellite sends %d samples a second instead of %d: nothing it hears will be understood. Its XMOS chip has the firmware of another rate, or the network is too slow\n", p.host.ID, hz, wireRate)
+			log.Printf("[Plugin %s] The satellite sends %d samples a second instead of %d: nothing it hears will be understood. %s\n", p.host.ID, hz, wireRate, wrongRateCause(hz))
 		}
 		p.audioMu.Lock()
 		if p.onAudio != nil {
@@ -261,6 +288,14 @@ func (p *Plugin) listen(s *session) error {
 		}
 		p.audioMu.Unlock()
 	}
+}
+
+// wrongRateCause says what makes a device send at hz.
+func wrongRateCause(hz int) string {
+	if hz < wireRate {
+		return "The network loses the rest: its firmware is not the cause"
+	}
+	return "Its XMOS chip has the firmware of another rate"
 }
 
 // rateCheck measures, once per connection, how fast the device sends.

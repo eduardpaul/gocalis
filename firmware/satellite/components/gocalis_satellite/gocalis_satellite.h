@@ -47,7 +47,7 @@ class GocalisSatellite final : public Component {
   static void websocket_event(void *arg, esp_event_base_t base, int32_t id, void *data);
   static void send_task(void *arg);
   void play_(const uint8_t *data, size_t length);
-  void take_sign_(const char *name, size_t length);
+  void take_sign_(const char *data, size_t length, size_t offset, size_t total);
 
   microphone::MicrophoneSource *microphone_{nullptr};
   speaker::Speaker *speaker_{nullptr};
@@ -61,11 +61,12 @@ class GocalisSatellite final : public Component {
   std::atomic<Sign> sign_{Sign::NONE};  // from the WebSocket's task to loop(); the latest counts
   Trigger<> sign_triggers_[static_cast<size_t>(Sign::NONE)];
 
-  // Only for the WebSocket's task: a sample cut in two by the end of a read, and the audio as the
-  // speaker takes it.
+  // Only for the WebSocket's task: a sample cut in two by the end of a read, the audio as the
+  // speaker takes it, and a sign's name.
   uint8_t half_{0};
   bool has_half_{false};
   int32_t stereo_[FRAME_SAMPLES * 2];
+  char sign_name_[16];
 
   // Audio lost since the last report
   std::atomic<uint32_t> unsent_bytes_{0};

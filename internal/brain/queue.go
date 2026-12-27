@@ -248,9 +248,15 @@ func (pq *waiterPQ) Pop() any {
 	return w
 }
 
+// close ends the queue of a node that is gone, and the turn that has it: there
+// is nobody left to speak or listen to, and a node that comes back under the
+// same id has a queue of its own.
 func (q *nodeQueue) close() {
 	q.mu.Lock()
 	q.closed = true
+	if q.busy && q.preempt != nil {
+		q.preempt(audionode.ErrHungUp)
+	}
 	q.cond.Broadcast()
 	q.mu.Unlock()
 }

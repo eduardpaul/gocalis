@@ -468,7 +468,7 @@ tries a node's engine on a recording.
 
 ### Wake word: second opinion, one breath, VAD gain, the recognizer as a spotter
 
-Four per-node options under `kws:`, after Home Assistant's Voice Support app
+Five per-node options under `kws:`, after Home Assistant's Voice Support app
 ([details and measurements](docs/wake-word.md)):
 
 - `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
