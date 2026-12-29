@@ -33,6 +33,10 @@ type mixer struct {
 	aside     map[string]bool
 	clips     []*clip
 
+	// apart are the participants that do not hear each other: devices nobody
+	// is at (see config.IntercomConfig.Unattended).
+	apart map[string]bool
+
 	quit chan struct{}
 	done chan struct{}
 }
@@ -76,6 +80,13 @@ func (m *mixer) addTalker(id string, in *bridge) {
 func (m *mixer) addListener(id string, out *bridge, skip string) {
 	m.mu.Lock()
 	m.listeners[id] = &listener{out: out, skip: skip}
+	m.mu.Unlock()
+}
+
+// keepApart has the given participants not hear each other from now on.
+func (m *mixer) keepApart(ids map[string]bool) {
+	m.mu.Lock()
+	m.apart = ids
 	m.mu.Unlock()
 }
 
@@ -198,6 +209,9 @@ func (m *mixer) tick() {
 		for talker, frame := range frames {
 			// Mix-minus, and nothing to or from whoever is set aside.
 			if talker == id || talker == l.skip || m.aside[talker] || m.aside[id] {
+				continue
+			}
+			if m.apart[talker] && m.apart[id] {
 				continue
 			}
 			addInto(sum, frame)

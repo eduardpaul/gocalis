@@ -30,7 +30,7 @@ gocalis/
 │   │   └── config.go     # YAML Configuration module (parsing config.yaml and overrides)
 │   ├── go2rtc/           # The part of go2rtc's HTTP API gocalis depends on (routes, stream listings)
 │   ├── logx/             # log_level: debug lines
-│   ├── plugin/, plugins/ # Optional parts switched on in config.yaml (satellite, telegram_call)
+│   ├── plugin/, plugins/ # Optional parts switched on in config.yaml (satellite, remote_room, telegram_call)
 │   ├── protocol/         # Commands (the action table) and events shared by every transport
 │   ├── runtime/          # One node end to end, whatever its transport: VAD, wake word, turns
 │   ├── server/
@@ -398,7 +398,7 @@ security:
 | Scope | Allows |
 | --- | --- |
 | `*` (default) | Everything, like `auth_token`. |
-| `intercom` | Joining calls (`/api/intercom/ws`, `/api/intercom/rtc`), `/api/intercom/config`, `/api/intercom/calls`, and `intercom`, `intercom_leave` and `intercom_stop` through `/api/execute`. No TTS, ask, play, plugins or event streams. |
+| `intercom` | Joining calls (`/api/intercom/ws`, `/api/intercom/rtc`), `/api/intercom/config`, `/api/intercom/calls`, and `intercom`, `intercom_leave`, `intercom_extend` and `intercom_stop` through `/api/execute`. No TTS, ask, play, plugins or event streams. |
 
 `nodes` limits the nodes a client can call, invite or name in `/api/execute`,
 and the calls it can act on (a remote it names must be in a call with only
@@ -596,11 +596,18 @@ that the call is over.
 | Request | Effect |
 | --- | --- |
 | `{"action": "intercom", "node_ids": ["living_room", "front_door"], "duration_seconds": 120}` | Puts the nodes in a call together. When none is in a call, a new one starts; when some already are in one, the others join it. A remote in a call may be listed too (`["maria", "living_room"]`): the nodes join its call. Optional, for a new call: `"wait": true` (it waits for somebody to answer; a single node will do), `"wait_seconds"` (how long it waits) and `"wait_tone": true` (a ring-back tone while it waits); see below. |
+| `{"action": "intercom_extend", "node_id": "living_room", "duration_seconds": 300}` | The call the participant is in lasts at least that much more (0: the default). Answered with `intercom_extended`, whose `remaining_seconds` is the time it has left; a call with more left keeps it. |
 | `{"action": "intercom_leave", "node_id": "living_room"}` | Takes one participant (node or remote) out of its call. The call goes on for the others. |
 | `{"action": "intercom_stop", "node_id": "front_door"}` | Ends the whole call the participant is in. |
 
 A running call ends when fewer than two participants remain (`reason: "left"`), on its
-deadline (`"timeout"`), or when it is stopped (`"stopped"`). The deadline is
+deadline (`"timeout"`), or when it is stopped (`"stopped"`). Nodes nobody is at
+(cameras, a doorbell) are listed in `intercom.unattended`: in a call that
+anybody else is or has been in they do not hear each other, only the others do
+(in earshot of each other they would howl), and it ends (`"left"`) when only
+they remain. A call between such nodes alone is like any other, and `"attended":
+["yard"]` in the `intercom` request says somebody is at that one (they asked for
+the call there): in this call it counts as any other node. The deadline is
 `duration_seconds` (default `intercom.default_timeout_seconds`) after the last
 join: every join pushes it back.
 
@@ -912,6 +919,33 @@ For a device of another make, the protocol is a WebSocket opened with
 what to show on its light, one word each: `listening` (what is said now is
 heard), `thinking` (the answer to a command is on its way), `refused` (that was
 not taken for the wake word: a flash, nothing follows it) and `off`.
+
+#### `remote_room`: a room another program keeps
+
+A node somebody has to answer whose sound is another program's: gocalis tells it
+when somebody is needed there and exchanges the sound with it, and knows nothing
+of how they are called. `telecall`, which puts the node in a Telegram group's voice
+chat with a camera on its screen, is one.
+
+```yaml
+plugins:
+  - id: telegram                     # the node's id
+    type: remote_room
+    settings:
+      listen: "127.0.0.1:9096"       # where the program connects
+      token: "a-long-random-string"  # the program shows it
+      echo_free: true                # what is heard there never carries what gocalis plays (default false)
+    node:
+      kws: {...}                     # as on any node
+```
+
+The node behaves as [any that has to be answered](#nodes-somebody-has-to-answer).
+It is there all the time; while the program is not connected, using it fails with
+an error that says so. `GET /api/plugins` tells whether it is. How long it rings
+and when it hangs up is the program's affair. The protocol, a WebSocket with 20 ms
+frames of mono 16 kHz PCM16 and a few JSON messages, is described in
+[`remoteroom.go`](internal/plugins/remoteroom/remoteroom.go). The audio and the
+token go unencrypted: keep the port on the machine or inside the home network.
 
 #### `telegram_call`: a Telegram group as a node
 

@@ -26,6 +26,7 @@ import (
 	"gocalis/internal/logx"
 	"gocalis/internal/mqtt"
 	"gocalis/internal/plugin"
+	_ "gocalis/internal/plugins/remoteroom"   // the "remote_room" plugin type
 	_ "gocalis/internal/plugins/satellite"    // the "satellite" plugin type
 	_ "gocalis/internal/plugins/telegramcall" // the "telegram_call" plugin type
 	"gocalis/internal/protocol"

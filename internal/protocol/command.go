@@ -147,17 +147,18 @@ type action struct {
 
 // actions is every command, by the name requests and MQTT topics use.
 var actions = map[string]action{
-	"tts":            {run: (*Executor).executeTTS},
-	"asr":            {run: (*Executor).executeASR},
-	"speaker_id":     {run: (*Executor).executeSpeakerID},
-	"ask":            {run: (*Executor).executeAsk},
-	"play":           {run: (*Executor).executePlay},
-	"intercom":       {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercom(req) }},
-	"intercom_leave": {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomLeave(req) }},
-	"intercom_stop":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomStop(req) }},
-	"plugin":         {run: (*Executor).executePlugin},
-	"set":            {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
-	"sound":          {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
+	"tts":             {run: (*Executor).executeTTS},
+	"asr":             {run: (*Executor).executeASR},
+	"speaker_id":      {run: (*Executor).executeSpeakerID},
+	"ask":             {run: (*Executor).executeAsk},
+	"play":            {run: (*Executor).executePlay},
+	"intercom":        {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercom(req) }},
+	"intercom_leave":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomLeave(req) }},
+	"intercom_extend": {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomExtend(req) }},
+	"intercom_stop":   {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomStop(req) }},
+	"plugin":          {run: (*Executor).executePlugin},
+	"set":             {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
+	"sound":           {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
 }
 
 // Actions lists the commands of the API, sorted: what a transport that has
@@ -506,6 +507,7 @@ func (e *Executor) executeIntercom(req Request) {
 		Wait:        req.Wait,
 		WaitTimeout: time.Duration(req.WaitSeconds * float64(time.Second)),
 		WaitTone:    req.WaitTone,
+		Attended:    req.Attended,
 	}
 	log.Printf("[Executor] Intercom among [%s] (duration=%v, wait=%v, wait timeout=%v, wait tone=%v)\n", strings.Join(req.NodeIDs, ", "), opts.Duration, opts.Wait, opts.WaitTimeout, opts.WaitTone)
 	if err := e.IntercomEngine.Connect(req.NodeIDs, opts); err != nil {
@@ -526,6 +528,16 @@ func (e *Executor) executeIntercomLeave(req Request) {
 func (e *Executor) executeIntercomStop(req Request) {
 	log.Printf("[Executor] Intercom stop requested for '%s'\n", req.NodeID)
 	if !e.IntercomEngine.Stop(req.NodeID) {
+		e.publishError(req.NodeID, "no active intercom call for node")
+	}
+}
+
+// executeIntercomExtend has the call node_id is in last at least
+// 'duration_seconds' more. "intercom_extended" answers it, with the time left.
+func (e *Executor) executeIntercomExtend(req Request) {
+	d := time.Duration(req.DurationSeconds * float64(time.Second))
+	log.Printf("[Executor] Intercom extend requested for '%s' (%v)\n", req.NodeID, d)
+	if !e.IntercomEngine.ExtendAndTell(req.NodeID, d) {
 		e.publishError(req.NodeID, "no active intercom call for node")
 	}
 }
@@ -716,9 +728,12 @@ func (r Request) Validate() error {
 		if r.WaitSeconds < 0 {
 			return fmt.Errorf("wait_seconds must not be negative")
 		}
-	case "intercom_leave", "intercom_stop":
+	case "intercom_leave", "intercom_stop", "intercom_extend":
 		if r.NodeID == "" {
 			return fmt.Errorf("%s requires node_id", r.Action)
+		}
+		if r.DurationSeconds < 0 {
+			return fmt.Errorf("duration_seconds must not be negative")
 		}
 	case "set":
 		if r.NodeID == "" {

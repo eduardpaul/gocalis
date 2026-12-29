@@ -111,7 +111,20 @@ func TestExtendPushesTheDeadlineBack(t *testing.T) {
 	if after != before {
 		t.Fatal("an extend that moved nothing was announced")
 	}
-	if rig.engine.Extend("nobody", time.Second) {
+	if !rig.engine.ExtendAndTell("app", time.Millisecond) {
+		t.Fatal("ExtendAndTell returned false for a participant")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for told := before; told != before+1; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d events after ExtendAndTell, want one more than %d", told, before)
+		}
+		time.Sleep(5 * time.Millisecond)
+		rig.events.mu.Lock()
+		told = len(rig.events.events)
+		rig.events.mu.Unlock()
+	}
+	if rig.engine.Extend("nobody", time.Second) || rig.engine.ExtendAndTell("nobody", time.Second) {
 		t.Fatal("Extend returned true for no participant")
 	}
 	rig.engine.Stop("app")

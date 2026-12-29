@@ -533,3 +533,16 @@ func TestIgnoreQuieterBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestUnattendedNodesMustExist(t *testing.T) {
+	cfg, err := loadText(t, "intercom:\n  unattended: [room]\n"+minimalConfig)
+	if err != nil || len(cfg.Intercom.Unattended) != 1 {
+		t.Fatalf("intercom = %+v, %v", cfg, err)
+	}
+	if _, err := loadText(t, "intercom:\n  unattended: [porch]\nplugins:\n  - id: porch\n    type: satellite\n"+minimalConfig); err != nil {
+		t.Fatalf("a plugin's node was refused: %v", err)
+	}
+	if _, err := loadText(t, "intercom:\n  unattended: [rom]\n"+minimalConfig); err == nil {
+		t.Fatal("a node that is not there was accepted")
+	}
+}

@@ -12,7 +12,7 @@ import (
 
 // Request defines the structure of incoming commands from any transport.
 type Request struct {
-	Action    string `json:"action"` // one of Actions(): "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_stop", "plugin", "set", "sound"
+	Action    string `json:"action"` // one of Actions(): "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_extend", "intercom_stop", "plugin", "set", "sound"
 	NodeID    string `json:"node_id"`
 	Text      string `json:"text,omitempty"`       // For TTS
 	AudioFile string `json:"audio_file,omitempty"` // For ASR and Speaker ID
@@ -82,12 +82,16 @@ type Request struct {
 	// join a call already there.
 	//
 	// "intercom_leave" takes NodeID out of its call; "intercom_stop" ends the
-	// whole call NodeID is in.
+	// whole call NodeID is in; "intercom_extend" has it last at least
+	// DurationSeconds more (0 = the configured default).
 	NodeIDs         []string `json:"node_ids,omitempty"`
 	DurationSeconds float64  `json:"duration_seconds,omitempty"`
 	Wait            bool     `json:"wait,omitempty"`
 	WaitSeconds     float64  `json:"wait_seconds,omitempty"`
 	WaitTone        bool     `json:"wait_tone,omitempty"`
+	// Attended names the nodes of NodeIDs somebody is at although nobody is as
+	// a rule (intercom.unattended): where the call was asked for by voice.
+	Attended []string `json:"attended,omitempty"`
 
 	// Plugin fields. action == "plugin" sends Command to the plugin whose id
 	// (from the configuration) is Plugin. NodeID is the node the command is

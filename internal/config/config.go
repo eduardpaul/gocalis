@@ -93,6 +93,15 @@ type IntercomConfig struct {
 	// others' voices) back into the call.
 	EchoCancellation IntercomAECConfig `yaml:"echo_cancellation"`
 
+	// Unattended lists the nodes nobody is at unless somebody happens to pass
+	// by: a camera, a doorbell. In a call that somebody else is or has been in
+	// (any other node, an app, a page) they do not hear each other, only the
+	// others do, since devices in earshot of each other, without echo
+	// cancellation between them, howl; and the call ends when the last of the
+	// others leaves, instead of going on among devices. A call that only such
+	// nodes have been in is like any other.
+	Unattended []string `yaml:"unattended"`
+
 	// Viewers maps a node id to the go2rtc page the intercom web page embeds to
 	// show and play that node's camera and microphone, e.g.
 	// "https://go2rtc.example/stream.html?src=doorbell_tv&mode=webrtc". The page
@@ -1031,6 +1040,11 @@ func (c *Config) normalizeAndValidate() error {
 		ip := net.ParseIP(s)
 		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
 			return fmt.Errorf("intercom.ice_ips: %q is not an address of the host", s)
+		}
+	}
+	for _, id := range c.Intercom.Unattended {
+		if !ids[id] && !pluginIDs[id] {
+			return fmt.Errorf("intercom.unattended: %q is not a node", id)
 		}
 	}
 	return c.validateClients(ids, pluginIDs)

@@ -96,6 +96,11 @@ models:
 #   default_wait_seconds: 60
 #   echo_cancellation:
 #     enabled: false
+#   # Nodes nobody is at unless somebody passes by (cameras, a doorbell). In a
+#   # call with anybody else they do not hear each other, only the others do
+#   # (two cameras in earshot of each other howl), and the call ends when the
+#   # last of the others leaves.
+#   unattended: [front_door, yard]
 #   # go2rtc viewer the intercom page embeds for each node (a plain go2rtc
 #   # viewer: the page never talks to go2rtc). The page hears that node through
 #   # the viewer, and the rest of the call through gocalis. Must be reachable
@@ -129,6 +134,14 @@ models:
 #       listen: "192.168.1.10:9095"
 #       token: "a-long-random-string"
 #       output_gain_db: -12
+#   # remote_room: a room somebody has to answer, kept by another program that
+#   # connects to "listen" with "token" (telecall: a Telegram group with video).
+#   - id: telegram
+#     type: remote_room
+#     settings:
+#       listen: "127.0.0.1:9096"
+#       token: "a-long-random-string"
+#       echo_free: true              # its microphone never carries what gocalis plays
 #   # telegram_call: makes a Telegram group's voice chat a node, one somebody
 #   # has to answer. tts, play, ask and intercom on node "telegram" open the
 #   # group's voice chat and wait there; they happen when somebody of the group

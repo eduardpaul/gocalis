@@ -139,6 +139,9 @@ type Engine struct {
 	// leaves (PCM16 at bridgeRate).
 	joinChime, leaveChime []int16
 
+	// unattended are the nodes nobody is at (config.IntercomConfig.Unattended).
+	unattended map[string]bool
+
 	// waitTone is the ring-back tone a call that waits for an answer plays to
 	// its nodes when asked to (PCM16 at bridgeRate), again after every
 	// waitToneGap of silence.
@@ -183,6 +186,14 @@ type call struct {
 	ending   bool   // the call is over: nobody can join any more
 	reason   string // why it is ending
 	failure  string // the error that ended it, if one did
+
+	// attended: somebody who is not an unattended node is or has been in the
+	// call, which then ends when the last of them leaves.
+	attended bool
+
+	// present are the unattended nodes somebody is at after all, for as long
+	// as they are in this call (see CallOptions.Attended).
+	present map[string]bool
 
 	// answeredBy is who started the call that waited (the node that answered,
 	// or the participant that joined it); answered is closed then.
@@ -233,7 +244,12 @@ type nodeMember struct {
 // events through emit. newAEC may be nil to disable software echo cancellation.
 func NewEngine(b *brain.Brain, cfg config.IntercomConfig, emit func(Event), newAEC func(rate, frameSamples, tailSamples int) (EchoCanceller, error)) *Engine {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
+	unattended := make(map[string]bool)
+	for _, id := range cfg.Unattended {
+		unattended[id] = true
+	}
 	return &Engine{
+		unattended:  unattended,
 		brain:       b,
 		cfg:         cfg,
 		emit:        emit,
@@ -275,6 +291,12 @@ type CallOptions struct {
 	// for an answer (all but the ones being rung) until it starts or ends. It
 	// does nothing on a call that does not wait.
 	WaitTone bool
+
+	// Attended names the nodes of the list somebody is at, of those that are
+	// not as a rule (config.IntercomConfig.Unattended): who asked for the call
+	// by voice at the camera in the yard, say. In this call they count as any
+	// other node, until they leave it.
+	Attended []string
 }
 
 // Connect puts the given nodes (two or more, distinct) in a call together. When
@@ -328,6 +350,11 @@ func (e *Engine) Connect(nodes []string, opts CallOptions) error {
 	if len(uniq) > MaxParticipants {
 		return fmt.Errorf("intercom supports at most %d participants", MaxParticipants)
 	}
+	for _, n := range opts.Attended {
+		if !slices.Contains(uniq, n) {
+			return fmt.Errorf("attended names '%s', which is not among the nodes", n)
+		}
+	}
 	var remotes []string
 	for _, n := range uniq {
 		if e.brain.GetNodeHandle(n) == nil {
@@ -370,6 +397,7 @@ func (e *Engine) Connect(nodes []string, opts CallOptions) error {
 		for _, n := range uniq {
 			c.addNode(n)
 		}
+		c.attend(opts.Attended)
 		c.open()
 		go c.run()
 		return nil
@@ -381,6 +409,7 @@ func (e *Engine) Connect(nodes []string, opts CallOptions) error {
 		return err
 	}
 	c.extend(opts.Duration)
+	c.attend(opts.Attended)
 	for _, n := range joiners {
 		m := c.addNode(n)
 		switch {
@@ -389,6 +418,7 @@ func (e *Engine) Connect(nodes []string, opts CallOptions) error {
 			m.ringing = true
 			c.announce(c.event("intercom_ringing", n))
 			c.acquireLater(m)
+			continue
 		case c.waiting:
 			// Joining a call that waits for an answer answers it: the call
 			// starts, and its start is the joiner's announcement. A second
@@ -400,6 +430,7 @@ func (e *Engine) Connect(nodes []string, opts CallOptions) error {
 				c.acquireLater(m)
 			}
 		}
+		c.meet(n)
 	}
 	return nil
 }
@@ -547,13 +578,24 @@ func (e *Engine) Stop(id string) bool {
 // more time left than asked for is left as it is. It returns false when the
 // participant is not in a call.
 func (e *Engine) Extend(id string, duration time.Duration) bool {
+	return e.extend(id, duration, false)
+}
+
+// ExtendAndTell is Extend for somebody who only hears the events: the call is
+// announced ("intercom_extended", with the time it has left) also when it had
+// more time than asked for.
+func (e *Engine) ExtendAndTell(id string, duration time.Duration) bool {
+	return e.extend(id, duration, true)
+}
+
+func (e *Engine) extend(id string, duration time.Duration, tell bool) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.calls[id]
 	if c == nil || c.ending {
 		return false
 	}
-	if c.extend(duration) {
+	if c.extend(duration) || tell {
 		c.announce(c.event("intercom_extended", id))
 	}
 	return true
@@ -705,6 +747,9 @@ func (c *call) open() {
 		case answered == "" && c.e.brain.IsCallee(m.id):
 			answered = m.id
 		}
+		if !m.ringing {
+			c.meet(m.id)
+		}
 	}
 	if waits && answered != "" && len(c.nodes) >= 2 {
 		// Somebody is on already: the call starts, answered by them.
@@ -830,6 +875,7 @@ func (c *call) addNode(id string) *nodeMember {
 func (c *call) addRemote(r *Remote) {
 	c.remotes = append(c.remotes, r)
 	c.e.calls[r.ID] = c
+	c.meet(r.ID)
 }
 
 // event builds a lifecycle event from the call as it is now.
@@ -900,9 +946,11 @@ func (c *call) end(reason string) {
 
 // remove takes a participant out of the call: it left, for the given reason if
 // there is one to tell ("unanswered", "hung_up"), or was lost to an error
-// (failure). The call ends when that leaves fewer than two.
+// (failure). The call ends when that leaves fewer than two, or only unattended
+// nodes where somebody has been.
 func (c *call) remove(id, reason, failure string) {
 	delete(c.e.calls, id)
+	delete(c.present, id)
 	var page *Remote
 	if i := slices.IndexFunc(c.nodes, func(m *nodeMember) bool { return m.id == id }); i >= 0 {
 		m := c.nodes[i]
@@ -940,7 +988,7 @@ func (c *call) remove(id, reason, failure string) {
 		// left to answer it, however many wait in it.
 		goesOn = ringing && len(c.nodes)+len(c.remotes) >= 2
 	default:
-		goesOn = len(c.nodes)+len(c.remotes) >= 2
+		goesOn = len(c.nodes)+len(c.remotes) >= 2 && !c.abandoned()
 	}
 	switch {
 	case goesOn:
@@ -956,6 +1004,43 @@ func (c *call) remove(id, reason, failure string) {
 	default:
 		c.end("left")
 	}
+}
+
+// meet notes that the participant takes part: from when it joins, before the
+// call is live too, or from when it answers, if it has to be rung.
+func (c *call) meet(id string) {
+	if c.nobodyAt(id) {
+		return
+	}
+	c.attended = true
+	apart := make(map[string]bool)
+	for id := range c.e.unattended {
+		apart[id] = c.nobodyAt(id)
+	}
+	c.mix.keepApart(apart)
+}
+
+func (c *call) nobodyAt(id string) bool { return c.e.unattended[id] && !c.present[id] }
+
+// attend notes that somebody is at the nodes. The ones that are in the call
+// already take part from now on; the others do when they join.
+func (c *call) attend(ids []string) {
+	for _, id := range ids {
+		if c.present == nil {
+			c.present = make(map[string]bool)
+		}
+		c.present[id] = true
+		if c.e.calls[id] == c {
+			c.meet(id)
+		}
+	}
+}
+
+// abandoned tells whether only unattended nodes are left in a call that
+// somebody has been in. A node still being rung is somebody.
+func (c *call) abandoned() bool {
+	return c.attended && len(c.remotes) == 0 &&
+		!slices.ContainsFunc(c.nodes, func(m *nodeMember) bool { return !c.nobodyAt(m.id) })
 }
 
 // answerBy starts the call that waits for an answer, answered by the
@@ -1111,6 +1196,7 @@ func (c *call) acquire(m *nodeMember) {
 		m.turn = turn
 		if m.ringing {
 			m.ringing = false
+			c.meet(m.id)
 			switch {
 			case c.waiting && c.answeredBy == "":
 				// The first to answer a call that waits starts it.

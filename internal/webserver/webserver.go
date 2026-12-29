@@ -259,7 +259,7 @@ func (s *Server) allowed(p *httpsec.Principal, req protocol.Request) error {
 		return errors.New("unauthorized")
 	}
 	switch req.Action {
-	case "intercom", "intercom_leave", "intercom_stop":
+	case "intercom", "intercom_leave", "intercom_extend", "intercom_stop":
 		if !p.Can(httpsec.ScopeIntercom) {
 			return errors.New("forbidden action")
 		}
