@@ -175,3 +175,27 @@ func TestSomebodyAtAnUnattendedNode(t *testing.T) {
 		t.Error("attended took a node that is not in the list")
 	}
 }
+
+// Somebody was at the camera in the yard, and left with it. When it comes back
+// into the same call with nobody at it, it is kept apart from the door again.
+func TestAnUnattendedNodeBackInTheCall(t *testing.T) {
+	rig := newTestRig(t, config.IntercomConfig{Unattended: []string{"A", "B"}, DefaultTimeoutSeconds: 30})
+	if err := rig.engine.Connect([]string{"A", "B", "C"}, CallOptions{Attended: []string{"A"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"A", "B", "C"} {
+		rig.waitForState(t, id, node.StateIntercom)
+	}
+	rig.engine.Leave("A")
+	rig.waitForState(t, "A", node.StateIdle)
+	if err := rig.engine.Connect([]string{"C", "A"}, CallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rig.waitForState(t, "A", node.StateIntercom)
+	rig.talk(map[string]int16{"A": 9000, "C": 2000})
+	rig.engine.Stop("B")
+	rig.waitForEvent(t, "intercom_ended", "")
+	if peak := loudest(rig.played("B")); peak > 8000 {
+		t.Errorf("the door played a peak of %d: it hears the yard", peak)
+	}
+}

@@ -1009,10 +1009,14 @@ func (c *call) remove(id, reason, failure string) {
 // meet notes that the participant takes part: from when it joins, before the
 // call is live too, or from when it answers, if it has to be rung.
 func (c *call) meet(id string) {
-	if c.nobodyAt(id) {
+	if !c.nobodyAt(id) {
+		c.attended = true
+	}
+	if !c.attended {
 		return
 	}
-	c.attended = true
+	// Also for an unattended node: somebody may have been at it when it was in
+	// the call before.
 	apart := make(map[string]bool)
 	for id := range c.e.unattended {
 		apart[id] = c.nobodyAt(id)
