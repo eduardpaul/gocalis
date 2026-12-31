@@ -73,7 +73,15 @@ const maxQueuedJobs = 32
 const MaxTextBytes = 4000
 const MaxAudioSeconds = 120
 
-// --- Whisper/Moonshine/NeMo transducer ASR Implementation with Priority Queue ---
+// --- ASR Implementation with Priority Queue ---
+
+// offlineDecoder is one native recognizer. Only the transcriber's worker calls
+// it, one utterance at a time, and closes it when the last one is over.
+type offlineDecoder interface {
+	// decode transcribes 16 kHz mono samples; "" when it heard no speech.
+	decode(samples []float32) (string, error)
+	close()
+}
 
 type asrJob struct {
 	queued     time.Time
@@ -89,16 +97,47 @@ type asrResult struct {
 }
 
 type whisperTranscriber struct {
-	recognizer *sherpa.OfflineRecognizer
-	pq         *workqueue.Queue[*asrJob]
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	closeOnce  sync.Once
+	decoder   offlineDecoder
+	pq        *workqueue.Queue[*asrJob]
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewTranscriber initializes a new Transcriber using configuration.
 func NewTranscriber(cfg config.ASRConfig, numThreads int) (Transcriber, error) {
+	var decoder offlineDecoder
+	var err error
+	if cfg.Engine == "tinyasr" {
+		decoder, err = newTinyASRDecoder(cfg, numThreads)
+	} else {
+		decoder, err = newSherpaDecoder(cfg, numThreads)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &whisperTranscriber{
+		ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		decoder: decoder,
+		pq:      workqueue.New[*asrJob](maxQueuedJobs),
+	}
+
+	// Start background worker loop to serialize CPU-heavy ASR operations
+	go t.workerLoop()
+
+	return t, nil
+}
+
+// sherpaDecoder runs the engines sherpa-onnx has: Whisper, Moonshine and the
+// NeMo transducer.
+type sherpaDecoder struct {
+	recognizer *sherpa.OfflineRecognizer
+}
+
+func newSherpaDecoder(cfg config.ASRConfig, numThreads int) (*sherpaDecoder, error) {
 	switch cfg.Engine {
 	case "whisper", "moonshine", "nemo_transducer":
 	default:
@@ -138,19 +177,30 @@ func NewTranscriber(cfg config.ASRConfig, numThreads int) (Transcriber, error) {
 	if recognizer == nil {
 		return nil, errors.New("failed to initialize offline recognizer")
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	syn := &whisperTranscriber{
-		ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		recognizer: recognizer,
-		pq:         workqueue.New[*asrJob](maxQueuedJobs),
-	}
-
-	// Start background worker loop to serialize CPU-heavy ASR operations
-	go syn.workerLoop()
-
-	return syn, nil
+	return &sherpaDecoder{recognizer: recognizer}, nil
 }
+
+func (d *sherpaDecoder) decode(samples []float32) (string, error) {
+	stream := sherpa.NewOfflineStream(d.recognizer)
+	if stream == nil {
+		return "", errors.New("failed to create ASR stream")
+	}
+	defer sherpa.DeleteOfflineStream(stream)
+
+	// Whisper expects 16000Hz.
+	stream.AcceptWaveform(16000, samples)
+	d.recognizer.Decode(stream)
+	// sherpa returns a nil result when the recognizer emitted no tokens (the
+	// clip held no intelligible speech). That is an empty transcription, not an
+	// engine failure: report "" so callers treat it as "heard nothing".
+	res := stream.GetResult()
+	if res == nil {
+		return "", nil
+	}
+	return res.Text, nil
+}
+
+func (d *sherpaDecoder) close() { sherpa.DeleteOfflineRecognizer(d.recognizer) }
 
 func (t *whisperTranscriber) workerLoop() {
 	defer close(t.done)
@@ -167,38 +217,12 @@ func (t *whisperTranscriber) workerLoop() {
 			return
 		}
 		started := time.Now()
-		text, err := t.decodeSync(job.samples)
+		text, err := t.decoder.decode(job.samples)
 		if job.timing != nil {
 			job.timing(started.Sub(job.queued), time.Since(started))
 		}
 		job.resultChan <- asrResult{text: text, err: err}
 	}
-}
-
-func (t *whisperTranscriber) decodeSync(samples []float32) (string, error) {
-	recognizer := t.recognizer
-
-	if recognizer == nil {
-		return "", errors.New("ASR recognizer unavailable")
-	}
-
-	stream := sherpa.NewOfflineStream(recognizer)
-	if stream == nil {
-		return "", errors.New("failed to create ASR stream")
-	}
-	defer sherpa.DeleteOfflineStream(stream)
-
-	// Whisper expects 16000Hz.
-	stream.AcceptWaveform(16000, samples)
-	recognizer.Decode(stream)
-	// sherpa returns a nil result when the recognizer emitted no tokens (the
-	// clip held no intelligible speech). That is an empty transcription, not an
-	// engine failure: report "" so callers treat it as "heard nothing".
-	res := stream.GetResult()
-	if res == nil {
-		return "", nil
-	}
-	return res.Text, nil
 }
 
 func (t *whisperTranscriber) TranscribeSamples(ctx context.Context, samples []float32, sampleRate int, opts JobOptions) (string, error) {
@@ -251,10 +275,9 @@ func (t *whisperTranscriber) Close() {
 		t.cancel()
 		t.pq.Close()
 		<-t.done
-		if t.recognizer != nil {
-			sherpa.DeleteOfflineRecognizer(t.recognizer)
+		if t.decoder != nil {
+			t.decoder.close()
 		}
-		t.recognizer = nil
 	})
 }
 

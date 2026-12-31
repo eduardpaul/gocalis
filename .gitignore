@@ -39,6 +39,9 @@ Thumbs.db
 models/*
 
 
+# Built by scripts/build_tinyasr.sh
+/third_party/
+
 # Compressed archives from download scripts
 *.tar.bz2
 *.tar.gz

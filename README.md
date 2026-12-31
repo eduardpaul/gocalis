@@ -4,7 +4,7 @@ This project implements a Go-based local Speech/AI Service proxy utilizing the *
 
 It exposes four main speech modules decoupled behind clear interfaces:
 - **TTS (Text-to-Speech)**: High-quality **VITS** or **Supertonic 3** voice models, backed by an **internal sequential worker queue** to prevent CPU thrashing.
-- **ASR (Automatic Speech Recognition)**: Quantized **Whisper Tiny**, **Moonshine** or **NeMo FastConformer transducer** speech-to-text models.
+- **ASR (Automatic Speech Recognition)**: Quantized **Whisper Tiny**, **Moonshine**, **NeMo FastConformer transducer** or (optional at build time) **tinyasr** speech-to-text models.
 - **Wake Word (Keyword Spotting)**: Per node (`kws.engine`), the streaming **Sherpa-ONNX KWS** keyword spotter or a **LiveKit WakeWord** network trained for the wake word.
 - **Speaker ID (Speaker Identification/Verification)**: Local speaker biometric fingerprinting using **WeSpeaker CAM++** embedding models.
 
@@ -432,7 +432,7 @@ cp -r web/dist/. internal/webserver/dist/
 
 ## Configuration and command contracts
 
-Configuration rejects unknown YAML fields, duplicate node IDs and invalid durations, rates and URLs. ASR explicitly selects `models.asr.engine: whisper`, `moonshine` or `nemo_transducer`; Moonshine uses a merged decoder. Whisper uses `models.asr.language` (default `es`). `nemo_transducer` runs a NeMo FastConformer transducer (for Spanish, `sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8` from sherpa-onnx's `asr-models` release) and needs `encoder`, `decoder`, `joiner` and `tokens`; the model is single-language, so it ignores `models.asr.language`, which the wake word check still uses. On a Raspberry Pi 5 it decodes a 2–3 s Spanish command in about 0.15 s, against 3–4 s for Moonshine base-es, with the same or better accuracy. Its text has capitals and punctuation, which the wake word check ignores. TTS selects `supertonic` with `model_dir`, or `vits` with `model`, `tokens` and `data_dir`. There is no filename-based engine detection.
+Configuration rejects unknown YAML fields, duplicate node IDs and invalid durations, rates and URLs. ASR explicitly selects `models.asr.engine: whisper`, `moonshine`, `nemo_transducer` or `tinyasr` ([below](#the-tinyasr-recognizer)); Moonshine uses a merged decoder. Whisper uses `models.asr.language` (default `es`). `nemo_transducer` runs a NeMo FastConformer transducer (for Spanish, `sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8` from sherpa-onnx's `asr-models` release) and needs `encoder`, `decoder`, `joiner` and `tokens`; the model is single-language, so it ignores `models.asr.language`, which the wake word check still uses. On a Raspberry Pi 5 it decodes a 2–3 s Spanish command in about 0.15 s, against 3–4 s for Moonshine base-es, with the same or better accuracy. Its text has capitals and punctuation, which the wake word check ignores. TTS selects `supertonic` with `model_dir`, or `vits` with `model`, `tokens` and `data_dir`. There is no filename-based engine detection.
 
 The speaker challenge key is `challenge_init_prompt`. Local capture is mono 16 kHz. Unused `channels`, `chunk_size`, `rtsp_url` and `codec` configuration keys have been removed. `auto_ask_capture_delay_seconds: 0` disables the delay; use `1.5` for the supplied half-duplex doorbell configuration, or `-1` to select the runtime default.
 
@@ -445,6 +445,35 @@ Speaker profile WAVs under `models.speaker_id.embeddings_dir` reload after a 500
 HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `text`, `node_id`, `context_id`, `barge_in`, `require_speaker_id`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `priority`, and `output_format`. The response's audio is the captured response, not the spoken prompt. Detached `/api/execute` commands return HTTP 202 after admission; invalid requests return 400 and overload/shutdown returns 503.
 
 Each service admits at most 32 concurrent commands. Model and per-node queues hold at most 32 pending jobs/turns. Text is limited to 4,000 bytes; audio and capture to 120 seconds; HTTP and WebSocket command messages to 8 MiB. Each WebSocket server admits at most 64 clients with 32 queued outbound events per client and a five-second write deadline. Slow consumers are disconnected. Talkback buffers at most 100 encoded frames and discards pending playback on cancellation.
+
+### The tinyasr recognizer
+
+[tinyasr](https://github.com/dkaraush/tinyasr) (Apache-2.0) needs little memory and CPU. It is a Rust library of its own, not part of sherpa-onnx, so it is only in a gocalis built with it:
+
+```bash
+./scripts/download_tinyasr_model.sh      # models/tinyasr: en, es, it, pt (39 MB)
+TINYASR=1 docker compose up -d --build app
+# or, without Docker (needs Rust 1.85 or newer):
+./scripts/build_tinyasr.sh && sudo ./scripts/install.sh   # by hand: go build -tags tinyasr ./cmd
+```
+
+```yaml
+models:
+  asr:
+    engine: "tinyasr"
+    language: "es"                # one the model has
+    model: "./models/tinyasr/en-es-it-pt.tzf"
+    vad_model: "./models/tinyasr/silero_vad.onnx"
+    hotwords: ["Ambrosio"]        # words to lean towards: the wake word
+    # hotwords_score: 7           # how hard; higher starts inventing them
+```
+
+- It writes numbers as digits ("20 grados", where NeMo mostly writes "veinte grados"): check flows that match on the text.
+- `hotwords` matter on quiet narrowband audio: without them it wrote nothing for 6 of 85 quiet 8 kHz "Ambrosio…" commands; with them it heard the wake word in all 85.
+- One or two threads are enough; four cost much more CPU for little time.
+- An internal error of the library aborts the process, gocalis with it.
+
+[docs/asr-engines.md](docs/asr-engines.md) compares the engines, and `tools/asrbench` does it on your own machine and recordings.
 
 ### Wake word: the engine
 

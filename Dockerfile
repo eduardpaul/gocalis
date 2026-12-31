@@ -1,9 +1,23 @@
+# --build-arg TINYASR=1 builds in the tinyasr recognizer (models.asr.engine:
+# tinyasr), a Rust library.
+ARG TINYASR=0
+
 FROM node:24.15.0-bookworm-slim AS web-builder
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
+
+# tinyasr-0 is empty; only the stage TINYASR chooses is built.
+FROM rust:1.95-bookworm AS tinyasr-1
+COPY scripts/build_tinyasr.sh /src/scripts/
+RUN /src/scripts/build_tinyasr.sh /third_party/tinyasr
+
+FROM scratch AS tinyasr-0
+WORKDIR /third_party/tinyasr
+
+FROM tinyasr-${TINYASR} AS tinyasr
 
 FROM golang:1.26.5-bookworm AS go-base
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -19,7 +33,9 @@ COPY internal/ internal/
 COPY scripts/ scripts/
 COPY config.yaml ./
 COPY --from=web-builder /web/dist internal/webserver/dist
-RUN go build -trimpath -o /out/gocalis ./cmd
+COPY --from=tinyasr /third_party/tinyasr third_party/tinyasr
+RUN if [ -f third_party/tinyasr/libtinyasr.a ]; then go env -w GOFLAGS=-tags=tinyasr; fi && \
+    go build -trimpath -o /out/gocalis ./cmd
 # The sherpa Go package links native libraries from its module cache. Copy just
 # the libraries for this architecture so the runtime never needs the Go cache.
 RUN mkdir -p /out/lib && \

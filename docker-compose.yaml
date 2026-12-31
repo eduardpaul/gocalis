@@ -3,6 +3,9 @@ services:
     build:
       context: .
       target: runtime
+      args:
+        # TINYASR=1 in the environment or .env adds the tinyasr recognizer.
+        TINYASR: ${TINYASR:-0}
     init: true
     restart: unless-stopped
     volumes:
@@ -22,3 +25,5 @@ services:
     build:
       context: .
       target: test
+      args:
+        TINYASR: ${TINYASR:-0}

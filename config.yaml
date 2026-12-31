@@ -45,6 +45,12 @@ models:
     # decoder: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/decoder.int8.onnx"
     # joiner: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/joiner.int8.onnx"
     # tokens: "./models/sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8/tokens.txt"
+    # tinyasr: a third of NeMo's memory. Needs a gocalis built with it (see
+    # README) and takes these instead of encoder, decoder, joiner and tokens.
+    # engine: "tinyasr"
+    # model: "./models/tinyasr/en-es-it-pt.tzf"
+    # vad_model: "./models/tinyasr/silero_vad.onnx"
+    # hotwords: ["Ambrosio"]
   speaker_id:
     model: "./models/wespeaker_en_voxceleb_CAM++.onnx"
     embeddings_dir: "./models/known_speakers/"

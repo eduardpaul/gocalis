@@ -13,6 +13,12 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 APP_DIR="$(cd -- "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd)"
 BIN_PATH="$APP_DIR/gocalis"
 
+# scripts/build_tinyasr.sh was run: build its recognizer in.
+BUILD_TAGS=""
+if [[ -f "$APP_DIR/third_party/tinyasr/libtinyasr.a" ]]; then
+  BUILD_TAGS="tinyasr"
+fi
+
 if [[ ${EUID} -ne 0 ]]; then
   echo "ERROR: this script must be run as root." >&2
   echo "Usage: sudo ./scripts/restart.sh [--build]" >&2
@@ -36,7 +42,7 @@ if [[ "${1:-}" == "--build" ]]; then
   # the common Go locations so a tarball install (/usr/local/go/bin) is found.
   # -v lists the packages actually recompiled; a fast build with no output just
   # means the Go build cache is up to date and only a relink was needed.
-  sudo -u "$RUN_USER" -H bash -lc "export PATH=\"/usr/local/go/bin:\$HOME/go/bin:\$HOME/.local/bin:\$PATH\"; cd '$APP_DIR' && CGO_ENABLED=1 go build -v -o '$BIN_PATH' ./cmd"
+  sudo -u "$RUN_USER" -H bash -lc "export PATH=\"/usr/local/go/bin:\$HOME/go/bin:\$HOME/.local/bin:\$PATH\"; cd '$APP_DIR' && CGO_ENABLED=1 go build -v -tags '$BUILD_TAGS' -o '$BIN_PATH' ./cmd"
   echo "    after:  $(stat -c '%y  %s bytes' "$BIN_PATH")"
 fi
 

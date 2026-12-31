@@ -62,8 +62,13 @@ else
   exit 1
 fi
 
+# scripts/build_tinyasr.sh was run: build its recognizer in.
+BUILD_TAGS=""
+if [[ -f "$APP_DIR/third_party/tinyasr/libtinyasr.a" ]]; then
+  BUILD_TAGS="tinyasr"
+fi
 echo "==> Building gocalis binary (this can take a few minutes on a Pi)..."
-run_as_user "cd '$APP_DIR' && CGO_ENABLED=1 go build -o '$BIN_PATH' ./cmd"
+run_as_user "cd '$APP_DIR' && CGO_ENABLED=1 go build -tags '$BUILD_TAGS' -o '$BIN_PATH' ./cmd"
 
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "ERROR: build did not produce an executable at $BIN_PATH" >&2

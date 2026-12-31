@@ -242,12 +242,37 @@ type VADConfig struct {
 
 // ASRConfig contains global Speech-to-Text configurations.
 type ASRConfig struct {
-	Engine   string `yaml:"engine"` // whisper, moonshine (merged decoder) or nemo_transducer
+	Engine   string `yaml:"engine"` // whisper, moonshine (merged decoder), nemo_transducer or tinyasr
 	Language string `yaml:"language"`
 	Encoder  string `yaml:"encoder"`
 	Decoder  string `yaml:"decoder"`
 	Joiner   string `yaml:"joiner"` // nemo_transducer only
 	Tokens   string `yaml:"tokens"`
+
+	// The rest is for tinyasr only, which takes none of the four files above.
+	Model    string `yaml:"model"`     // the language pack, unpacked (.tzf)
+	VADModel string `yaml:"vad_model"` // the Silero VAD that comes with it
+
+	// Hotwords are words the recognizer should lean towards, such as the wake
+	// word, which it may otherwise miss or misspell in quiet audio.
+	Hotwords []string `yaml:"hotwords"`
+	// HotwordsScore is how hard it leans, (0,20]. Default 7: tinyasr's own
+	// default (1.3) and 4 changed nothing for "Ambrosio" on quiet 8 kHz
+	// speech, 7 recovered every one, and at 9 to 12 it starts writing the
+	// hotword where another word was said.
+	HotwordsScore float64 `yaml:"hotwords_score"`
+}
+
+// files are the model files the engine needs, by their key under models.asr.
+func (a ASRConfig) files() map[string]string {
+	if a.Engine == "tinyasr" {
+		return map[string]string{"model": a.Model, "vad_model": a.VADModel}
+	}
+	files := map[string]string{"encoder": a.Encoder, "decoder": a.Decoder, "tokens": a.Tokens}
+	if a.Engine == "nemo_transducer" {
+		files["joiner"] = a.Joiner
+	}
+	return files
 }
 
 // SpeakerIDConfig contains speaker identification and challenge configurations.
@@ -889,8 +914,26 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	switch c.Models.ASR.Engine {
 	case "whisper", "moonshine", "nemo_transducer":
+		if a := c.Models.ASR; a.Model != "" || a.VADModel != "" || len(a.Hotwords) > 0 || a.HotwordsScore != 0 {
+			return fmt.Errorf("models.asr.model, vad_model, hotwords and hotwords_score need engine tinyasr")
+		}
+	case "tinyasr":
+		if a := c.Models.ASR; a.Encoder != "" || a.Decoder != "" || a.Joiner != "" || a.Tokens != "" {
+			return fmt.Errorf("engine tinyasr takes models.asr.model and vad_model, not encoder, decoder, joiner or tokens")
+		}
+		for _, w := range c.Models.ASR.Hotwords {
+			if strings.TrimSpace(w) == "" || strings.ContainsRune(w, 0) {
+				return fmt.Errorf("models.asr.hotwords holds an empty or invalid entry")
+			}
+		}
+		if c.Models.ASR.HotwordsScore == 0 {
+			c.Models.ASR.HotwordsScore = 7
+		}
+		if !validNumber(c.Models.ASR.HotwordsScore, 0.1, 20) {
+			return fmt.Errorf("models.asr.hotwords_score must be in [0.1,20]")
+		}
 	default:
-		return fmt.Errorf("models.asr.engine must be whisper, moonshine or nemo_transducer")
+		return fmt.Errorf("models.asr.engine must be whisper, moonshine, nemo_transducer or tinyasr")
 	}
 	if c.Models.ASR.Language == "" {
 		c.Models.ASR.Language = "es"
@@ -898,9 +941,9 @@ func (c *Config) normalizeAndValidate() error {
 	if c.Models.TTS.Engine != "vits" && c.Models.TTS.Engine != "supertonic" {
 		return fmt.Errorf("models.tts.engine must be vits or supertonic")
 	}
-	paths := map[string]string{"models.asr.encoder": c.Models.ASR.Encoder, "models.asr.decoder": c.Models.ASR.Decoder, "models.asr.tokens": c.Models.ASR.Tokens, "models.vad.silero_onnx_path": c.Models.VAD.SileroOnnxPath, "models.speaker_id.model": c.Models.SpeakerID.Model}
-	if c.Models.ASR.Engine == "nemo_transducer" {
-		paths["models.asr.joiner"] = c.Models.ASR.Joiner
+	paths := map[string]string{"models.vad.silero_onnx_path": c.Models.VAD.SileroOnnxPath, "models.speaker_id.model": c.Models.SpeakerID.Model}
+	for name, path := range c.Models.ASR.files() {
+		paths["models.asr."+name] = path
 	}
 	if c.Models.TTS.Engine == "supertonic" {
 		paths["models.tts.model_dir"] = c.Models.TTS.ModelDir
@@ -1153,9 +1196,8 @@ func (c *Config) ValidateModelFiles(mode, nodeID string) error {
 		return fmt.Errorf("unsupported channel mode %q", mode)
 	}
 	if asr {
-		files = append(files, c.Models.ASR.Encoder, c.Models.ASR.Decoder, c.Models.ASR.Tokens)
-		if c.Models.ASR.Engine == "nemo_transducer" {
-			files = append(files, c.Models.ASR.Joiner)
+		for _, path := range c.Models.ASR.files() {
+			files = append(files, path)
 		}
 	}
 	if speaker {

@@ -6,3 +6,4 @@ models
 *.log
 gocalis
 state
+third_party

@@ -119,6 +119,54 @@ func TestNemoTransducerModelFilesIncludeTheJoiner(t *testing.T) {
 	}
 }
 
+// tinyConfig selects tinyasr, which has model files of its own.
+var tinyConfig = strings.Replace(minimalConfig, `    engine: moonshine
+    encoder: encoder.ort
+    decoder: decoder.ort
+    tokens: tokens.txt
+`, `    engine: tinyasr
+    model: es.tzf
+    vad_model: tiny_vad.onnx
+    hotwords: ["Ambrosio"]
+`, 1)
+
+func TestTinyASRConfiguration(t *testing.T) {
+	cfg, err := loadText(t, tinyConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := cfg.Models.ASR; a.Model != "es.tzf" || a.HotwordsScore != 7 || len(a.Hotwords) != 1 || a.Language != "es" {
+		t.Fatalf("asr = %+v", a)
+	}
+	for name, c := range map[string]struct{ text, want string }{
+		"no model":             {strings.Replace(tinyConfig, "    model: es.tzf\n", "", 1), "models.asr.model is required"},
+		"no VAD":               {strings.Replace(tinyConfig, "    vad_model: tiny_vad.onnx\n", "", 1), "models.asr.vad_model is required"},
+		"another engine's":     {strings.Replace(tinyConfig, "    model: es.tzf\n", "    model: es.tzf\n    tokens: tokens.txt\n", 1), "not encoder"},
+		"empty hotword":        {strings.Replace(tinyConfig, `"Ambrosio"`, `" "`, 1), "hotwords"},
+		"score out of range":   {strings.Replace(tinyConfig, "    model: es.tzf\n", "    model: es.tzf\n    hotwords_score: 50\n", 1), "hotwords_score"},
+		"hotwords for another": {strings.Replace(minimalConfig, "    tokens: tokens.txt\n", "    tokens: tokens.txt\n    hotwords: [\"Ambrosio\"]\n", 1), "need engine tinyasr"},
+	} {
+		if _, err := loadText(t, c.text); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+	}
+
+	dir := t.TempDir()
+	cfg.Models.ASR.Model, cfg.Models.ASR.VADModel = filepath.Join(dir, "es.tzf"), filepath.Join(dir, "vad.onnx")
+	if err := os.WriteFile(cfg.Models.ASR.Model, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateModelFiles("asr-file", "room"); err == nil || !strings.Contains(err.Error(), "vad.onnx") {
+		t.Fatalf("missing VAD file: err = %v", err)
+	}
+	if err := os.WriteFile(cfg.Models.ASR.VADModel, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateModelFiles("asr-file", "room"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestZeroCaptureDelayIsHonored(t *testing.T) {
 	n := NodeConfig{}
 	if got := n.GetAutoAskCaptureDelaySeconds(1.5); got != 0 {
