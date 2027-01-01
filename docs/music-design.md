@@ -6,13 +6,18 @@ gocalis should play music the way a smart speaker does: it plays on while other 
 way when somebody speaks, and comes back. That cannot be added as one more command, because today whatever
 makes a sound owns the whole room until it ends. This document replaces that rule first and puts music on top.
 
+gocalis is the house's audio service, and other programs use it. They decide what sounds, where, and when: the
+automation rings the alarms, the assistant finds the music. gocalis decides how those sounds live together in a
+room. So music, an alarm and a doorbell tone are the same request with a different *role*.
+
 - [What a person experiences](#what-a-person-experiences)
 - [Why today's model does not fit](#why-todays-model-does-not-fit)
 - [The new model](#the-new-model)
 - [Rules: who gives way to whom](#rules-who-gives-way-to-whom)
 - [Conversation](#conversation)
 - [Speaker output](#speaker-output)
-- [Music sessions](#music-sessions)
+- [Playbacks](#playbacks)
+- [Using gocalis from another program](#using-gocalis-from-another-program)
 - [Commands, events and settings](#commands-events-and-settings)
 - [How each current operation moves over](#how-each-current-operation-moves-over)
 - [When things go wrong](#when-things-go-wrong)
@@ -29,7 +34,7 @@ makes a sound owns the whole room until it ends. This document replaces that rul
 | It was not the wake word | returns to its volume |
 | It was: a command, the thinking, the answer | pauses, and fades back in after the answer |
 | An announcement | gets quieter and plays on |
-| An alarm or timer | gets quieter until it is dismissed |
+| An alarm or timer that another program rings | gets quieter until it is dismissed |
 | A call | pauses; resumes if the call took less than 10 minutes, otherwise stays paused |
 | "Stop" | stops what was on top when it was said: an alarm, else an announcement, else the music |
 | "Quieter" | changes that room's volume; the voice never falls below a floor |
@@ -46,9 +51,8 @@ Targets. They are goals to test against, not measurements:
 | End of the answer to music back | 2 s |
 | Calls, announcements, asks | as today |
 
-Not in scope: finding music (what "play some jazz" means belongs to the automation or the assistant, which send
-gocalis a URL), libraries and playlists, music on cameras, doorbells or phone rooms, and alarms themselves.
-Alarms have their place in the rules so that they fit later.
+Not in scope, because it belongs to the programs that use gocalis: when an alarm rings, what "play some jazz" or
+"stop" means, libraries and playlists. Also out: music on cameras, doorbells and phone rooms.
 
 ## Why today's model does not fit
 
@@ -61,6 +65,8 @@ the speaker, the microphone and the exchange with the person, all three, until i
 | Two sounds never overlap outside a call | nothing can get quieter; it can only be cut |
 | Five kinds of turn (`ordinary`, `exclusive`, `background`, `speech`, `overSpeech`) | each new behaviour adds a kind, and its exceptions to all the others |
 | `Play` and `PlayStream` block, and each opens the speaker again | no continuous sound, a gap between two sounds, and no way to tell when a sample is heard |
+| Clients work around it: the automation repeats a tone by sending it again and again, a timer can only be one sentence, a volume cannot be asked for | every program builds its own half of a player |
+| No request has an id of its own in its answer (only `asr` and `ask` repeat a `context_id`) | a client guesses: the first event about the same node must be its answer |
 | The answer to a command is an unrelated `tts` that comes later (`signs.go` guesses it with a 20 s timer) | nothing knows that an exchange is still going on, so music would return between the question and its answer |
 | A call has a mixer of its own (`internal/intercom/mixer.go`), and a second path for everything said in it | a `tts` and an `ask` are each written twice, once for a call |
 
@@ -80,7 +86,7 @@ One state becomes three, each with one owner.
           ^                               ^          |
           |                               |          | gain, pause, stop
    microphone                    +----------------+  v
-   (ears open or not)            | Music sessions | +-------------------+
+   (ears open or not)            |   Playbacks    | +-------------------+
                                  | of the house   | |  Speaker output   |
                                  +----------------+ |  one per node     |
                                                     +-------------------+
@@ -89,7 +95,8 @@ One state becomes three, each with one owner.
 - **Speaker output:** plays several sounds at once, each on a track with its own volume. It decides nothing.
 - **Focus:** per node, which *layers* are active and what each does to the others. It touches no audio.
 - **Conversation:** one exchange with a person, from the wake word to the end of the answer.
-- **Music session:** what plays in the house, where and how loud. It outlives the command that started it.
+- **Playback:** something a client asked to hear: music, an alarm, a tone. It has a role, a place and a life of its
+  own, which outlasts the command that started it.
 
 Two rules hold the design together:
 
@@ -106,9 +113,9 @@ Two rules hold the design together:
 |---|---|
 | `call` | an intercom call: `live`, or `waiting` with its ring-back tone |
 | `conversation` | wake replies, chimes, prompts, answers; a requested `ask` |
-| `alert` | alarms and timers (later) |
-| `announcement` | a `tts` that answers nobody; a `play` |
-| `media` | music |
+| `alert` | what somebody has to react to: alarms, timers, a warning |
+| `announcement` | a `tts` that answers nobody; a tone |
+| `media` | music, radio, podcasts |
 
 ### Effects
 
@@ -169,7 +176,7 @@ node and calls nothing while it holds it.
 
 What stays true, each with a test:
 
-- Each layer has at most one holder per node; on `media` it is a session.
+- Each layer has at most one holder per node.
 - A live call ends a requested `ask` and an announcement with `ErrPreempted`, and refuses new ones with
   `ErrIntercomActive`. It pauses music; it does not end it.
 - Nothing starts over a command while a person is being listened to.
@@ -242,7 +249,7 @@ today. Music needs that declaration: without it the device could not be woken wh
 ```go
 package audionode
 
-type Track int // Voice, Media
+type Track int // Voice, Alert, Media
 
 type Output interface {
 	// Play starts src on a track and returns at once.
@@ -271,7 +278,7 @@ Two implementations:
 
 - **`hostmix`** mixes in gocalis and hands 20 ms frames to a small per-transport sink. For the local sound card,
   cameras, doorbells, phone rooms and, at first, satellites.
-- **The satellite's own**, which has both tracks on the device (below).
+- **The satellite's own**, where the music is a track on the device (below).
 
 Three things get simpler at once: a prompt and its chime no longer have to be joined into one sound to avoid a
 gap (`promptSource`), `meter` is replaced by `Heard`, and "what gocalis is saying" (`Brain.Saying`) starts and
@@ -295,8 +302,9 @@ the device's echo canceller sees what is really played.
 **Satellite.** Over Wi-Fi, music needs seconds of buffer, and ducking has to be immediate. Only a mixer on the
 device gives both.
 
-- *Gocalis to device:* binary frames get one leading byte for the track. Text messages keep the signs and gain
-  `gain <track> <db> <ms>`, `pause media`, `resume media`, `flush <track>`.
+- *gocalis to device:* binary frames get one leading byte for the track. Text messages keep the signs and gain
+  `gain <track> <db> <ms>`, `pause media`, `resume media`, `flush <track>`. The device has two tracks, music and
+  everything else: gocalis mixes an alert under a voice before it sends them, as neither needs a long buffer.
 - *Device to gocalis:* once a second, and at every change, how much of each track has been played and how much is
   buffered. gocalis paces the music by it.
 - The music buffer is 10 s in the board's PSRAM: 320 KB at 16 kHz mono. gocalis never fills it, so the device
@@ -322,36 +330,123 @@ offset in the configuration (`speaker.delay_ms`).
   is what Snapcast and Sendspin do, and gocalis does not do it again. Their receiver becomes a source of the
   `media` track, under the same rules. Which one is decided at that point.
 
-## Music sessions
+## Playbacks
 
 ```go
-package media
+package playback
 
-type Session struct {
-	ID       string
-	Source   Source    // url, title
-	Rooms    []string
-	State    State     // starting, playing, paused, retrying, stopped, failed
-	Position time.Duration
+type Playback struct {
+	ID        string
+	RequestID string // the client's own
+	Role      Role   // Announcement, Alert, Media: the layer it plays on
+	Items     []Item // a URL, a file, a clip or a text, one after the other
+	Loop      *Loop  // again and again, with a pause in between
+	Max       time.Duration
+	Volume    *int // instead of the room's
+	FadeIn    time.Duration
+	Rooms     []string
+	State     State // waiting, playing, paused, retrying, ended
+	Position  time.Duration
 }
 ```
 
-- A session asks focus for the `media` layer in each of its rooms and follows the effects.
+- A playback asks focus for its role's layer in each of its rooms, and follows the effects.
+- **Several items** make a tone with words after it ("ding, the pasta is ready"), or an album. The next item is made
+  ready while one plays, so there is no gap.
 - **One room:** Pause really pauses, and keeps the position.
-- **Several rooms:** the room with the conversation is muted and the others are ducked, so that it comes back in
-  step with them.
-- A new session in a room ends that room's part of the old one. A session without rooms ends.
+- **Several rooms, `media`:** the room with the conversation is muted and the others are ducked, so that it comes
+  back in step with them.
+- **A newcomer** on `media` takes the room from the one before. On `alert` and `announcement` it waits its turn.
 - Nothing starts again by itself after gocalis restarts: music at three in the morning after a power cut is worse
-  than silence.
+  than silence. A client that wants an alarm back sends it again when `status` turns `online`.
 
-**Sources.** An `ffmpeg` process per session decodes a URL to 48 kHz mono PCM, into a buffer of a few seconds. It
-covers internet radio, files and podcasts, and has to be added to the image. Commands come from outside, so:
+**Sources.** An `ffmpeg` process per playback decodes a URL or a file to 48 kHz mono PCM, into a buffer of a few
+seconds. It covers internet radio, files and podcasts, and has to be added to the image. Short clips and texts need
+none. Commands come from outside, so:
 
-- only `http` and `https`, and files below the folders in `media.dirs`; `ffmpeg` gets the same protocol list;
+- only `http` and `https`, and files below the folders in `playback.dirs`; `ffmpeg` gets the same protocol list;
 - the URL is an argument, never part of a shell line;
-- a limit of 4 sessions, and the process ends with its session.
+- a limit of 4 streams, and the process ends with its playback.
 
 Spotify (through librespot) is later one more source with the same interface.
+
+## Using gocalis from another program
+
+### Who decides what
+
+| The client | gocalis |
+|---|---|
+| when something sounds, where, and for how long | whether it can sound now, and what happens to the rest |
+| its role: announcement, alert or media | what the role does to the others. A client cannot ask for "pause the music" or "ignore the call" |
+| what the person meant ("stop", "five more minutes", "play jazz") | what was said, where, and what was sounding then |
+| what to do when it could not be played | says so at once, with a reason |
+
+There are three roles and no way to define more. Each program would otherwise bring its own idea of priority, and
+the rules would again depend on who asks. `priority` still orders what waits on one layer.
+
+### One request
+
+`play` is the one command that makes a sound. `tts` stays as the short form for a single text.
+
+```json
+{
+  "action": "play",
+  "request_id": "alarm-7",
+  "node_id": "living_room",
+  "role": "alert",
+  "items": [{"url": "http://automation.local/sounds/alarm.mp3"}, {"text": "Time to get up"}],
+  "loop": {"pause_seconds": 2},
+  "max_seconds": 600,
+  "volume": 60,
+  "fade_in_seconds": 20
+}
+```
+
+An item is one of `url`, `file`, `audio_base64` or `text`, with a `title` if it has one. Everything but `items` and
+the node is optional, and the role is `announcement` unless given. A loop needs an end: `max_seconds` is 600 if not
+given, so an alarm whose client is gone does not ring for ever.
+
+Every command takes a `request_id`, and every event that comes of it repeats it. A client no longer has to guess
+which answer is its own, two programs do not take each other's, and the same holds over MQTT, WebSocket and HTTP.
+
+### The life of a playback
+
+| Event | |
+|---|---|
+| `play_started` | it can be heard. Carries `playback_id` |
+| `play_changed` | paused, resumed, moved, another item |
+| `play_completed` | it is over. `status`: `success`, `stopped`, `replaced`, `expired` (`max_seconds`), `unavailable` (the node is not there), `refused` (by the rules, with the `reason`), `error`. With `played_seconds` |
+
+A request that cannot be played fails at once and does not wait for a node that is away, so an alarm can try another
+room.
+
+The retained `state/playbacks` lists what plays or waits in the house, with each `request_id`. A client that
+restarts finds its own there again.
+
+### Example: an alarm
+
+1. The automation keeps the alarms. At seven it sends the request above.
+2. The radio in that room gets quieter, and the alarm gets louder over 20 s.
+3. Somebody says the wake word and "five more minutes". The alarm is silent while they speak. The `wake` event carries
+   the text and `over: {"layer": "alert", "playback_id": "p-31", "request_id": "alarm-7"}`.
+4. The automation knows its `alarm-7`, understands the sentence, sends `play_stop`, answers with a `tts` that names
+   the conversation, and sets its own timer.
+5. `play_completed` with `stopped`. The radio comes back.
+
+gocalis never learns that this was an alarm. A device that cannot hear over its own sound still hears the wake word
+in the pauses of the loop, if they are longer than its `auto_ask_capture_delay_seconds` (1.5 s) and the wake word
+together: 4 s, say. If the automation is down the alarm does not ring:
+gocalis keeps no schedule.
+
+### What the automation can drop
+
+| Now | Then |
+|---|---|
+| the loop that sends a tone again and again, and its bookkeeping | `loop`, `max_seconds`, `play_stop` |
+| a table of open requests matched by node and order | `request_id` |
+| a timer that says one sentence, once | `role: alert` with a tone and a text |
+| `volume` taken and ignored | `volume` |
+| sounds fetched and sent in base64 | `url` |
 
 ## Commands, events and settings
 
@@ -359,20 +454,19 @@ Spotify (through librespot) is later one more source with the same interface.
 
 | Command | |
 |---|---|
-| `media` `{"node_ids": ["living_room"], "url": "https://…", "title": "…"}` | plays; answers `media_started` or `error` |
-| `media_pause`, `media_resume`, `media_stop` `{"node_id": "living_room"}` | the session in that room |
-| `media_move` `{"node_id": "living_room", "node_ids": ["kitchen"]}` | the same session, elsewhere, from the same position |
+| `play_pause`, `play_resume`, `play_stop` | with a `playback_id` or `request_id`, or a `node_id` for the music there |
+| `play_move` `{"playback_id": "…", "node_ids": ["kitchen"]}` | the same playback, elsewhere, from the same position |
 | `conversation_end` `{"conversation_id": "…"}` | no answer is coming |
-
-`media` is not a request that completes when the music ends. It completes when the music starts, and what happens
-later is state.
 
 ### Changed
 
 | | |
 |---|---|
+| all | take `request_id`, and repeat it in their events |
+| `play` | takes `items`, `role`, `loop`, `max_seconds`, `volume`, `fade_in_seconds`; `audio_wav_base64` becomes an item |
+| `tts` | takes `role` and `volume` too |
 | `tts`, `ask` | take `conversation_id` |
-| `wake` | carries `conversation_id`, and `over`: the layer that was on top when the wake word was said, paused music included; empty if there was none |
+| `wake` | carries `conversation_id`, and `over`: the layer that was on top when the wake word was said, paused music included, with its playback; empty if there was none |
 | `stop` | with a `conversation_id`, stops what `over` says. Without one (a button), stops the topmost of conversation, alert, announcement, media. `"layer"` names one, or `"all"`. `"queued"` as today. Never a call |
 | `set` | takes `volume` (0 to 100) and `volume_by` (-100 to 100); kept in the `state_file` like `wake` |
 
@@ -393,17 +487,17 @@ and, at each change, in a `node_state` event:
   "settings": {"wake": true, "volume": 40},
   "conversation": {"id": "c-81", "state": "listening"},
   "sounding": ["media"],
-  "media": {"session_id": "m-12", "title": "Radio", "state": "paused"}
+  "roles": ["announcement", "alert", "media"]
 }
 ```
 
-`state/media` holds the sessions of the house, as `state/intercom` holds the calls.
+`roles` is what the node can play, so that a client need not know the devices. `state/playbacks` holds the playbacks
+of the house, as `state/intercom` holds the calls.
 
 ### Configuration
 
 ```yaml
-media:
-  enabled: true
+playback:
   dirs: ["/music"]
 nodes:
   - node_id: living_room
@@ -422,7 +516,7 @@ With no `speaker` block a node sounds as it does today.
 | Today | New |
 |---|---|
 | `tts` (`speechTurn`) | `announcement`; with a `conversation_id`, `conversation` |
-| `play` (`ordinaryTurn`) | `announcement` |
+| `play` (`ordinaryTurn`) | a playback, `announcement` unless it has another `role` |
 | `ask` (`ordinaryTurn`) | `conversation`, requested |
 | Wake word turn | `conversation`, from the detection on |
 | `AcquireNodeOverSpeech` (`overSpeechTurn`) | the cell "conversation confirmed, on an announcement" |
@@ -444,14 +538,15 @@ Goes away: `internal/brain/queue.go`, `internal/node`'s states, `Speaking`, `Sto
 Outside the service, these read the room states and change with it: the dashboard (`web/src/App.jsx`,
 `components/NodeGrid.jsx`, `components/EventLog.jsx`) and the Node-RED node `gocalis-wake-trigger`, whose status
 does not follow the node today: it waits for a `state_change` event with `new_state`, and gocalis sends
-`state_changed` with `state`. The automation has to send `conversation_id`.
+`state_changed` with `state`. The automation has to send `conversation_id`, and its clips as `items`.
 
 ## When things go wrong
 
 | What happens | What a person notices |
 |---|---|
-| The device drops off while music plays | the session waits 60 s for it, then ends with `media_failed` |
-| The stream breaks | silence, then the music again; tries for 2 minutes, then `media_failed` |
+| The device drops off while something plays | music and alerts wait 60 s for it, then end as `unavailable`; an announcement ends at once |
+| The stream breaks | silence, then the music again; tries for 2 minutes, then ends with `error`. An alert goes on with its next item, or the built-in chime when it has no other: an alarm must not fail because its sound does |
+| The client that rings an alarm is gone | it rings until dismissed or `max_seconds`. The dismissal needs a client, or a button that sends `stop` |
 | The client never answers a command | music returns after 20 s |
 | The recognizer is slow or fails | ducked music returns with the refusal; as today, a failed check on a quiet node accepts |
 | The wake word was not meant | the music dips for about half a second |
@@ -461,8 +556,8 @@ does not follow the node today: it waits for a `state_change` event with `new_st
 
 ## Order of work
 
-Each step goes live on its own and is used for a few days before the next. Steps 2 to 4 are the new base, and
-change nothing a person notices.
+Each step goes live on its own and is used for a few days before the next. Steps 2 to 4 are the new base. Steps 2
+and 3 change nothing a person notices; step 4 brings real alarms and timers.
 
 1. **Test: wake word over music.** No code. Music from a second program on the local speaker, while its gocalis
    node is idle: the wake word 10 times at each of three volumes, then 30 minutes of songs for false wakes. gocalis's
@@ -471,8 +566,10 @@ change nothing a person notices.
 2. **Speaker output.** `Output`, `hostmix` and the sinks. The queue and the states stay. Done when the tests pass
    and the delay from a `tts` to its first sound is no longer than now, on every kind of device.
 3. **Focus.** The rules table replaces the queue and the kinds of turn.
-4. **Conversation.** Ids, states, `node_state`; the dashboard, the Node-RED node and the automation move with it.
-5. **Music on the local speaker.** Sessions, `ffmpeg`, `media`, volume, "stop". The node has to declare
+4. **Conversation, and the interface for other programs.** Conversation ids and states, `request_id`, `node_state`,
+   `play` with items, loops and the role `alert`, for clips and texts. The dashboard, the Node-RED nodes and the
+   automation move with it, all at once.
+5. **Music on the local speaker.** The role `media`, `ffmpeg`, `url` and `file`, volume by voice. The node has to declare
    `echo_cancellation`, which also opens its microphone during its own speech: barge-in and calls are tried again
    with it.
 6. **Music on the satellite.** Two tracks and the buffer in the firmware. Its wake word over music is tested first,
@@ -492,7 +589,8 @@ their assertions unchanged, apart from the names of states:
 - wake word: `TestOneWakeWordOneRoom`, `TestTheWakeWordOverSpeechInTwoRooms`, `internal/runtime/wake_test.go`.
 
 `queue_test.go` is rewritten against focus. New ones: every cell of the table; random sequences of claims, which
-must leave nobody waiting and never two holders; the mixer against known samples (levels, ramps, no clipping); and
+must leave nobody waiting and never two holders; two clients at once, each getting its own events and nobody else's;
+the alarm example from end to end; the mixer against known samples (levels, ramps, no clipping); and
 a simulated room in which the microphone hears the music and a voice.
 
 ## Risks and what is not known
@@ -515,6 +613,10 @@ a simulated room in which the microphone hears the music and a voice.
   exception to each kind of turn. It is also not on the way here: its code would be thrown away.
 - **A separate player beside gocalis, mixed by ALSA (`dmix`).** Two programs on one card, and gocalis would have to
   control the other's volume from outside. It does not exist for the satellite.
+- **Alarms in gocalis.** It would need a schedule, days of the week, snoozing and a way to edit them, all of which the
+  automation has. What it lacks is a way to ring one properly.
+- **Letting clients set the effects** ("pause the others", "ignore the call"). Flexible for each program, and
+  unpredictable for the person in the room as soon as there are two.
 - **Ducking only, never pausing.** What is left of a singer's voice after echo cancellation can count as speech and
   keep the turn open, as a television did.
 - **Snapcast or Sendspin as the base of everything.** They solve sync, which comes last, and know nothing of wake
@@ -528,4 +630,5 @@ The document assumes the first option of each.
 2. **After a call the music returns if the call was shorter than 10 minutes** (or: always, or never).
 3. **One volume per room, with a floor for the voice** (or: separate volumes for music and voice).
 4. **Internet radio and files first** (or: Spotify first, which adds another program and an account).
-5. **The automation changes together with step 4** to send `conversation_id`.
+5. **The automation changes together with step 4:** `conversation_id`, `request_id`, and alarms as alerts.
+6. **Three fixed roles** for every program (or: roles that the configuration can add).
