@@ -134,6 +134,7 @@ models:
 #       listen: "192.168.1.10:9095"
 #       token: "a-long-random-string"
 #       output_gain_db: -12
+#       echo_free: false             # true: its microphone never carries what it plays
 #   # remote_room: a room somebody has to answer, kept by another program that
 #   # connects to "listen" with "token" (telecall: a Telegram group with video).
 #   - id: telegram
@@ -201,6 +202,10 @@ nodes:
       output_device_index: "Anker PowerConf S330"
       sample_rate: 16000
       gain: 1.5
+      # Set true only if the device takes its own sound out of what its
+      # microphone hears: it is then listened to while the node speaks, which is
+      # what barge_in needs. When false (default), it is not.
+      # echo_cancellation: false
     kws:
       enabled: true
       # What listens: "sherpa" (the default), with the model files and the

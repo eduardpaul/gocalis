@@ -84,6 +84,9 @@ type Settings struct {
 	Token string `yaml:"token"`
 	// OutputGainDb changes the volume of all that is played on the device.
 	OutputGainDb float32 `yaml:"output_gain_db"`
+	// EchoFree says that the device takes its own sound out of what its
+	// microphone hears, so that it is listened to while it plays.
+	EchoFree bool `yaml:"echo_free"`
 }
 
 // Plugin is one configured satellite.
@@ -104,6 +107,7 @@ type Plugin struct {
 var (
 	_ audionode.AudioNode = (*Plugin)(nil)
 	_ audionode.Indicator = (*Plugin)(nil)
+	_ audionode.EchoFree  = (*Plugin)(nil)
 )
 
 // session is one connection of the device.
@@ -332,6 +336,9 @@ func (r *rateCheck) add(n int, now time.Time) (hz int, wrong bool) {
 	hz = int(float64(r.samples) / took.Seconds())
 	return hz, hz < wireRate*9/10 || hz > wireRate*11/10
 }
+
+// EchoFree implements audionode.EchoFree.
+func (p *Plugin) EchoFree() bool { return p.settings.EchoFree }
 
 // Connect implements audionode.AudioNode. It is the device that connects.
 func (p *Plugin) Connect(context.Context) error { return nil }

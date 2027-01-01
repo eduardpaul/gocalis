@@ -340,6 +340,11 @@ type AudioConfig struct {
 	OutputDeviceIndex string  `yaml:"output_device_index"`
 	SampleRate        int     `yaml:"sample_rate"`
 	Gain              float32 `yaml:"gain"`
+
+	// EchoCancellation says that what the microphone gives has the node's own
+	// sound taken out (a speakerphone that cancels its echo): the same as
+	// rtc_stream.echo_cancellation, for a local node.
+	EchoCancellation bool `yaml:"echo_cancellation"`
 }
 
 // RTCStreamConfig holds settings for WebRTC connections.
@@ -759,6 +764,12 @@ func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 		}
 	}
 	return nil
+}
+
+// CancelsEcho tells whether the configuration says the node's microphone does not
+// carry what the node plays. Its transport may say so too (audionode.EchoFree).
+func (n *NodeConfig) CancelsEcho() bool {
+	return n.RTCStream.EchoCancellation || n.Audio.EchoCancellation
 }
 
 // GetKWSNumThreads returns the node-specific KWS num threads, falling back to a default value if not specified (<=0).

@@ -898,6 +898,7 @@ plugins:
       listen: "192.168.1.10:9095"    # where the device connects: an address its network reaches
       token: "a-long-random-string"  # the same one in the device's firmware
       output_gain_db: -12            # volume of all that is played on it (default 0)
+      echo_free: false               # its microphone never carries what it plays (default false)
     node:
       kws: {...}                     # as on any node
 ```
@@ -909,7 +910,8 @@ node. The node is there while the device is connected (`node_ready`,
 one device: a second one needs an entry with a port of its own.
 
 The microphone is not listened to while gocalis speaks on the node, as on any
-node that does not declare its echo cancelled. The audio and the token go over
+node that does not declare its echo cancelled. A device that does cancel it says
+so with `echo_free: true`, which is what `barge_in` needs. The audio and the token go over
 the network unencrypted: keep the port inside the home network.
 
 For a device of another make, the protocol is a WebSocket opened with

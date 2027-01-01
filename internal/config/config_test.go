@@ -546,3 +546,16 @@ func TestUnattendedNodesMustExist(t *testing.T) {
 		t.Fatal("a node that is not there was accepted")
 	}
 }
+
+func TestEchoCancellationOfALocalNode(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig+"    audio:\n      echo_cancellation: true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Nodes[0].CancelsEcho() {
+		t.Error("audio.echo_cancellation is not taken")
+	}
+	if cfg, err = loadText(t, minimalConfig); err != nil || cfg.Nodes[0].CancelsEcho() {
+		t.Errorf("by default: %v, error %v", cfg.Nodes[0].CancelsEcho(), err)
+	}
+}

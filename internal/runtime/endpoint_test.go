@@ -191,6 +191,32 @@ func TestEchoFreeIsDeclaredByTheTransport(t *testing.T) {
 	}
 }
 
+// A node's own configuration declares it too, for either kind of node.
+func TestEchoCancellationOfTheConfiguration(t *testing.T) {
+	for _, set := range []func(*config.NodeConfig){
+		func(c *config.NodeConfig) { c.Audio.EchoCancellation = true },
+		func(c *config.NodeConfig) { c.RTCStream.EchoCancellation = true },
+	} {
+		cfg := config.NodeConfig{NodeID: "line", Type: "example"}
+		set(&cfg)
+		stub, b := &audionode.Stub{}, brain.New(nil)
+		remove, err := NewEndpointsWithGate(&busLog{}, b, func() (SpeechGate, error) { return &countingGate{}, nil }).Add(cfg, plainStub{stub})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn := session.New("t1", "line")
+		turn.StartCapture()
+		b.Sessions().Add(turn)
+		setState(t, b.GetNodeHandle("line").Node, node.StateSpeaking)
+		stub.Emit(make([]float32, 320))
+		if captured(turn) == 0 {
+			t.Errorf("%+v %+v: not heard while speaking", cfg.Audio, cfg.RTCStream)
+		}
+		b.Sessions().Remove(turn)
+		remove()
+	}
+}
+
 type echoFreeStub struct{ *audionode.Stub }
 
 func (echoFreeStub) EchoFree() bool { return true }

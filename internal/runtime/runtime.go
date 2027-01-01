@@ -395,7 +395,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// A node hears its own playback unless its transport declares otherwise
 	// (audionode.EchoFree) or its configuration does (echo_cancellation).
 	echoFree := audionode.IsEchoFree(audioNode)
-	halfDuplex := !echoFree && !nodeCfg.RTCStream.EchoCancellation
+	halfDuplex := !echoFree && !nodeCfg.CancelsEcho()
 	// Without a wake word nothing listens to the node between turns: the
 	// gate then runs only while a turn is registered on the node.
 	lazyGate := !nodeCfg.KWS.Enabled
@@ -563,7 +563,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		// picks up that audio. Without acoustic echo cancellation, feeding it to the
 		// wake/speaker/barge-in/capture paths causes self-wake and self-barge-in.
 		// Drop incoming audio while SPEAKING unless the device declares echo
-		// cancellation (rtc_stream.echo_cancellation: true).
+		// cancellation (echo_cancellation: true, or a plugin's echo_free).
 		if halfDuplex && state == node.StateSpeaking {
 			return
 		}
