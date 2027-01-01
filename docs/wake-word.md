@@ -166,13 +166,19 @@ starts.
 With it, the node keeps capturing from the detection on. If the VAD hears at
 least 0.1 s of speech between 0.3 s and 1.0 s after the detection (the wake
 word's own tail is over by 0.3 s), the turn skips the reply, the chime and the
-capture delay and listens on until the speaker pauses. The ASR transcribes the
+capture delay and listens on until the speaker pauses. Speech more than 20 dB
+quieter than the wake word does not count, as Silero lets go of a loud word
+slowly: on a living room recording it went on calling speech 0.75 s of silence
+after "Ambrosio", which was then taken for a command. It does count when it is
+still going on at 1.0 s, or when the second opinion read words after the wake
+phrase: then it is a quiet command. The ASR transcribes the
 pre-roll and the capture together, and the command is the text after the wake
 phrase: after its first good enough match, so "Alfred, llama a Alfredo" keeps
 "llama a Alfredo". Speech that starts later than 1.0 s counts as someone who
 waited for the reply, even when the check made the decision late. If nothing
 is left after the wake phrase (a cough after "Hey Alfred"), the node replies
-and listens as if they had paused. Home Assistant measured why the cut should not simply be the
+and listens as if they had paused; the stop chime waits for the transcript, so
+none is heard before the start chime then. Home Assistant measured why the cut should not simply be the
 detection: the spotter fires as the pause after the wake word ends, so a
 command said straight after it lost its first word 16% of the time. Here the
 ASR hears the whole utterance and the cut is made in the text.

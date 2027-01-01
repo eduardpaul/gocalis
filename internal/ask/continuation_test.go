@@ -2,6 +2,7 @@ package ask
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -72,6 +73,58 @@ func TestContinuationListensOnWithoutAPrompt(t *testing.T) {
 	}
 	if p.GetState() != node.StateIdle {
 		t.Errorf("terminal state = %s", p.GetState())
+	}
+}
+
+// With Answered the stop chime is for a command that was said: with none the
+// caller goes on to ask, and the chime would be heard just before the start
+// chime. A recognizer that fails ends the turn, so the chime plays.
+func TestContinuationChimesOnlyForACommand(t *testing.T) {
+	for _, inCall := range []bool{false, true} {
+		for name, c := range map[string]struct {
+			answered bool
+			asrErr   error
+			chimes   int
+		}{
+			"a command":               {answered: true, chimes: 1},
+			"the wake word alone":     {answered: false, chimes: 0},
+			"a recognizer that fails": {asrErr: errors.New("busy"), chimes: 1},
+		} {
+			e, b, asr, stub, p, line, _ := inCallRig(t)
+			if !inCall {
+				b.LeaveCall("test")
+				p.SetState(node.StateIdle)
+			}
+			asr.err = c.asrErr
+			asr.during = func() {
+				line.mu.Lock()
+				defer line.mu.Unlock()
+				if line.held {
+					t.Errorf("%s: kept out of the call while the recognizer works", name)
+				}
+			}
+			follow := session.New("wake", "test")
+			follow.StartContinuation()
+			b.Sessions().Add(follow)
+			b.Sessions().FeedPCM("test", []float32{0.4, 0.5}, true)
+			asked := ""
+			result := e.Run(context.Background(), Config{
+				NodeID: "test", InCall: inCall, Continuation: follow, PostSpeechSilenceSeconds: 0.05,
+				Answered: func(transcript string) bool { asked = transcript; return c.answered },
+			})
+			if (result.Status == "success") != (c.asrErr == nil) || asked != result.Transcription {
+				t.Errorf("%s, in call %v: result = %+v, asked about %q", name, inCall, result, asked)
+			}
+			line.mu.Lock()
+			played, held := len(line.clips), line.held
+			line.mu.Unlock()
+			if !inCall {
+				played = len(stub.Played)
+			}
+			if played != c.chimes || held {
+				t.Errorf("%s, in call %v: %d clips, held %v; want %d and the node let go", name, inCall, played, held, c.chimes)
+			}
+		}
 	}
 }
 

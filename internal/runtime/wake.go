@@ -102,6 +102,14 @@ const (
 	reasonUnverified = "unverified"
 )
 
+// wakeAudio is the part of the pre-roll that holds the wake word.
+func (t *wakeTurn) wakeAudio() []float32 {
+	if t.heard != "" {
+		return t.pre // the recognizer's utterance goes on after the wake word
+	}
+	return wakeflow.WakeAudio(t.pre)
+}
+
 // run plays the detection out: left to the node that heard it better or refused
 // by the second opinion ("wake_rejected"), or the turn it starts and its "wake"
 // event.
@@ -151,11 +159,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 
 	// Speech much quieter than the wake word is somebody else's.
 	if db := t.node.KWS.IgnoreQuieterDB; db > 0 {
-		wake := t.pre // the recognizer's utterance goes on after the wake word
-		if t.heard == "" {
-			wake = wakeflow.WakeAudio(t.pre)
-		}
-		level := t.floor.Set(wake, db)
+		level := t.floor.Set(t.wakeAudio(), db)
 		defer t.floor.Clear()
 		log.Printf("[Node:%s] Wake word at %.0f dBFS: speech below %.0f does not count in this turn\n", t.node.NodeID, level, level-db)
 	}
@@ -256,7 +260,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	followed := false
 	if t.oneBreath && t.follow != nil {
 		wakeflow.WaitFed(waitCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
-		followed = wakeflow.SpeechFollows(t.follow)
+		followed = wakeflow.SpeechFollows(t.wakeAudio(), t.follow, spotted != "")
 	}
 	if !followed {
 		dropFollow()
@@ -312,13 +316,21 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				log.Printf("[Node:%s] AutoAsk: a command follows the wake word; listening on without a reply.\n", t.node.NodeID)
 				oneBreathCfg := askCfg
 				oneBreathCfg.Continuation, t.follow = t.follow, nil // the ask removes it
+				// The turn heard the wake word too: the command is what follows it.
+				afterWake := func(text string) (command string, found bool) {
+					return ai.StripWake(t.node.KWS.Verify, t.keyword, text, t.lang)
+				}
+				// Without one the turn goes on to the reply, so it has not ended.
+				oneBreathCfg.Answered = func(text string) bool {
+					command, _ := afterWake(text)
+					return len(wakematch.Words(command)) > 0
+				}
 				t.continuing.Store(true)
 				result = t.ask.Run(wakeCtx, oneBreathCfg)
 				t.continuing.Store(false)
 				if result.Status == "success" {
-					// The turn heard the wake word too: the command is what follows it.
 					var found bool
-					command, found = ai.StripWake(t.node.KWS.Verify, t.keyword, result.Transcription, t.lang)
+					command, found = afterWake(result.Transcription)
 					if !found {
 						log.Printf("[Node:%s] AutoAsk: wake phrase not found in %q; passing it whole.\n", t.node.NodeID, result.Transcription)
 					}
