@@ -1,0 +1,337 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gocalis/internal/config"
+	"gocalis/internal/workqueue"
+)
+
+const fakeRate = 100
+
+// fakeVoice says a text as one second of audio per word, in one block, as
+// Supertonic does: it does not care whether the audio is still wanted.
+type fakeVoice struct {
+	// starting, when set, gets each text before it is spoken, and holds the
+	// worker until it is taken; speaking then holds it until the block may end.
+	starting chan string
+	speaking chan struct{}
+	fail     string // the text that fails
+
+	mu     sync.Mutex
+	said   []string
+	closed bool
+}
+
+func (v *fakeVoice) SampleRate() int { return fakeRate }
+
+func (v *fakeVoice) Generate(text string, emit func([]float32) bool) []float32 {
+	if v.starting != nil {
+		v.starting <- text
+	}
+	if v.speaking != nil {
+		<-v.speaking
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		panic("the voice was used after Close")
+	}
+	v.said = append(v.said, text)
+	if v.fail != "" && text == v.fail {
+		return nil
+	}
+	samples := make([]float32, fakeRate*len(strings.Fields(text)))
+	for i := range samples {
+		samples[i] = 0.5
+	}
+	emit(samples)
+	return samples
+}
+
+func (v *fakeVoice) Close() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.closed = true
+}
+
+func (v *fakeVoice) texts() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.said)
+}
+
+func stream(t *testing.T, syn Synthesizer, ctx context.Context, text string, priority int) AudioStream {
+	t.Helper()
+	s, err := syn.SynthesizeToStream(ctx, text, JobOptions{Priority: priority})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// readAll reads a stream to its end: how much speech and how much silence it
+// had, and its error.
+func readAll(ctx context.Context, s AudioStream) (speech, silence int, err error) {
+	for {
+		chunk, err := s.ReadPCM16(ctx, 64)
+		for _, v := range chunk {
+			if v == 0 {
+				silence++
+			} else {
+				speech++
+			}
+		}
+		if err == io.EOF {
+			return speech, silence, nil
+		}
+		if err != nil {
+			return speech, silence, err
+		}
+	}
+}
+
+func testContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// sentences returns n sentences of ten words, ten seconds of fakeVoice each.
+func sentences(name string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("Frase %s %d%s.", name, i, strings.Repeat(" palabra", 7))
+	}
+	return out
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("timed out waiting: " + what)
+		}
+	}
+}
+
+func TestFirstSentenceIsHeardBeforeTheSecondIsMade(t *testing.T) {
+	voice := &fakeVoice{starting: make(chan string)}
+	syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, voice)
+	defer syn.Close()
+	ctx := testContext(t)
+	first := make(chan string, 1)
+	go func() { first <- <-voice.starting }()
+	s := stream(t, syn, ctx, "La primera frase. La segunda frase.", 0)
+	if got := <-first; got != "La primera frase." {
+		t.Fatalf("the voice was given %q", got)
+	}
+	// Nobody takes the second text, so it is not being made.
+	for read := 0; read < 3*fakeRate; {
+		chunk, err := s.ReadPCM16(ctx, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read += len(chunk)
+	}
+	if got := <-voice.starting; got != "La segunda frase." {
+		t.Fatalf("then %q", got)
+	}
+	if speech, _, err := readAll(ctx, s); err != nil || speech != 3*fakeRate {
+		t.Fatalf("the rest: %d, %v", speech, err)
+	}
+}
+
+func TestPauseBetweenSentences(t *testing.T) {
+	for _, tc := range []struct {
+		engine string
+		pause  int
+	}{{"supertonic", fakeRate * 3 / 10}, {"vits", 0}} {
+		syn := newSynthesizer(config.TTSConfig{Engine: tc.engine}, &fakeVoice{})
+		ctx := testContext(t)
+		speech, silence, err := readAll(ctx, stream(t, syn, ctx, "La primera frase. La segunda frase. La tercera frase.", 0))
+		if err != nil || speech != 9*fakeRate || silence != 2*tc.pause {
+			t.Errorf("%s: speech %d, silence %d, %v; want %d and %d", tc.engine, speech, silence, err, 9*fakeRate, 2*tc.pause)
+		}
+		syn.Close()
+	}
+}
+
+// A long reply nobody reads holds neither the worker nor much memory, and goes
+// on once it is read.
+func TestUnreadStreamHoldsNobody(t *testing.T) {
+	voice := &fakeVoice{}
+	syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, voice)
+	defer syn.Close()
+	ctx := testContext(t)
+	long := sentences("larga", 6)
+	unread := stream(t, syn, ctx, strings.Join(long, " "), 0)
+	if speech, _, err := readAll(ctx, stream(t, syn, ctx, "Otra cosa distinta.", 0)); err != nil || speech != 3*fakeRate {
+		t.Fatalf("the other stream: %d, %v", speech, err)
+	}
+	if got := voice.texts(); !slices.Equal(got, []string{long[0], "Otra cosa distinta."}) {
+		t.Fatalf("said %q", got)
+	}
+	if speech, _, err := readAll(ctx, unread); err != nil || speech != 60*fakeRate {
+		t.Fatalf("the long one, read at last: %d, %v", speech, err)
+	}
+}
+
+func TestUrgentWorkGoesBetweenSentences(t *testing.T) {
+	voice := &fakeVoice{starting: make(chan string), speaking: make(chan struct{})}
+	syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, voice)
+	defer syn.Close()
+	ctx := testContext(t)
+	read := make(chan error, 3)
+	say := func(text string, priority int) {
+		go func() {
+			s, err := syn.SynthesizeToStream(ctx, text, JobOptions{Priority: priority})
+			if err == nil {
+				_, _, err = readAll(ctx, s)
+			}
+			read <- err
+		}()
+	}
+	say("La primera frase. La segunda frase.", 0)
+	<-voice.starting
+	say("Una frase corriente.", 0)
+	eventually(t, "one waiting", func() bool { return syn.pq.Len() == 1 })
+	say("Una frase urgente.", 10)
+	eventually(t, "two waiting", func() bool { return syn.pq.Len() == 2 })
+	voice.speaking <- struct{}{}
+	// The reply under way goes on before what has its own priority.
+	for _, want := range []string{"Una frase urgente.", "La segunda frase.", "Una frase corriente."} {
+		if got := <-voice.starting; got != want {
+			t.Fatalf("the voice was given %q; want %q", got, want)
+		}
+		voice.speaking <- struct{}{}
+	}
+	for range 3 {
+		if err := <-read; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFullQueueDoesNotCutAReply(t *testing.T) {
+	voice := &fakeVoice{speaking: make(chan struct{})}
+	syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, voice)
+	defer syn.Close()
+	ctx := testContext(t)
+	s := stream(t, syn, ctx, "La primera frase. La segunda frase. La tercera frase.", 0)
+	// The first sentence is under way, and others fill every place.
+	for range maxQueuedJobs {
+		go func() { _, _ = syn.SynthesizeToStream(ctx, "Otra cosa distinta.", JobOptions{}) }()
+	}
+	eventually(t, "a full queue", func() bool { return syn.pq.Len() == maxQueuedJobs })
+	if _, err := syn.SynthesizeToStream(ctx, "Una más que no cabe.", JobOptions{}); !errors.Is(err, workqueue.ErrFull) {
+		t.Fatalf("one more = %v", err)
+	}
+	close(voice.speaking)
+	if speech, _, err := readAll(ctx, s); err != nil || speech != 9*fakeRate {
+		t.Fatalf("the reply: %d, %v", speech, err)
+	}
+}
+
+func TestCancelledStreamStopsAfterItsSentence(t *testing.T) {
+	voice := &fakeVoice{starting: make(chan string), speaking: make(chan struct{})}
+	syn := newSynthesizer(config.TTSConfig{Engine: "supertonic"}, voice)
+	defer syn.Close()
+	before := runtime.NumGoroutine()
+	ctx, cancel := context.WithCancel(testContext(t))
+	got := make(chan AudioStream, 1)
+	go func() {
+		s, _ := syn.SynthesizeToStream(ctx, "La primera frase. La segunda frase.", JobOptions{})
+		got <- s
+	}()
+	<-voice.starting
+	s := <-got
+	cancel()
+	// Whoever reads it on a context of its own is told too.
+	if _, _, err := readAll(testContext(t), s); !errors.Is(err, context.Canceled) {
+		t.Fatalf("read = %v", err)
+	}
+	voice.speaking <- struct{}{}
+	// The next text the voice gets is somebody else's.
+	go func() { _, _ = syn.SynthesizeToStream(testContext(t), "Otra cosa distinta.", JobOptions{}) }()
+	if next := <-voice.starting; next != "Otra cosa distinta." {
+		t.Fatalf("the voice went on with %q", next)
+	}
+	voice.speaking <- struct{}{}
+	eventually(t, "the goroutines to be gone", func() bool { return runtime.NumGoroutine() <= before })
+}
+
+func TestCloseInTheMiddleOfASentence(t *testing.T) {
+	voice := &fakeVoice{starting: make(chan string), speaking: make(chan struct{})}
+	syn := newSynthesizer(config.TTSConfig{Engine: "supertonic"}, voice)
+	ctx := testContext(t)
+	got := make(chan AudioStream, 1)
+	go func() {
+		s, _ := syn.SynthesizeToStream(ctx, "La primera frase. La segunda frase.", JobOptions{})
+		got <- s
+	}()
+	<-voice.starting
+	s := <-got
+	closed := make(chan struct{})
+	go func() { syn.Close(); close(closed) }()
+	if _, _, err := readAll(ctx, s); !errors.Is(err, workqueue.ErrClosed) {
+		t.Fatalf("read = %v", err)
+	}
+	select {
+	case <-closed:
+		t.Fatal("closed while the voice was in use")
+	case <-time.After(20 * time.Millisecond):
+	}
+	voice.speaking <- struct{}{}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if got := voice.texts(); len(got) != 1 {
+		t.Fatalf("said %q", got)
+	}
+}
+
+func TestErrorInALaterSentence(t *testing.T) {
+	syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, &fakeVoice{fail: "La segunda frase."})
+	defer syn.Close()
+	ctx := testContext(t)
+	speech, _, err := readAll(ctx, stream(t, syn, ctx, "La primera frase. La segunda frase. La tercera frase.", 0))
+	if err == nil || speech != 3*fakeRate {
+		t.Fatalf("speech %d, %v; want the first sentence, then the error", speech, err)
+	}
+	// The worker is free for the next one.
+	if speech, _, err := readAll(ctx, stream(t, syn, ctx, "Otra cosa distinta.", 0)); err != nil || speech != 3*fakeRate {
+		t.Fatalf("the next: %d, %v", speech, err)
+	}
+}
+
+// A whole text still goes to a file in one piece, and a cached one is played
+// from it.
+func TestFileAndCacheKeepTheWholeText(t *testing.T) {
+	const phrase = "La primera frase. La segunda frase."
+	voice := &fakeVoice{}
+	cfg := config.TTSConfig{Engine: "supertonic", CacheConfig: config.CacheConfig{Enabled: true, Dir: t.TempDir(), PreGenerate: []string{phrase}}}
+	syn := newSynthesizer(cfg, voice)
+	defer syn.Close()
+	ctx := testContext(t)
+	if speech, _, err := readAll(ctx, stream(t, syn, ctx, phrase, 0)); err != nil || speech != 6*fakeRate {
+		t.Fatalf("cached: %d, %v", speech, err)
+	}
+	if err := syn.SynthesizeToFile(ctx, phrase+" Y otra.", t.TempDir()+"/out.wav", JobOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := voice.texts(); !slices.Equal(got, []string{phrase, phrase + " Y otra."}) {
+		t.Fatalf("said %q", got)
+	}
+}

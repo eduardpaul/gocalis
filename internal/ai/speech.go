@@ -304,12 +304,26 @@ func (s *whisperStream) Close() {
 
 // --- VITS/Supertonic TTS Implementation with Priority Queue ---
 
+// voice is a loaded TTS model. Only the worker generates with it, one text at a
+// time; tests put a stand-in in its place.
+type voice interface {
+	SampleRate() int
+	// Generate turns text into samples and returns all of them, nil when it
+	// fails. It also hands them to emit as they are ready. When emit returns
+	// false they are not wanted any more; VITS stops there, Supertonic only at
+	// the end of text.
+	Generate(text string, emit func(samples []float32) bool) []float32
+	Close()
+}
+
+// ttsJob is one turn of the worker: a whole text to a file (outputPath), or
+// one sentence of a stream.
 type ttsJob struct {
 	ctx        context.Context
 	text       string
 	outputPath string
-	isStream   bool
-	resultChan chan ttsResult
+	stream     *streamingAudioStream
+	resultChan chan ttsResult // not for the sentences after a stream's first
 }
 
 type ttsResult struct {
@@ -318,7 +332,7 @@ type ttsResult struct {
 }
 
 type vitsSynthesizer struct {
-	tts        *sherpa.OfflineTts
+	voice      voice
 	configCopy config.TTSConfig
 	pq         *workqueue.Queue[*ttsJob]
 	ctx        context.Context
@@ -371,10 +385,15 @@ func NewSynthesizer(cfg config.TTSConfig, numThreads int) (Synthesizer, error) {
 		return nil, errors.New("failed to initialize offline TTS engine")
 	}
 
+	return newSynthesizer(cfg, &sherpaVoice{tts: tts, rate: tts.SampleRate(), config: genConfig(cfg)}), nil
+}
+
+// newSynthesizer starts the worker that speaks with v.
+func newSynthesizer(cfg config.TTSConfig, v voice) *vitsSynthesizer {
 	ctx, cancel := context.WithCancel(context.Background())
 	syn := &vitsSynthesizer{
 		ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		tts:        tts,
+		voice:      v,
 		configCopy: cfg,
 		pq:         workqueue.New[*ttsJob](maxQueuedJobs),
 	}
@@ -402,7 +421,7 @@ func NewSynthesizer(cfg config.TTSConfig, numThreads int) (Synthesizer, error) {
 	// Start background worker loop to serialize CPU-heavy TTS operations
 	go syn.workerLoop()
 
-	return syn, nil
+	return syn
 }
 
 func (s *vitsSynthesizer) workerLoop() {
@@ -413,37 +432,87 @@ func (s *vitsSynthesizer) workerLoop() {
 			return
 		}
 		if err := job.ctx.Err(); err != nil {
-			job.resultChan <- ttsResult{err: err}
+			if job.resultChan != nil {
+				job.resultChan <- ttsResult{err: err}
+			}
 			continue
 		}
 		if s.ctx.Err() != nil {
 			return
 		}
+		if job.stream != nil {
+			if job.resultChan != nil {
+				job.resultChan <- ttsResult{audioStream: job.stream}
+			}
+			s.speak(job.stream, job.text)
+			continue
+		}
 		ctx, cancel := context.WithCancel(job.ctx)
 		stop := context.AfterFunc(s.ctx, cancel)
-		if job.isStream {
-			stream, gen, err := s.prepareStream(ctx, job.text)
-			job.resultChan <- ttsResult{audioStream: stream, err: err}
-			if err == nil {
-				gen()
-			}
-		} else {
-			err := ctx.Err()
-			if err == nil {
-				err = s.synthesizeToFileSync(ctx, job.text, job.outputPath)
-			}
-			job.resultChan <- ttsResult{err: err}
+		err := ctx.Err()
+		if err == nil {
+			err = s.synthesizeToFileSync(ctx, job.text, job.outputPath)
 		}
+		job.resultChan <- ttsResult{err: err}
 		stop()
 		cancel()
 	}
 }
 
+// speak synthesizes one sentence of a stream, on the worker, and has the next
+// one queued. It never waits for the stream's reader.
+func (s *vitsSynthesizer) speak(stream *streamingAudioStream, text string) {
+	samples := s.voice.Generate(text, stream.push)
+	if len(samples) == 0 {
+		stream.finish(errors.New("failed to generate speech audio"))
+		return
+	}
+	stream.spoken(s.pauseSamples())
+	stream.more()
+}
+
+// pauseSamples is the silence between two sentences: for Supertonic the 0.3 s
+// sherpa puts between its own blocks, in the whole audio but not in what it
+// emits. None is added for VITS.
+func (s *vitsSynthesizer) pauseSamples() int {
+	if s.configCopy.Engine != "supertonic" {
+		return 0
+	}
+	return s.voice.SampleRate() * 3 / 10
+}
+
+// sentenceLimit is the longest piece of text one job speaks: one of
+// Supertonic's blocks, which are shorter in Korean and Japanese.
+func (s *vitsSynthesizer) sentenceLimit() int {
+	if s.configCopy.Engine == "supertonic" && (s.configCopy.Lang == "ko" || s.configCopy.Lang == "ja") {
+		return 120
+	}
+	return maxSentence
+}
+
+// sherpaVoice is a sherpa-onnx TTS model as a voice.
+type sherpaVoice struct {
+	tts    *sherpa.OfflineTts
+	rate   int
+	config sherpa.GenerationConfig
+}
+
+func (v *sherpaVoice) SampleRate() int { return v.rate }
+
+func (v *sherpaVoice) Generate(text string, emit func(samples []float32) bool) []float32 {
+	result := v.tts.GenerateWithConfig(text, &v.config, func(samples []float32, _ float32) bool { return emit(samples) })
+	if result == nil {
+		return nil
+	}
+	return result.Samples
+}
+
+func (v *sherpaVoice) Close() { sherpa.DeleteOfflineTts(v.tts) }
+
 // genConfig builds the sherpa generation config from the TTS configuration so
 // the same voice/speed/steps/language settings apply to every synthesized
 // utterance (both the file/cache path and the streaming path).
-func (s *vitsSynthesizer) genConfig() sherpa.GenerationConfig {
-	cfg := s.configCopy
+func genConfig(cfg config.TTSConfig) sherpa.GenerationConfig {
 	speed := cfg.Speed
 	if speed <= 0 {
 		speed = 1.0
@@ -463,78 +532,30 @@ func (s *vitsSynthesizer) genConfig() sherpa.GenerationConfig {
 }
 
 func (s *vitsSynthesizer) synthesizeToFileSync(ctx context.Context, text string, outputPath string) error {
-	genConfig := s.genConfig()
-
-	ttsEngine := s.tts
-
-	if ttsEngine == nil {
-		return errors.New("TTS engine is closed")
-	}
-
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	total := 0
-	limit := ttsEngine.SampleRate() * MaxAudioSeconds
-	audio := ttsEngine.GenerateWithConfig(text, &genConfig, func(samples []float32, _ float32) bool {
+	rate := s.voice.SampleRate()
+	limit := rate * MaxAudioSeconds
+	samples := s.voice.Generate(text, func(samples []float32) bool {
 		total += len(samples)
 		return ctx.Err() == nil && total <= limit
 	})
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if total > limit {
+	if total > limit || len(samples) > limit {
 		return errors.New("generated audio exceeds maximum duration")
 	}
-	if audio == nil || audio.Samples == nil {
+	if samples == nil {
 		return errors.New("failed to generate speech audio")
 	}
-
-	if len(audio.Samples) > audio.SampleRate*MaxAudioSeconds {
-		return errors.New("generated audio exceeds maximum duration")
-	}
+	audio := sherpa.GeneratedAudio{Samples: samples, SampleRate: rate}
 	if ok := audio.Save(outputPath); !ok {
 		return errors.New("failed to save WAV file")
 	}
 	return nil
-}
-
-// prepareStream builds a streamingAudioStream and returns a generation closure
-// that must be run (synchronously, on the serialized worker) to fill it. The
-// closure drives sherpa's generation callback so audio chunks are emitted as
-// they are produced rather than after the whole utterance is synthesized.
-func (s *vitsSynthesizer) prepareStream(ctx context.Context, text string) (*streamingAudioStream, func(), error) {
-	ttsEngine := s.tts
-
-	if ttsEngine == nil {
-		return nil, nil, errors.New("TTS engine is closed")
-	}
-
-	stream := newStreamingAudioStream(ttsEngine.SampleRate())
-
-	gen := func() {
-		genConfig := s.genConfig()
-
-		// The callback runs on the worker goroutine as sherpa produces audio.
-		// It appends to the stream's internal buffer at synthesis (CPU) speed,
-		// decoupled from the slower real-time playback consumer, so the worker
-		// is only busy for the synthesis duration, not the whole playback.
-		result := ttsEngine.GenerateWithConfig(text, &genConfig, func(samples []float32, _ float32) bool {
-			return stream.push(ctx, samples) == nil
-		})
-
-		if err := ctx.Err(); err != nil {
-			stream.finish(err)
-			return
-		}
-		if result == nil || result.Samples == nil {
-			stream.finish(errors.New("failed to generate speech audio"))
-			return
-		}
-		stream.finish(nil)
-	}
-
-	return stream, gen, nil
 }
 
 func copyFile(src, dst string) error {
@@ -593,7 +614,6 @@ func (s *vitsSynthesizer) SynthesizeToFile(ctx context.Context, text string, out
 		ctx:        ctx,
 		text:       text,
 		outputPath: outputPath,
-		isStream:   false,
 		resultChan: resultChan,
 	}, opts.Priority); err != nil {
 		return err
@@ -628,13 +648,25 @@ func (s *vitsSynthesizer) SynthesizeToStream(ctx context.Context, text string, o
 		}
 	}
 
+	sentences := splitSentences(text, s.sentenceLimit())
+	if len(sentences) == 0 {
+		sentences = []string{text} // for the voice to refuse
+	}
+	stream := newStreamingAudioStream(s.voice.SampleRate())
+	stream.pending = sentences[1:]
+	stream.submit = func(sentence string) error {
+		return queue.PushMore(ctx, &ttsJob{ctx: ctx, text: sentence, stream: stream}, opts.Priority)
+	}
+	stream.endWith(ctx, s.ctx)
+
 	resultChan := make(chan ttsResult, 1)
 	if err := queue.Push(ctx, &ttsJob{
 		ctx:        ctx,
-		text:       text,
-		isStream:   true,
+		text:       sentences[0],
+		stream:     stream,
 		resultChan: resultChan,
 	}, opts.Priority); err != nil {
+		stream.finish(err)
 		return nil, err
 	}
 	var res ttsResult
@@ -653,10 +685,7 @@ func (s *vitsSynthesizer) Close() {
 		s.cancel()
 		s.pq.Close()
 		<-s.done
-		if s.tts != nil {
-			sherpa.DeleteOfflineTts(s.tts)
-		}
-		s.tts = nil
+		s.voice.Close()
 	})
 }
 
@@ -720,70 +749,123 @@ func (as *vitsAudioStream) ReadPCM16(ctx context.Context, chunkSize int) ([]int1
 
 // --- Streaming Audio Stream Implementation ---
 
-// streamingAudioStream is an AudioStream whose PCM16 samples are appended by a
-// producer (sherpa's generation callback) while a consumer (playback) drains
-// them via ReadPCM16. An internal buffer decouples the two: synthesis fills the
-// buffer at CPU speed and finishes quickly, while playback reads at real-time
-// pace. The producer buffers at most two seconds and waits for the consumer.
-// Reads and writes unblock when their context is cancelled.
+// aheadSeconds is how much audio a stream has ready before its next sentence is
+// left for later. What it holds is bounded by that and one sentence.
+const aheadSeconds = 8
+
+// streamingAudioStream is an AudioStream made one sentence at a time: the
+// worker appends each as it is generated, and the reader (playback) takes the
+// audio at its own pace. Neither waits for the other. A sentence is queued for
+// the worker once the one before it is done and the reader has little left, so
+// between two of them the worker takes whatever is more urgent, and a reply
+// nobody reads costs no more than aheadSeconds.
 type streamingAudioStream struct {
 	sampleRate int
+	submit     func(sentence string) error // queues a sentence for the worker
 
-	mu    sync.Mutex
-	cond  *sync.Cond
-	buf   []int16
-	done  bool
-	err   error
-	total int
+	mu      sync.Mutex
+	cond    *sync.Cond
+	buf     []int16
+	pending []string // the sentences not queued yet
+	working bool     // one is queued or being generated
+	done    bool
+	err     error
+	total   int
+	unhook  []func() bool // what endWith set up
 }
 
 func newStreamingAudioStream(sampleRate int) *streamingAudioStream {
-	s := &streamingAudioStream{sampleRate: sampleRate}
+	s := &streamingAudioStream{sampleRate: sampleRate, working: true}
 	s.cond = sync.NewCond(&s.mu)
 	return s
 }
 
-// push converts borrowed native callback samples directly to owned PCM, limiting
-// buffered audio to two seconds. Backpressure ends promptly on cancellation.
-func (as *streamingAudioStream) push(ctx context.Context, samples []float32) error {
+// endWith ends the stream, dropping what it holds, when the request's context
+// or the synthesizer's does: a sentence still queued then is never generated.
+func (as *streamingAudioStream) endWith(request, owner context.Context) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	stop := context.AfterFunc(ctx, func() { as.mu.Lock(); as.cond.Broadcast(); as.mu.Unlock() })
-	defer stop()
+	drop := func(err error) {
+		as.finish(err)
+		as.mu.Lock()
+		as.buf = nil
+		as.mu.Unlock()
+	}
+	as.unhook = []func() bool{
+		context.AfterFunc(request, func() { drop(request.Err()) }),
+		context.AfterFunc(owner, func() { drop(workqueue.ErrClosed) }),
+	}
+}
+
+// push appends generated samples, converted to PCM the stream owns. It returns
+// false when they are not wanted any more: the stream was cancelled, or has
+// grown longer than MaxAudioSeconds.
+func (as *streamingAudioStream) push(samples []float32) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.done {
+		return false
+	}
 	if as.total+len(samples) > as.sampleRate*MaxAudioSeconds {
-		as.done = true
-		as.err = errors.New("generated audio exceeds maximum duration")
-		as.cond.Broadcast()
-		return as.err
+		as.finishLocked(errors.New("generated audio exceeds maximum duration"))
+		return false
 	}
 	as.total += len(samples)
-	capacity := as.sampleRate * 2
-	for len(samples) > 0 {
-		for len(as.buf) >= capacity && ctx.Err() == nil && !as.done {
-			as.cond.Wait()
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if as.done {
-			return io.ErrClosedPipe
-		}
-		n := min(len(samples), capacity-len(as.buf))
-		as.buf = append(as.buf, audio.FloatToPCM16(samples[:n])...)
-		samples = samples[n:]
+	as.buf = append(as.buf, audio.FloatToPCM16(samples)...)
+	as.cond.Broadcast()
+	return true
+}
+
+// spoken tells that the sentence under way is complete: pause samples of
+// silence follow it, or the end of the stream when it was the last.
+func (as *streamingAudioStream) spoken(pause int) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.working = false
+	switch {
+	case as.done:
+	case len(as.pending) == 0:
+		as.finishLocked(nil)
+	default:
+		as.total += pause
+		as.buf = append(as.buf, make([]int16, pause)...)
 		as.cond.Broadcast()
 	}
-	return nil
+}
+
+// more queues the next sentence when it is its time.
+func (as *streamingAudioStream) more() {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.done || as.working || len(as.pending) == 0 || len(as.buf) >= as.sampleRate*aheadSeconds {
+		return
+	}
+	sentence := as.pending[0]
+	as.pending = as.pending[1:]
+	as.working = true
+	if err := as.submit(sentence); err != nil {
+		as.finishLocked(err)
+	}
 }
 
 func (as *streamingAudioStream) finish(err error) {
 	as.mu.Lock()
-	if !as.done {
-		as.done = true
-		as.err = err
+	defer as.mu.Unlock()
+	as.finishLocked(err)
+}
+
+func (as *streamingAudioStream) finishLocked(err error) {
+	if as.done {
+		return
 	}
+	as.done = true
+	as.err = err
+	as.pending = nil
+	for _, stop := range as.unhook {
+		stop()
+	}
+	as.unhook = nil
 	as.cond.Broadcast()
-	as.mu.Unlock()
 }
 
 func (as *streamingAudioStream) SampleRate() int { return as.sampleRate }
@@ -792,6 +874,7 @@ func (as *streamingAudioStream) ReadPCM16(ctx context.Context, chunkSize int) ([
 	if chunkSize <= 0 {
 		return nil, errors.New("chunk size must be positive")
 	}
+	defer as.more() // after mu is released
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() { as.mu.Lock(); as.cond.Broadcast(); as.mu.Unlock() })

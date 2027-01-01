@@ -15,8 +15,8 @@ func TestStreamingAudioStreamReadsPushedChunks(t *testing.T) {
 	}
 
 	go func() {
-		s.push(context.Background(), []float32{0.5, -0.5})
-		s.push(context.Background(), []float32{1.0})
+		s.push([]float32{0.5, -0.5})
+		s.push([]float32{1.0})
 		s.finish(nil)
 	}()
 
@@ -53,7 +53,7 @@ func TestStreamingAudioStreamPropagatesError(t *testing.T) {
 
 func TestStreamingAudioStreamDrainsBeforeError(t *testing.T) {
 	s := newStreamingAudioStream(16000)
-	s.push(context.Background(), []float32{0.25})
+	s.push([]float32{0.25})
 	s.finish(errors.New("late error"))
 
 	// First read returns the buffered sample, not the error.
@@ -71,30 +71,7 @@ func TestStreamingAudioStreamDrainsBeforeError(t *testing.T) {
 	}
 }
 
-func TestStreamingAudioStreamCancellationAndBackpressure(t *testing.T) {
-	s := newStreamingAudioStream(4) // eight samples of buffer capacity
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.push(ctx, make([]float32, 16)) }()
-	chunk, err := s.ReadPCM16(context.Background(), 4)
-	if err != nil || len(chunk) != 4 {
-		t.Fatalf("read = %v, %v", chunk, err)
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("blocked producer = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("producer did not unblock on cancellation")
-	}
-	s.mu.Lock()
-	buffered := len(s.buf)
-	s.mu.Unlock()
-	if buffered > 8 {
-		t.Fatalf("buffer grew to %d samples", buffered)
-	}
+func TestStreamingAudioStreamReadEndsWithItsContext(t *testing.T) {
 	empty := newStreamingAudioStream(4)
 	canceled, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer stop()
@@ -105,7 +82,7 @@ func TestStreamingAudioStreamCancellationAndBackpressure(t *testing.T) {
 
 func TestStreamingAudioStreamDurationLimit(t *testing.T) {
 	s := newStreamingAudioStream(4)
-	if err := s.push(context.Background(), make([]float32, 4*MaxAudioSeconds+1)); err == nil {
+	if s.push(make([]float32, 4*MaxAudioSeconds+1)) {
 		t.Fatal("oversized audio accepted")
 	}
 	if _, err := s.ReadPCM16(context.Background(), 1); err == nil {
