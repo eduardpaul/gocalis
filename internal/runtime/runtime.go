@@ -320,6 +320,18 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		return r.brain.Speak(ctx, nodeCfg.NodeID, text, nodeCfg.KWS.Priority, brain.CallNode)
 	}
 
+	// A node hears its own playback unless its transport declares otherwise
+	// (audionode.EchoFree) or its configuration does (echo_cancellation).
+	echoFree := audionode.IsEchoFree(audioNode)
+	halfDuplex := !echoFree && !nodeCfg.CancelsEcho()
+
+	// wakeHeard enters a detection among those of the other rooms.
+	wakeHeard := func(from, to time.Time, wake []float32, inCall bool) *wakeflow.Claim {
+		// In a call, a node that hears itself hears the others' wake words on
+		// its speaker, maybe louder than they do: it answers if nobody else does.
+		return r.brain.WakeHeard(nodeCfg.NodeID, from, to, wakeflow.WakeLevel(wake), inCall && halfDuplex)
+	}
+
 	// Create wake word audio stream
 	wakeStream, err = wakeDetector.CreateStream(func(keyword string) {
 		wakeCtx, finish, err := wakeTasks.Start(ctx)
@@ -360,7 +372,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			follow.StartContinuation()
 			r.brain.Sessions().Add(follow)
 		}
+		now := time.Now()
 		turn := &wakeTurn{
+			claim:      wakeHeard(now.Add(-wakeflow.RoomsWindow), now, wakeflow.WakeAudio(pre), inCall),
 			node:       nodeCfg,
 			lang:       r.global.Models.ASR.Language,
 			keyword:    keyword,
@@ -392,10 +406,6 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 
 	// Subscribe incoming audio: wake word runs on the continuous stream while
 	// speaker ID and ask/capture are routed through the VAD Gate.
-	// A node hears its own playback unless its transport declares otherwise
-	// (audionode.EchoFree) or its configuration does (echo_cancellation).
-	echoFree := audionode.IsEchoFree(audioNode)
-	halfDuplex := !echoFree && !nodeCfg.CancelsEcho()
 	// Without a wake word nothing listens to the node between turns: the
 	// gate then runs only while a turn is registered on the node.
 	lazyGate := !nodeCfg.KWS.Enabled
@@ -447,6 +457,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// holds a wake phrase, starts the turn the spotter would have started.
 	lang := r.global.Models.ASR.Language
 	asrWake := func(utt []float32) {
+		ended := time.Now()
 		err := asrTasks.Go(func(actx context.Context) {
 			started := time.Now()
 			text, err := r.ask.ASR.TranscribeSamples(actx, utt, captureRate, ai.JobOptions{Priority: nodeCfg.KWS.Priority})
@@ -482,7 +493,9 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 			log.Printf("[Node:%s] ASR wake: matched %q %.2f in %.1f s (%s)\n", nodeCfg.NodeID, verdict.Phrase, verdict.Similarity, samplesToSeconds(len(utt)), elapsed)
 			logx.Debugf("[Node:%s] ASR wake heard %q\n", nodeCfg.NodeID, text)
+			began := ended.Add(-time.Duration(len(utt)) * time.Second / captureRate)
 			turn := &wakeTurn{
+				claim:      wakeHeard(began, ended, utt, inCall),
 				node:       nodeCfg,
 				lang:       lang,
 				keyword:    keyword,

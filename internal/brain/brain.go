@@ -21,6 +21,7 @@ import (
 	"gocalis/internal/diagnostics"
 	"gocalis/internal/node"
 	"gocalis/internal/session"
+	"gocalis/internal/wakeflow"
 )
 
 // NodeHandle bundles everything the brain needs to control a single physical audio node.
@@ -105,6 +106,9 @@ type Brain struct {
 	// = the node is in no call, and zero overhead on the hot capture path.
 	calls   map[string]callSeat
 	callsMu sync.RWMutex
+
+	// rooms has one node answer a wake word that several heard.
+	rooms wakeflow.Rooms
 
 	// settings is what the "set" command changed, by node id. Its lock is
 	// taken before nodesMutex.

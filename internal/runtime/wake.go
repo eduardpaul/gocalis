@@ -34,6 +34,9 @@ type wakeTurn struct {
 	lang    string // the ASR's language
 	keyword string
 
+	// claim has one node answer when several heard the wake word.
+	claim *wakeflow.Claim
+
 	// pre is the audio before the detection, holding the wake word.
 	pre []float32
 	// follow is a capture from the detection on, registered in sessions, for
@@ -76,8 +79,13 @@ const (
 	detectorRecognizer = "recognizer"
 )
 
-// run plays the detection out: refused by the second opinion
-// ("wake_rejected"), or the turn it starts and its "wake" event.
+// reasonOtherNode is the reason of a "wake_rejected" event whose wake word
+// another node answered, which its node_ids tells.
+const reasonOtherNode = "other_node"
+
+// run plays the detection out: left to the node that heard it better or refused
+// by the second opinion ("wake_rejected"), or the turn it starts and its "wake"
+// event.
 func (t *wakeTurn) run(wakeCtx context.Context) {
 	// The follow capture is dropped unless one breath hands it to the ask.
 	dropFollow := func() {
@@ -89,6 +97,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	defer dropFollow()
 	defer t.signs.done(false)
+	defer t.claim.Done()
 	detector := detectorSpotter
 	if t.heard != "" {
 		detector = detectorRecognizer
@@ -122,6 +131,26 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	spotted := ""
 	if t.verifier != nil {
 		wakeflow.WaitFed(wakeCtx, t.follow, t.postroll)
+	}
+	// The check is for the node that is to answer: the recognizer hears one
+	// room at a time.
+	if first, other := t.claim.First(wakeCtx); !first {
+		if other != "" {
+			log.Printf("[Node:%s] Wake word answered by '%s'\n", t.node.NodeID, other)
+			t.events.Publish(protocol.Response{
+				Event:     "wake_rejected",
+				NodeID:    t.node.NodeID,
+				NodeIDs:   []string{other},
+				Keyword:   t.keyword,
+				Detector:  detector,
+				Reason:    reasonOtherNode,
+				InCall:    t.inCall,
+				Timestamp: time.Now().Unix(),
+			})
+		}
+		return
+	}
+	if t.verifier != nil {
 		after := t.follow.Snapshot()
 		window := append(append(make([]float32, 0, len(t.pre)+len(after)), t.pre...), after...)
 		verdict := t.verifier.Verify(wakeCtx, t.keyword, window)
@@ -152,6 +181,8 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 			}
 		}
 	}
+
+	t.claim.Answer()
 
 	// The recognizer found the wake phrase with a command after it, in the
 	// utterance it has already transcribed: the command is in hand, so there

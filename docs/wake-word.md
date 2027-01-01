@@ -85,6 +85,45 @@ is written for your voices under `phrases`, and leave out of `confusables`
 anything one of them may be written as. In Home Assistant, accepting three
 pronunciations of "nabu" took British speakers from 65.5% to 92.5% recall.
 
+### One wake word, one room
+
+Two rooms with the door open, or a doorbell and the hall, hear the same person.
+Every detection is entered in one place (`wakeflow.Rooms`, in the brain), and of
+those within 1.5 s of each other one node answers:
+
+1. A detection waits 0.3 s for the other rooms'. With `verify` that is no delay:
+   the check hears 0.4 s after the detection anyway. Nor is there one when no
+   other node has its wake word on.
+2. The node that heard the wake word loudest goes first. Only it is checked, so
+   the recognizer is not kept busy with the same words from every room.
+3. If the check refuses it, the next loudest goes. If not, it answers, and the
+   others raise `wake_rejected` with `reason: other_node` and the node that
+   answered in `node_ids`.
+
+A detection that comes after one was answered is too late, however loud: a camera
+whose audio lags by a second loses to a room that is farther away. So does what
+`asr_fallback` finds in an utterance that was being said when another node
+answered. In an intercom call a node that hears its own speaker answers only if
+no other does: it has the other room's voice on it.
+
+Loudness is the level of the loudest tenth of the last 1.2 s, not the distance to
+the background (what Home Assistant compares). In a simulation of two rooms 12 dB
+apart, microphones of different gain included, the loudest was the nearer one in
+about 90% of the cases, whatever the microphones did to the noise. The distance to
+the background did better without noise suppression (96%) and failed with it: a
+far microphone that suppresses noise won 98% of the time. This was not measured in
+a house. Every detection logs its level, which tells whether one microphone is so
+much more sensitive than the others that it always wins:
+
+```
+[Node:living_room] Wake word heard at -31 dBFS
+[Node:kitchen] Wake word heard at -44 dBFS
+[Node:kitchen] Wake word answered by 'living_room'
+```
+
+A node that is speaking does not listen for its wake word, so a person who talks
+to it then may be answered by the next room.
+
 ### One breath (`kws.one_breath`)
 
 Without it, a wake word starts a turn that plays the reply (or the chime),
