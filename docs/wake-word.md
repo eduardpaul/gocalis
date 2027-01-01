@@ -87,7 +87,10 @@ pronunciations of "nabu" took British speakers from 65.5% to 92.5% recall.
 
 ### One wake word, one room
 
-Two rooms with the door open, or a doorbell and the hall, hear the same person.
+Two rooms with the door open, or a doorbell and the hall, hear the same person. A
+speakerphone in another room than the speaker heard "Ambrosio" well enough to pass
+the check (2027-01-01), and both it and the device the speaker was talking to
+carried out the command, the far one as it misheard it.
 Every detection is entered in one place (`wakeflow.Rooms`, in the brain), and of
 those within 1.5 s of each other one node answers:
 
@@ -97,11 +100,14 @@ those within 1.5 s of each other one node answers:
 2. The node that heard the wake word loudest goes first. Only it is checked, so
    the recognizer is not kept busy with the same words from every room.
 3. If the check refuses it, the next loudest goes. If not, it answers, and the
-   others raise `wake_rejected` with `reason: other_node` and the node that
-   answered in `node_ids`.
+   others drop their turn without a chime or an event.
 
-A detection that comes after one was answered is too late, however loud: a camera
-whose audio lags by a second loses to a room that is farther away. So does what
+It answers as late as it can without a wait of its own: with `one_breath` 1.0 s
+after the detection, otherwise once it is checked. With `wake_while_speaking` it is
+before the node's speech is cut, also once it is checked. A louder room's detection
+that comes until then, from a device that lags (0.3 s was measured between two
+rooms, and Wi-Fi may stall), still goes first. One that comes later is too late,
+however loud: a camera whose audio lags by more loses to a room farther away. So does what
 `asr_fallback` finds in an utterance that was being said when another node
 answered. In an intercom call a node that hears its own speaker answers only if
 no other does: it has the other room's voice on it.
@@ -111,8 +117,10 @@ the background (what Home Assistant compares). In a simulation of two rooms 12 d
 apart, microphones of different gain included, the loudest was the nearer one in
 about 90% of the cases, whatever the microphones did to the noise. The distance to
 the background did better without noise suppression (96%) and failed with it: a
-far microphone that suppresses noise won 98% of the time. This was not measured in
-a house. Every detection logs its level, which tells whether one microphone is so
+far microphone that suppresses noise won 98% of the time. In a house, two devices
+were measured about 25 dB apart when one was in another room, and about 6 dB when
+the speaker was next to each: gains that differ by more than that (a camera's faint
+microphone) could pick the wrong one. Every detection logs its level, which tells whether one microphone is so
 much more sensitive than the others that it always wins:
 
 ```

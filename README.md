@@ -205,9 +205,7 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
       "text": "pon la alfombra en el pasillo"
     }
     ```
-    `reason` `other_node` means that another node, in `node_ids`, answered the
-    same wake word (below, "One wake word, one room"); there is no `text`.
-    `own_voice` means that gocalis was saying the wake phrase itself, and
+    `reason` `own_voice` means that gocalis was saying the wake phrase itself, and
     `unverified` that the check failed while the node was saying something.
 *   **Speaker identified**:
     ```json
@@ -557,8 +555,8 @@ Five per-node options under `kws:`, after Home Assistant's Voice Support app
 #### One wake word, one room
 
 When several nodes hear one person say the wake word, one of them answers: the
-one that heard it loudest. The others raise `wake_rejected` with `reason:
-other_node` and stay as they were. There is nothing to configure. Detections up
+one that heard it loudest. The others stay as they were, without a chime or an
+event; the log says which node answered. There is nothing to configure. Detections up
 to 1.5 s apart are taken for one wake word, in a call too, so two people who say
 it in two rooms at that same moment get one answer. With a single node that has
 its wake word on nothing changes; with more, a node without `verify` answers 0.3 s

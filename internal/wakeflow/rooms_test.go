@@ -56,7 +56,7 @@ func TestTheLoudestRoomAnswers(t *testing.T) {
 	near := heardNow(&r, "near", -20)
 	expect(t, "near", first(ctx, near), "me")
 	waiting(t, "far, while near is checked", farGot)
-	near.Answer()
+	near.Answer(context.Background())
 	near.Done()
 	expect(t, "far", farGot, "near")
 	far.Done()
@@ -75,8 +75,41 @@ func TestARefusedDetectionLeavesItToTheNextRoom(t *testing.T) {
 	a.Done() // kws.verify refused it
 	expect(t, "b", bGot, "me")
 	waiting(t, "c, while b is checked", cGot)
-	b.Answer()
+	b.Answer(context.Background())
 	expect(t, "c", cGot, "b")
+}
+
+// A louder room's detection that comes while the first one is being checked is
+// not too late until that one answers.
+func TestALouderRoomMayBeLate(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		var r Rooms
+		ctx := context.Background()
+		far := heardNow(&r, "far", -34)
+		expect(t, "far", first(ctx, far), "me")
+		near := heardNow(&r, "near", -8)
+		nearGot := first(ctx, near)
+		waiting(t, "near, while far is checked", nearGot)
+		farGot := make(chan string, 1)
+		go func() {
+			ok, other := far.Answer(ctx)
+			if ok {
+				other = "me"
+			}
+			farGot <- other
+		}()
+		expect(t, "near", nearGot, "me")
+		waiting(t, "far, while near is checked", farGot)
+		if refused {
+			near.Done()
+			expect(t, "far", farGot, "me")
+			continue
+		}
+		if ok, _ := near.Answer(ctx); !ok {
+			t.Fatal("near does not answer")
+		}
+		expect(t, "far", farGot, "near")
+	}
 }
 
 func TestEquallyLoudRoomsAreNotBothFirst(t *testing.T) {
@@ -86,7 +119,7 @@ func TestEquallyLoudRoomsAreNotBothFirst(t *testing.T) {
 	for _, c := range []*Claim{a, b} {
 		go func() {
 			if ok, _ := c.First(context.Background()); ok {
-				c.Answer()
+				c.Answer(context.Background())
 				got <- c
 				return
 			}
@@ -102,7 +135,7 @@ func TestAnotherWakeWordIsNotTheSame(t *testing.T) {
 	var r Rooms
 	now := time.Now()
 	old := r.Heard("a", now.Add(-5*time.Second-RoomsWindow), now.Add(-5*time.Second), -20, 0)
-	old.Answer()
+	old.Answer(context.Background())
 	b := heardNow(&r, "b", -50)
 	expect(t, "b, 5 s later", first(context.Background(), b), "me")
 	b.Done()
@@ -131,14 +164,14 @@ func TestAClaimEndsWithItsContext(t *testing.T) {
 	if ok, _ := none.First(ctx); !ok {
 		t.Error("a detection with no other room did not answer")
 	}
-	none.Answer()
+	none.Answer(context.Background())
 	none.Done()
 }
 
 func TestClaimsAreForgotten(t *testing.T) {
 	var r Rooms
 	past := time.Now().Add(-2 * roomsKept)
-	r.Heard("a", past.Add(-RoomsWindow), past, -20, 0).Answer()
+	r.Heard("a", past.Add(-RoomsWindow), past, -20, 0).Answer(context.Background())
 	heardNow(&r, "b", -20).Done()
 	if c := heardNow(&r, "c", -20); len(r.claims) != 1 || r.claims[0] != c {
 		t.Errorf("%d claims kept", len(r.claims))

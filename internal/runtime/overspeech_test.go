@@ -147,11 +147,11 @@ func TestTheWakeWordOverSpeechInTwoRooms(t *testing.T) {
 		want   want
 	}{
 		{name: "the near one is cut and answers, the idle one stays out", say: plain, on: []string{"near"}, person: "ambrosio apaga la luz",
-			want: want{cut: []string{"near"}, wakes: []string{"near"}, reason: reasonOtherNode}},
+			want: want{cut: []string{"near"}, wakes: []string{"near"}}},
 		{name: "both speak, only the near one is cut", say: plain, on: []string{"near", "far"}, person: "ambrosio apaga la luz",
-			want: want{cut: []string{"near"}, wakes: []string{"near"}, reason: reasonOtherNode}},
+			want: want{cut: []string{"near"}, wakes: []string{"near"}}},
 		{name: "a broadcast goes on in the far one", say: plain, on: []string{"all"}, person: "ambrosio apaga la luz",
-			want: want{wakes: []string{"near"}, reason: reasonOtherNode}},
+			want: want{wakes: []string{"near"}}},
 		{name: "one room's voice says the name to the other", say: named, on: []string{"near"}, want: want{reason: reasonOwnVoice}},
 		{name: "both rooms say the name to each other", say: named, on: []string{"near", "far"}, want: want{reason: reasonOwnVoice}},
 		{name: "a broadcast says the name", say: named, on: []string{"all"}, want: want{reason: reasonOwnVoice}},

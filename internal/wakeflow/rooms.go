@@ -26,7 +26,7 @@ const (
 type Rooms struct {
 	mu      sync.Mutex
 	claims  []*Claim
-	changed chan struct{} // closed, and replaced, when a claim ends
+	changed chan struct{} // closed, and replaced, when a claim ends or steps back
 }
 
 // Claim is one node's detection of the wake word. A nil one always answers.
@@ -84,7 +84,7 @@ func (c *Claim) look() (changed <-chan struct{}, ok bool, other string) {
 	defer r.mu.Unlock()
 	best := c
 	for _, o := range r.claims {
-		if o.node == c.node || o.from.After(c.to) || c.from.After(o.to) {
+		if !c.rivals(o) {
 			continue
 		}
 		if o.answered {
@@ -104,13 +104,39 @@ func (c *Claim) look() (changed <-chan struct{}, ok bool, other string) {
 	return r.changed, false, ""
 }
 
-// Answer: c's node answers the wake word, and no other does.
-func (c *Claim) Answer() { c.end(true) }
+// Answer has c's node answer the wake word, and no other, once First let it. A
+// louder room whose detection came after that goes first all the same: Answer
+// then waits for what comes of it, and returns what First does.
+func (c *Claim) Answer(ctx context.Context) (ok bool, other string) {
+	for c != nil && !c.take() {
+		if ok, other = c.First(ctx); !ok {
+			return false, other
+		}
+	}
+	return true, ""
+}
+
+// take answers the wake word, or leaves c's turn to a louder room.
+func (c *Claim) take() bool {
+	r := c.rooms
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.answered {
+		return true
+	}
+	c.answered = !slices.ContainsFunc(r.claims, func(o *Claim) bool { return c.rivals(o) && o.level > c.level })
+	c.first = c.answered
+	r.notify()
+	return c.answered
+}
+
+// rivals tells whether o is another node's detection of the same wake word.
+func (c *Claim) rivals(o *Claim) bool {
+	return o.node != c.node && !o.from.After(c.to) && !c.from.After(o.to)
+}
 
 // Done takes c back, unless it answered: the next room may.
-func (c *Claim) Done() { c.end(false) }
-
-func (c *Claim) end(answered bool) {
+func (c *Claim) Done() {
 	if c == nil {
 		return
 	}
@@ -120,10 +146,12 @@ func (c *Claim) end(answered bool) {
 	if c.answered {
 		return
 	}
-	c.answered = answered
-	if !answered {
-		r.claims = slices.DeleteFunc(r.claims, func(o *Claim) bool { return o == c })
-	}
+	r.claims = slices.DeleteFunc(r.claims, func(o *Claim) bool { return o == c })
+	r.notify()
+}
+
+// notify wakes the claims that wait. r.mu is held.
+func (r *Rooms) notify() {
 	if r.changed != nil {
 		close(r.changed)
 		r.changed = nil

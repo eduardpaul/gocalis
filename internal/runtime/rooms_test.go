@@ -58,6 +58,7 @@ func TestOneWakeWordOneRoom(t *testing.T) {
 		{name: "both at once", near: room{level: 0.5}, far: room{level: 0.12}, oneBreath: true, want: "near"},
 		{name: "without one breath", near: room{level: 0.5}, far: room{level: 0.12}, want: "near"},
 		{name: "the far one detects it first", near: room{level: 0.5, late: 160 * time.Millisecond}, far: room{level: 0.12}, oneBreath: true, want: "near"},
+		{name: "the near one is 0.7 s late", near: room{level: 0.5, late: 700 * time.Millisecond}, far: room{level: 0.12}, oneBreath: true, want: "near"},
 		{name: "the far one is a camera, 1 s late", near: room{level: 0.5}, far: room{level: 0.12, late: time.Second}, oneBreath: true, want: "near"},
 		{name: "refused in the near one", near: room{level: 0.5}, far: room{level: 0.12}, oneBreath: true, refuseNear: true, want: "far"},
 		{name: "the far one's recognizer hears it", near: room{level: 0.5}, far: room{level: 0.12, deaf: true}, oneBreath: true, want: "near"},
@@ -120,15 +121,12 @@ func TestOneWakeWordOneRoom(t *testing.T) {
 			if got := events.names(c.want); !slices.Contains(got, "wake") {
 				t.Errorf("%s did not answer: %v", c.want, got)
 			}
-			if got := events.names(other); slices.Contains(got, "wake") || !slices.Contains(got, "wake_rejected") {
+			if got := events.names(other); slices.Contains(got, "wake") || slices.Contains(got, "wake_rejected") != c.refuseNear {
 				t.Errorf("%s: %v, want it to leave the wake word to the other", other, got)
 			}
 			events.mu.Lock()
 			defer events.mu.Unlock()
 			for _, e := range events.events {
-				if e.Event == "wake_rejected" && !c.refuseNear && (e.Reason != reasonOtherNode || !slices.Equal(e.NodeIDs, []string{c.want})) {
-					t.Errorf("wake_rejected = %+v", e)
-				}
 				if e.Event == "state_changed" && e.NodeID == other && e.State != string(node.StateIdle) {
 					t.Errorf("%s went to %s", other, e.State)
 				}

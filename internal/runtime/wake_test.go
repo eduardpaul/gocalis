@@ -430,3 +430,52 @@ func TestWakeTurnQuietCommandIsNotCut(t *testing.T) {
 		}
 	}
 }
+
+// Two devices hear the same wake word, one of them from another room: the one
+// that heard it loudest answers, and the other drops its turn without an event.
+func TestWakeTurnTheNearestDeviceAnswers(t *testing.T) {
+	setup := turnSetup{verify: true, heard: "ambrosio", oneBreath: true, speech: commandAt,
+		results: []ask.Result{{Status: "success", Transcription: "Ambrosio, enciende la luz."}}}
+	far, farAsk, farEvents, farSessions := newTurn(t, setup)
+	near, nearAsk, nearEvents, _ := newTurn(t, setup)
+	misheard, misheardAsk, _, _ := newTurn(t, turnSetup{verify: true, heard: "la alfombra", oneBreath: true, speech: commandAt})
+	var rooms wakeflow.Rooms
+	for _, d := range []struct {
+		turn  *wakeTurn
+		id    string
+		level float32
+	}{{far, "far", 0.02}, {near, "near", 0.3}, {misheard, "misheard", 0.9}} {
+		d.turn.node.NodeID = d.id
+		for i := range d.turn.pre {
+			d.turn.pre[i] = d.level
+		}
+		now := time.Now()
+		d.turn.claim = rooms.Heard(d.id, now.Add(-wakeflow.RoomsWindow), now, wakeflow.WakeLevel(d.turn.pre), wakeflow.RoomsHold)
+		// What follows the detection arrives as it is said.
+		d.turn.sessions.Remove(d.turn.follow)
+		d.turn.follow = session.New("wake-live", testNode)
+		d.turn.follow.StartContinuation()
+		d.turn.sessions.Add(d.turn.follow)
+		follow := d.turn.follow
+		time.AfterFunc(100*time.Millisecond, func() {
+			follow.FeedPCM(make([]float32, wakeflow.Samples(wakeflow.FollowWindow)), false)
+		})
+	}
+
+	var wg sync.WaitGroup
+	for _, turn := range []*wakeTurn{far, near, misheard} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			turn.run(context.Background())
+		}()
+		time.Sleep(time.Millisecond) // the far one is heard first
+	}
+	wg.Wait()
+	if len(nearAsk.calls) != 1 || !slices.Equal(nearEvents.names(), []string{"wake"}) || len(misheardAsk.calls) != 0 {
+		t.Fatalf("the nearest device: %d turns, events %v", len(nearAsk.calls), nearEvents.names())
+	}
+	if len(farAsk.calls) != 0 || len(farEvents.names()) != 0 || farSessions.ActiveCount(testNode) != 0 {
+		t.Fatalf("the far device: %d turns, events %v, %d sessions left", len(farAsk.calls), farEvents.names(), farSessions.ActiveCount(testNode))
+	}
+}

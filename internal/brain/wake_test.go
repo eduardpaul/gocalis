@@ -44,7 +44,7 @@ func TestANodeThatHearsTheCallAnswersLast(t *testing.T) {
 	if ok, _ := said.First(context.Background()); !ok {
 		t.Fatal("the room it was said in does not answer")
 	}
-	said.Answer()
+	said.Answer(context.Background())
 	if ok, other := speaker.First(context.Background()); ok || other != "kitchen" {
 		t.Fatalf("the other room: %v, %q", ok, other)
 	}

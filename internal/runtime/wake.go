@@ -90,13 +90,9 @@ const (
 	detectorRecognizer = "recognizer"
 )
 
-// reasonOtherNode is the reason of a "wake_rejected" event whose wake word
-// another node answered, which its node_ids tells.
-const reasonOtherNode = "other_node"
-
-// reasonOwnVoice is its reason when gocalis was saying the wake phrase itself,
-// and reasonUnverified when the node was saying something and the second opinion
-// failed, which on an idle node accepts the detection.
+// reasonOwnVoice is the reason of a "wake_rejected" event when gocalis was saying
+// the wake phrase itself, and reasonUnverified when the node was saying something
+// and the second opinion failed, which on an idle node accepts the detection.
 const (
 	reasonOwnVoice   = "own_voice"
 	reasonUnverified = "unverified"
@@ -110,9 +106,9 @@ func (t *wakeTurn) wakeAudio() []float32 {
 	return wakeflow.WakeAudio(t.pre)
 }
 
-// run plays the detection out: left to the node that heard it better or refused
-// by the second opinion ("wake_rejected"), or the turn it starts and its "wake"
-// event.
+// run plays the detection out: left to the node that heard it better, which
+// raises no event, refused ("wake_rejected"), or the turn it starts and its
+// "wake" event.
 func (t *wakeTurn) run(wakeCtx context.Context) {
 	// The follow capture is dropped unless one breath hands it to the ask.
 	dropFollow := func() {
@@ -147,6 +143,14 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		return
 	}
 
+	// mine tells what came of the claim: another node may answer instead.
+	mine := func(ok bool, other string) bool {
+		if other != "" {
+			log.Printf("[Node:%s] Wake word answered by '%s'\n", t.node.NodeID, other)
+		}
+		return ok
+	}
+
 	// The turn's VAD hears the node at the wake word's level.
 	if t.node.KWS.VADGain {
 		gain := wakeflow.WakeGain(t.pre)
@@ -173,13 +177,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	// The check is for the node that is to answer: the recognizer hears one
 	// room at a time.
-	if first, other := t.claim.First(wakeCtx); !first {
-		if other != "" {
-			log.Printf("[Node:%s] Wake word answered by '%s'\n", t.node.NodeID, other)
-			event := rejected(reasonOtherNode)
-			event.NodeIDs = []string{other}
-			t.events.Publish(event)
-		}
+	if !mine(t.claim.First(wakeCtx)) {
 		return
 	}
 	// sure: the recognizer did hear the wake word. Only then is what the node is
@@ -217,8 +215,6 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 
-	t.claim.Answer()
-
 	// The recognizer found the wake phrase with a command after it, in the
 	// utterance it has already transcribed: the command is in hand, so there
 	// is nothing to reply to or listen for.
@@ -230,6 +226,9 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	var held *brain.Turn
 	waitCtx := wakeCtx
 	if t.interrupt != nil && !t.inCall && sure {
+		if !mine(t.claim.Answer(wakeCtx)) {
+			return // before anything is cut
+		}
 		turn, err := t.interrupt(wakeCtx)
 		if err != nil {
 			log.Printf("[Node:%s] The wake word could not take the node: %v\n", t.node.NodeID, err)
@@ -261,6 +260,11 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	if t.oneBreath && t.follow != nil {
 		wakeflow.WaitFed(waitCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
 		followed = wakeflow.SpeechFollows(t.wakeAudio(), t.follow, spotted != "")
+	}
+	// Only now: a louder room's detection may have come late, and one breath
+	// has waited for it anyway.
+	if !mine(t.claim.Answer(wakeCtx)) {
+		return
 	}
 	if !followed {
 		dropFollow()
