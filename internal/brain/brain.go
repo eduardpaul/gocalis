@@ -228,8 +228,11 @@ func (b *Brain) Speak(ctx context.Context, nodeID string, text string, priority 
 
 	said := func() {}
 	done, err := b.playInCall(ctx, nodeID, inCall, func() ([]int16, int, error) {
-		said = b.Saying(text)
-		return b.Synthesize(ctx, text, priority)
+		samples, rate, err := b.Synthesize(ctx, text, priority)
+		if err == nil {
+			said = b.Saying(text) // not before: making it takes a while
+		}
+		return samples, rate, err
 	})
 	said()
 	if done {
@@ -401,13 +404,27 @@ func (b *Brain) SpeakAll(ctx context.Context, text string, priority int, inCall 
 	if len(handles) == 0 {
 		return fmt.Errorf("no nodes registered")
 	}
+	// Dropped on every node, it is not synthesized any further: the next thing
+	// to say would wait for that.
+	synthesis, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var left atomic.Int32
+	left.Store(int32(len(handles)))
+	dropped := func() {
+		if left.Add(-1) == 0 {
+			cancel(ErrStopped)
+		}
+	}
 	expected := make([]*expectedTurn, len(handles))
 	for i, handle := range handles {
-		expected[i] = handle.queue.expect()
+		expected[i] = handle.queue.expect(dropped)
 		defer expected[i].over()
 	}
-	samples, rate, err := b.Synthesize(ctx, text, priority)
+	samples, rate, err := b.Synthesize(synthesis, text, priority)
 	if err != nil {
+		if errors.Is(context.Cause(synthesis), ErrStopped) {
+			return &StoppedError{}
+		}
 		return err
 	}
 	return b.playAll(ctx, handles, expected, text, samples, rate, priority, inCall)
@@ -511,7 +528,7 @@ func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text stri
 	}
 
 	handle.Node.SetState(node.StateSpeaking)
-	said := b.Saying(text)
+	src, said := b.SayingFrom(src, text)
 	err = handle.Audio.PlayStream(ctx, heard.of(src))
 	said()
 	handle.Node.SetState(node.StateIdle)

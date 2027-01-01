@@ -459,15 +459,21 @@ func (s *vitsSynthesizer) workerLoop() {
 	}
 }
 
+var errNoSpeech = errors.New("failed to generate speech audio")
+
 // speak synthesizes one sentence of a stream, on the worker, and has the next
 // one queued. It never waits for the stream's reader.
 func (s *vitsSynthesizer) speak(stream *streamingAudioStream, text string) {
-	samples := s.voice.Generate(text, stream.push)
-	if len(samples) == 0 {
-		stream.finish(errors.New("failed to generate speech audio"))
-		return
+	pause := s.pauseSamples()
+	if samples := s.voice.Generate(text, stream.push); len(samples) == 0 {
+		if pronounceable([]rune(text)) {
+			stream.finish(errNoSpeech)
+			return
+		}
+		// Nothing to say in this piece: the rest of the text still is.
+		pause = 0
 	}
-	stream.spoken(s.pauseSamples())
+	stream.spoken(pause)
 	stream.more()
 }
 
@@ -549,7 +555,7 @@ func (s *vitsSynthesizer) synthesizeToFileSync(ctx context.Context, text string,
 		return errors.New("generated audio exceeds maximum duration")
 	}
 	if samples == nil {
-		return errors.New("failed to generate speech audio")
+		return errNoSpeech
 	}
 	audio := sherpa.GeneratedAudio{Samples: samples, SampleRate: rate}
 	if ok := audio.Save(outputPath); !ok {
@@ -817,13 +823,16 @@ func (as *streamingAudioStream) push(samples []float32) bool {
 }
 
 // spoken tells that the sentence under way is complete: pause samples of
-// silence follow it, or the end of the stream when it was the last.
+// silence follow it, or the end of the stream when it was the last. A stream
+// that ends without any audio has failed.
 func (as *streamingAudioStream) spoken(pause int) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	as.working = false
 	switch {
 	case as.done:
+	case len(as.pending) == 0 && as.total == 0:
+		as.finishLocked(errNoSpeech)
 	case len(as.pending) == 0:
 		as.finishLocked(nil)
 	default:

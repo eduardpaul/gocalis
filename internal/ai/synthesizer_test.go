@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"gocalis/internal/config"
 	"gocalis/internal/workqueue"
@@ -333,5 +334,35 @@ func TestFileAndCacheKeepTheWholeText(t *testing.T) {
 	}
 	if got := voice.texts(); !slices.Equal(got, []string{phrase, phrase + " Y otra."}) {
 		t.Fatalf("said %q", got)
+	}
+}
+
+// silentVoice makes no audio of a text without a letter in it, as VITS does.
+type silentVoice struct{ fakeVoice }
+
+func (v *silentVoice) Generate(text string, emit func([]float32) bool) []float32 {
+	if !strings.ContainsFunc(text, unicode.IsLetter) {
+		return []float32{}
+	}
+	return v.fakeVoice.Generate(text, emit)
+}
+
+func TestAPieceWithNothingToPronounceDoesNotEndTheReply(t *testing.T) {
+	syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, &silentVoice{})
+	defer syn.Close()
+	ctx := testContext(t)
+	long := strings.TrimSpace(strings.Repeat("palabra ", 37)) + "."
+	for text, want := range map[string]int{
+		long + "\n\n---": 37, // too long to go with what follows it
+		strings.Repeat("=", 2*maxSentence) + "\nHola a todo el mundo.": 5,
+	} {
+		if speech, _, err := readAll(ctx, stream(t, syn, ctx, text, 0)); err != nil || speech != want*fakeRate {
+			t.Errorf("%.20q: speech %d, %v; want %d", text, speech, err, want*fakeRate)
+		}
+	}
+	for _, text := range []string{"😊", strings.Repeat("=", 2*maxSentence)} {
+		if _, _, err := readAll(ctx, stream(t, syn, ctx, text, 0)); err == nil {
+			t.Errorf("%.20q: nothing was said, and no error", text)
+		}
 	}
 }

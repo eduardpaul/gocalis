@@ -170,7 +170,8 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     goes on: that is `intercom_stop`. Stop works however busy gocalis is.
 
     The request that was cut completes with status `stopped`: a `tts` or `play`
-    with about how much of it was heard, an `ask` without a transcription. A
+    with about how much of it was heard, an `ask`, or the `wake` of a turn the wake
+    word started (`auto_ask`), without a transcription. A
     broadcast stopped on some of its nodes plays on and succeeds on the others.
     ```json
     {

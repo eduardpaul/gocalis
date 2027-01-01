@@ -235,7 +235,10 @@ func (q *nodeQueue) stop(speechOnly, queued bool) bool {
 				w.stopped, stopped = true, true
 			}
 		}
-		stopped = stopped || len(q.expected) > 0
+		for e := range q.expected {
+			e.dropped()
+			stopped = true
+		}
 		clear(q.expected)
 		q.cond.Broadcast()
 	}
@@ -251,12 +254,15 @@ func (q *nodeQueue) speaking() bool {
 
 // expectedTurn is a turn whose audio is still being made: a broadcast takes its
 // nodes only once it has it. A stop of what waits for the node drops it too.
-type expectedTurn struct{ q *nodeQueue }
+type expectedTurn struct {
+	q       *nodeQueue
+	dropped func() // called when a stop drops it, with the queue locked
+}
 
-func (q *nodeQueue) expect() *expectedTurn {
+func (q *nodeQueue) expect(dropped func()) *expectedTurn {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	e := &expectedTurn{q: q}
+	e := &expectedTurn{q: q, dropped: dropped}
 	if q.expected == nil {
 		q.expected = make(map[*expectedTurn]bool)
 	}

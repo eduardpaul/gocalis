@@ -69,8 +69,9 @@ type wakeTurn struct {
 	speak func(ctx context.Context, text string) error
 	// interrupt, set with kws.wake_while_speaking, stops what the node is
 	// saying once the wake word stands, and with AutoAsk returns the node, taken
-	// for the turn.
-	interrupt func(ctx context.Context) *brain.Turn
+	// for the turn, or why it could not be (brain.ErrStopped: it was told to stop
+	// while it waited).
+	interrupt func(ctx context.Context) (*brain.Turn, error)
 
 	// vadGain is the gain of the node's VAD for the turn (kws.vad_gain),
 	// floor how loud speech has to be in it (kws.ignore_quieter_db), and
@@ -181,7 +182,10 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	// saying cut short.
 	sure := t.heard != ""
 	if t.verifier != nil {
+		// Not what was said while it waited for a louder room: a command heard
+		// by halves would count as one in hand.
 		after := t.follow.Snapshot()
+		after = after[:min(len(after), t.postroll)]
 		window := append(append(make([]float32, 0, len(t.pre)+len(after)), t.pre...), after...)
 		verdict := t.verifier.Verify(wakeCtx, t.keyword, window)
 		if verdict.Err != nil {
@@ -222,7 +226,26 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	var held *brain.Turn
 	waitCtx := wakeCtx
 	if t.interrupt != nil && !t.inCall && sure {
-		if held = t.interrupt(wakeCtx); held != nil {
+		turn, err := t.interrupt(wakeCtx)
+		if err != nil {
+			log.Printf("[Node:%s] The wake word could not take the node: %v\n", t.node.NodeID, err)
+		}
+		if errors.Is(err, brain.ErrStopped) {
+			// It ends as an ask that was stopped does: it does not ask for the
+			// node again.
+			t.signs.done(false)
+			t.events.Publish(protocol.Response{
+				Event:     "wake",
+				NodeID:    t.node.NodeID,
+				Keyword:   t.keyword,
+				Detector:  detector,
+				AutoAsk:   true,
+				Status:    "stopped",
+				Timestamp: time.Now().Unix(),
+			})
+			return
+		}
+		if held = turn; held != nil {
 			defer held.Release()
 			waitCtx = held.Context()
 		}

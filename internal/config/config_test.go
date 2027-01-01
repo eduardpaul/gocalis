@@ -274,6 +274,17 @@ func TestPluginWakeWord(t *testing.T) {
 	}
 }
 
+// The node of a plugin is known before it is up, with a wake word or without.
+func TestWakeNodesListsEveryNode(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig+"plugins:\n  - id: kitchen\n    type: satellite\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWake, known := cfg.WakeNodes()["kitchen"]; !known || hasWake {
+		t.Fatalf("kitchen: known %v, wake word %v", known, hasWake)
+	}
+}
+
 func TestOnDemandRTCStreamKeys(t *testing.T) {
 	node := func(extra string) string {
 		return minimalConfig + `  - node_id: door

@@ -354,19 +354,14 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		return state, state == node.StateIdle
 	}
 	// interrupt is wakeTurn.interrupt, nil without kws.wake_while_speaking.
-	var interrupt func(ctx context.Context) *brain.Turn
+	var interrupt func(ctx context.Context) (*brain.Turn, error)
 	if wakeOverSpeech {
-		interrupt = func(ctx context.Context) *brain.Turn {
+		interrupt = func(ctx context.Context) (*brain.Turn, error) {
 			if !nodeCfg.KWS.AutoAsk {
 				handle.StopSpeech()
-				return nil
+				return nil, nil
 			}
-			turn, err := r.brain.AcquireNodeOverSpeech(ctx, nodeCfg.NodeID, nodeCfg.KWS.Priority)
-			if err != nil {
-				log.Printf("[Node:%s] The wake word could not take the node: %v\n", nodeCfg.NodeID, err)
-				return nil
-			}
-			return turn
+			return r.brain.AcquireNodeOverSpeech(ctx, nodeCfg.NodeID, nodeCfg.KWS.Priority)
 		}
 	}
 

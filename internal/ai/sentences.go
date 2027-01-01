@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -85,14 +86,19 @@ func splitSentences(text string, limit int) []string {
 // tiny tells whether a piece is too little to be spoken on its own. One with
 // nothing to pronounce is, whatever its length.
 func tiny(piece []rune) bool {
-	n, spoken := 0, false
+	n := 0
 	for _, r := range piece {
 		if !unicode.IsSpace(r) {
 			n++
 		}
-		spoken = spoken || unicode.IsLetter(r) || unicode.IsDigit(r)
 	}
-	return n < minSentence || !spoken
+	return n < minSentence || !pronounceable(piece)
+}
+
+// pronounceable tells whether a piece has a letter or a digit: a voice may make
+// no sound at all of one that has none ("😊", "---").
+func pronounceable(piece []rune) bool {
+	return slices.ContainsFunc(piece, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // sentenceEnd tells whether a sentence ends at runes[i], with a line break or

@@ -1,10 +1,12 @@
 package brain
 
 import (
+	"context"
 	"log"
 	"slices"
 	"time"
 
+	"gocalis/internal/audionode"
 	"gocalis/internal/wakeflow"
 )
 
@@ -36,6 +38,32 @@ func (b *Brain) Saying(text string) (ended func()) {
 		defer b.saidMu.Unlock()
 		s.ended = time.Now()
 	}
+}
+
+// SayingFrom is Saying for a text whose audio is still being made: it is said
+// from the moment src, which is to be played in its place, gives any. ended must
+// be called once that is no longer read.
+func (b *Brain) SayingFrom(src audionode.PCM16Source, text string) (playing audionode.PCM16Source, ended func()) {
+	s := &saidSource{PCM16Source: src, begin: func() func() { return b.Saying(text) }}
+	return s, func() {
+		if s.ended != nil {
+			s.ended()
+		}
+	}
+}
+
+type saidSource struct {
+	audionode.PCM16Source
+	begin func() (ended func())
+	ended func() // nil until there was audio
+}
+
+func (s *saidSource) ReadPCM16(ctx context.Context, chunkSize int) ([]int16, error) {
+	chunk, err := s.PCM16Source.ReadPCM16(ctx, chunkSize)
+	if len(chunk) > 0 && s.ended == nil {
+		s.ended = s.begin()
+	}
+	return chunk, err
 }
 
 // SaidBetween is what gocalis was saying, in any room, between from and to.

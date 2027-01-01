@@ -1137,17 +1137,15 @@ func (c *Config) CaptureNodes() int {
 	return max(n, 1)
 }
 
-// WakeNodes lists the ids of the nodes that have a wake word, the ones
-// plugins add included.
+// WakeNodes lists the ids of the nodes, the ones plugins add included, and
+// whether each has a wake word.
 func (c *Config) WakeNodes() map[string]bool {
 	ids := map[string]bool{}
 	for _, n := range c.Nodes {
 		ids[n.NodeID] = n.KWS.Enabled
 	}
 	for _, p := range c.Plugins {
-		if p.Node.KWS.Enabled {
-			ids[p.ID] = true
-		}
+		ids[p.ID] = p.Node.KWS.Enabled
 	}
 	return ids
 }

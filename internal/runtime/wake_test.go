@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
 	"gocalis/internal/audionode"
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
@@ -352,5 +354,51 @@ func TestWakeTurnCheckTranscriptDoesNotCutOneBreath(t *testing.T) {
 	}
 	if ev := events.last(); ev.Text != "enciende la luz del patio." {
 		t.Fatalf("wake = %+v", ev)
+	}
+}
+
+// Told to stop while it waited for the node, the turn does not ask for it again.
+func TestWakeTurnStoppedWhileItWaitsForTheNode(t *testing.T) {
+	turn, asker, events, sessions := newTurn(t, turnSetup{verify: true, heard: "ambrosio apaga la luz", oneBreath: true, speech: commandAt})
+	turn.interrupt = func(context.Context) (*brain.Turn, error) {
+		return nil, fmt.Errorf("node 'door': %w", brain.ErrStopped)
+	}
+	turn.run(context.Background())
+	if got := events.names(); !slices.Equal(got, []string{"wake"}) || len(asker.calls) != 0 {
+		t.Fatalf("events = %v, turns = %d", got, len(asker.calls))
+	}
+	if ev := events.last(); ev.Status != "stopped" || ev.Text != "" || !ev.AutoAsk {
+		t.Fatalf("wake = %+v", ev)
+	}
+	if n := sessions.ActiveCount(testNode); n != 0 {
+		t.Fatalf("the follow capture is still registered (%d sessions)", n)
+	}
+}
+
+// windowASR notes how much audio it is given.
+type windowASR struct {
+	fakeASR
+	samples int
+}
+
+func (f *windowASR) TranscribeSamples(_ context.Context, x []float32, _ int, _ ai.JobOptions) (string, error) {
+	f.samples = len(x)
+	return f.text, nil
+}
+
+// A room that had to wait for a louder one checks the wake word it heard, not
+// what was said while it waited: half a command is not one in hand.
+func TestWakeTurnChecksNoMoreForHavingWaited(t *testing.T) {
+	turn, _, _, _ := newTurn(t, turnSetup{verify: true, heard: "ambrosio", speech: commandAt})
+	asr := &windowASR{fakeASR: fakeASR{text: "ambrosio"}}
+	turn.verifier = ai.NewWakeVerifier(asr, turn.node.KWS.Verify, "es", 10)
+	var rooms wakeflow.Rooms
+	now := time.Now()
+	louder := rooms.Heard("kitchen", now.Add(-time.Second), now, -10, 0)
+	turn.claim = rooms.Heard(testNode, now.Add(-time.Second), now, -30, 0)
+	time.AfterFunc(50*time.Millisecond, louder.Done)
+	turn.run(context.Background())
+	if want := len(turn.pre) + turn.postroll; asr.samples != want {
+		t.Fatalf("the check was given %d samples, want %d", asr.samples, want)
 	}
 }

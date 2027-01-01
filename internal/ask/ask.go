@@ -162,7 +162,8 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	requestCtx := ctx
 	ctx = turn.Context()
 	defer func() {
-		if result.Status == "success" {
+		// Stopped, it does not hand over a command, even one it already has.
+		if result.Status == "success" && !turn.Stopped() {
 			return
 		}
 		switch {
@@ -179,6 +180,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			return
 		}
 		result.Transcription = ""
+		result.Speaker = ""
 		result.Audio = nil
 	}()
 	handle := turn.Handle
@@ -268,8 +270,8 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 				// transitions straight to LISTENING next.
 				handle.Node.SetState(node.StateSpeaking)
 				playbackAt := time.Now()
-				said := e.Brain.Saying(cfg.TTSText)
-				err := turn.PlayStream(promptCtx, source)
+				heard, said := e.Brain.SayingFrom(source, cfg.TTSText)
+				err := turn.PlayStream(promptCtx, heard)
 				said()
 				timings["prompt_playback"] = time.Since(playbackAt)
 				cancelPrompt()

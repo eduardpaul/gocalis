@@ -261,3 +261,34 @@ func TestStopABroadcastBeingSynthesized(t *testing.T) {
 		t.Fatalf("played %v in the kitchen, %v in the hall", kitchen.played(), hall.played())
 	}
 }
+
+// patientTTS synthesizes until its context ends.
+type patientTTS struct {
+	countingTTS
+	started chan struct{}
+}
+
+func (s *patientTTS) SynthesizeToStream(ctx context.Context, _ string, _ ai.JobOptions) (ai.AudioStream, error) {
+	s.started <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A broadcast dropped on every node is not synthesized to its end.
+func TestStopEndsTheSynthesisOfADroppedBroadcast(t *testing.T) {
+	tts := &patientTTS{started: make(chan struct{}, 1)}
+	b := New(tts)
+	registerSpeaker(t, b, "kitchen")
+	registerSpeaker(t, b, "hall")
+	done := make(chan error, 1)
+	go func() { done <- b.SpeakAll(context.Background(), "hello", 10, CallReject) }()
+	<-tts.started
+	_, _ = b.Stop("kitchen", true)
+	select {
+	case err := <-done:
+		t.Fatalf("dropped in the kitchen alone, it ended: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	_, _ = b.Stop("all", true)
+	wantStopped(t, done, 0, 0)
+}
