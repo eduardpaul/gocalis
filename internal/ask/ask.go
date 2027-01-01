@@ -61,6 +61,13 @@ type Config struct {
 	Continuation *session.Session
 	Preroll      []float32
 
+	// Answered, with Continuation, tells from the transcript whether a command
+	// was said at all. The stop chime then waits for the transcript, and is not
+	// played when there was none: the caller goes on to ask for it, and an end
+	// before the start would be heard as two chimes. Nil: the chime plays as
+	// soon as the speaker pauses.
+	Answered func(transcript string) bool
+
 	// Captured, when set, is an utterance already in hand (the recognizer
 	// found the wake word and a command in it, kws.asr_fallback): the ask
 	// takes the node and plays the stop chime, as after listening, and goes
@@ -313,8 +320,12 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			ctx = requestCtx
 		}
 	}
-	// Announce the end of listening with a chime on every device.
-	e.playChime(ctx, turn, chimeStop)
+	// Announce the end of listening with a chime on every device, unless the
+	// transcript has to tell first whether there was anything to end.
+	chimeAfter := continuing && cfg.Answered != nil && len(captured) > 0
+	if !chimeAfter {
+		e.playChime(ctx, turn, chimeStop)
+	}
 	sess.ToProcessing()
 	handle.Node.SetState(node.StateProcessing)
 
@@ -341,6 +352,9 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		}
 	}
 	timings["asr_total"] = time.Since(asrAt)
+	if chimeAfter && (asrErr != nil || cfg.Answered(transcription)) {
+		e.playChime(ctx, turn, chimeStop)
+	}
 	if asrErr != nil {
 		return Result{
 			ContextID:    cfg.ContextID,
@@ -566,7 +580,7 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	}
 
 	if cfg.Continuation != nil {
-		return e.continueInCall(ctx, request, cfg, handle, hold, failed)
+		return e.continueInCall(ctx, request, cfg, handle, line, hold, failed)
 	}
 
 	sess, closeSession := e.openSession(cfg)
@@ -575,7 +589,7 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	// An utterance in hand (cfg.Captured) is what the turn heard: there is
 	// nothing to prompt or listen for, only its end to announce to the node.
 	if len(cfg.Captured) > 0 {
-		return e.endInCall(request, cfg, handle, hold, sess, cfg.Captured, failed)
+		return e.endInCall(request, cfg, handle, line, hold, sess, cfg.Captured, failed)
 	}
 
 	// The prompt, then the "listening" chime, as one clip.
@@ -610,13 +624,13 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	if ctx.Err() != nil {
 		return failed(ctx.Err())
 	}
-	return e.endInCall(request, cfg, handle, hold, sess, captured, failed)
+	return e.endInCall(request, cfg, handle, line, hold, sess, captured, failed)
 }
 
 // continueInCall is runInCall for a command said in one breath with the wake
 // word: the node is set aside and the ask listens on in cfg.Continuation, with
 // no prompt, chime or delay, until the speaker pauses.
-func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle *brain.NodeHandle, hold brain.CallHold, failed func(error) Result) Result {
+func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle *brain.NodeHandle, line brain.CallLine, hold brain.CallHold, failed func(error) Result) Result {
 	sess := cfg.Continuation
 	sess.ToListening()
 	timeout, postSpeechSilence := listenWindow(cfg, handle)
@@ -628,17 +642,22 @@ func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle
 	if ctx.Err() != nil {
 		return failed(ctx.Err())
 	}
-	return e.endInCall(request, cfg, handle, hold, sess, captured, failed)
+	return e.endInCall(request, cfg, handle, line, hold, sess, captured, failed)
 }
 
 // endInCall closes an in-call ask's listening: the "stop" chime, the node back
-// in its call, and what it said worked out.
-func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHandle, hold brain.CallHold, sess *session.Session, captured []float32, failed func(error) Result) Result {
+// in its call, and what it said worked out. A chime that has to wait for the
+// transcript (Config.Answered) does not keep the node out of its call: it sets
+// the node aside once more, for as long as it plays.
+func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHandle, line brain.CallLine, hold brain.CallHold, sess *session.Session, captured []float32, failed func(error) Result) Result {
 	result := func(status, message string) Result {
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: message, InCall: true}
 	}
-	if err := hold.Play(chimePCM(chimeStop), chimeSampleRate); err != nil {
-		return failed(err)
+	chimeAfter := cfg.Continuation != nil && cfg.Answered != nil && len(captured) > 0
+	if !chimeAfter {
+		if err := hold.Play(chimePCM(chimeStop), chimeSampleRate); err != nil {
+			return failed(err)
+		}
 	}
 	// The node goes back to its call while what it said is worked out.
 	hold.Release()
@@ -656,7 +675,11 @@ func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHa
 		}
 	} else {
 		var err error
-		if transcription, err = e.transcribe(ctx, cfg, handle, captured); err != nil {
+		transcription, err = e.transcribe(ctx, cfg, handle, captured)
+		if chimeAfter && (err != nil || cfg.Answered(transcription)) {
+			chimeInCall(ctx, line)
+		}
+		if err != nil {
 			return result("error", "ASR failed: "+err.Error())
 		}
 	}
@@ -673,6 +696,25 @@ func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHa
 		}
 	}
 	return res
+}
+
+// chimeInCallWait is how long a stop chime that comes after the transcript may
+// take, the wait for the node's line included: what was said must not wait for
+// another clip to end.
+const chimeInCallWait = time.Second
+
+// chimeInCall plays the stop chime for a node alone, set aside from its call
+// meanwhile. What was said stands without it: the line may be busy, or the node
+// out of the call by now.
+func chimeInCall(ctx context.Context, line brain.CallLine) {
+	ctx, cancel := context.WithTimeout(ctx, chimeInCallWait)
+	defer cancel()
+	hold, err := line.Hold(ctx)
+	if err != nil {
+		return
+	}
+	defer hold.Release()
+	_ = hold.Play(chimePCM(chimeStop), chimeSampleRate)
 }
 
 // silencePCMAt returns mono PCM16 silence for the given sample rate and

@@ -493,7 +493,8 @@ func (w *worker) run(s *stream) result {
 		for pos := at; pos+chunk <= len(x) && follow.Fed() < wakeflow.Samples(wakeflow.FollowWindow); pos += chunk {
 			follow.FeedPCM(x[pos:pos+chunk], flags[pos/chunk])
 		}
-		follows[at] = wakeflow.SpeechFollows(follow)
+		after, found := ai.StripWake(w.cfg.verify, w.cfg.keyword, v.Transcript, "es")
+		follows[at] = wakeflow.SpeechFollows(wakeflow.WakeAudio(pre), follow, found && len(wakematch.Words(after)) > 0)
 		return v, follows[at]
 	}
 

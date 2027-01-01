@@ -147,19 +147,12 @@ func (s *Session) Fed() int {
 	return s.fed
 }
 
-// SpeechBetween is how many of the samples fed since capture started, from
-// sample from up to sample to, the VAD called speech.
-func (s *Session) SpeechBetween(from, to int) int {
+// SpeechRuns is what the VAD called speech since capture started, in order:
+// the first sample of each run and the one after its last.
+func (s *Session) SpeechRuns() [][2]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	total := 0
-	for _, run := range s.speechRuns {
-		start, end := max(run[0], from), min(run[1], to)
-		if end > start {
-			total += end - start
-		}
-	}
-	return total
+	return append([][2]int(nil), s.speechRuns...)
 }
 
 // StopCapture stops accumulating samples and returns what was captured.

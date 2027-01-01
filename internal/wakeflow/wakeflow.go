@@ -20,10 +20,11 @@ const sampleRate = 16000
 
 // One breath: "Hey Alfred, enciende la luz" with no pause for the reply.
 //
-// The spotter fires after the wake word has ended (its right context), and
-// the VAD stops calling it speech a window later, so speech that the VAD
-// reports more than FollowSkip after the detection is new speech. Speech
-// starting later than about FollowWindow - FollowSkip - 0.25 s (the VAD's
+// The spotter fires after the wake word has ended (its right context), so
+// speech more than FollowSkip after the detection is new speech. The VAD alone
+// cannot tell: after a loud word it may go on reporting speech for most of a
+// second of silence, so the level counts too (SpeechFollows).
+// Speech starting later than about FollowWindow - FollowSkip - 0.25 s (the VAD's
 // minimum speech duration) is a person waiting for the reply.
 const (
 	// FollowSkip is how long after the detection speech is not counted.
@@ -33,6 +34,9 @@ const (
 	FollowWindow = 1000 * time.Millisecond
 	// FollowMinSpeech is how much speech after FollowSkip makes it one breath.
 	FollowMinSpeech = 100 * time.Millisecond
+	// FollowQuieterDB is how far below the wake word a command is expected to
+	// be at most: the same person, in the same breath.
+	FollowQuieterDB = 20.0
 )
 
 // GainSeconds is how much audio before the detection holds the wake word,
@@ -47,11 +51,41 @@ func Samples(d time.Duration) int { return int(d.Seconds() * sampleRate) }
 func SecondsToSamples(s float64) int { return int(s * sampleRate) }
 
 // SpeechFollows reports whether follow, capturing since the detection, has
-// heard a command start right after the wake word: speech between FollowSkip
-// and FollowWindow after it. Speech later than that is someone who waited for
-// the reply, however late the decision is taken.
-func SpeechFollows(follow *session.Session) bool {
-	return follow.SpeechBetween(Samples(FollowSkip), Samples(FollowWindow)) >= Samples(FollowMinSpeech)
+// heard a command start right after the wake word, which wake holds: speech
+// between FollowSkip and FollowWindow after it. Speech later than that is
+// someone who waited for the reply, however late the decision is taken.
+//
+// Speech more than FollowQuieterDB below the wake word is the VAD letting go of
+// it, unless there is more to go by: it is still going on when the window ends,
+// or worded, that the second opinion read words after the wake phrase.
+func SpeechFollows(wake []float32, follow *session.Session, worded bool) bool {
+	skip, window, enough := Samples(FollowSkip), Samples(FollowWindow), Samples(FollowMinSpeech)
+	runs := follow.SpeechRuns() // before the audio, which then holds them all
+	spoken := 0
+	for _, run := range runs {
+		n := max(0, min(run[1], window)-max(run[0], skip))
+		if spoken += n; n >= enough && run[1] >= window {
+			return true
+		}
+	}
+	if worded || spoken < enough {
+		return spoken >= enough
+	}
+	floor := loudest(wake) * math.Pow(10, -FollowQuieterDB/10)
+	heard := follow.Snapshot()
+	heard = heard[:min(len(heard), window)]
+	var level levelMeter
+	loud := 0
+	for i, s := range heard {
+		above := level.add(s) >= floor
+		for len(runs) > 0 && runs[0][1] <= i {
+			runs = runs[1:]
+		}
+		if above && i >= skip && len(runs) > 0 && runs[0][0] <= i {
+			loud++
+		}
+	}
+	return loud >= enough
 }
 
 // WaitFed blocks until follow has been fed n samples, ctx ends, or audio has
@@ -153,13 +187,9 @@ type Floor struct {
 // Set puts the floor db below the level of the loudest voice in wake, the audio
 // that holds the wake word, and returns that level in dBFS.
 func (f *Floor) Set(wake []float32, db float64) float64 {
-	var m levelMeter
-	loudest := 0.0
-	for _, s := range wake {
-		loudest = math.Max(loudest, m.add(s))
-	}
-	f.power.Store(math.Float64bits(loudest * math.Pow(10, -db/10)))
-	return 10 * math.Log10(loudest+1e-10)
+	power := loudest(wake)
+	f.power.Store(math.Float64bits(power * math.Pow(10, -db/10)))
+	return 10 * math.Log10(power+1e-10)
 }
 
 // Clear takes the floor away.
@@ -184,6 +214,16 @@ type levelMeter struct {
 	squares [int(LevelWindow * sampleRate / time.Second)]float64
 	next    int
 	sum     float64
+}
+
+// loudest is the mean square of the loudest LevelWindow in x.
+func loudest(x []float32) float64 {
+	var m levelMeter
+	power := 0.0
+	for _, s := range x {
+		power = math.Max(power, m.add(s))
+	}
+	return power
 }
 
 func (m *levelMeter) add(s float32) float64 {

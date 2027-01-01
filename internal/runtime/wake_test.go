@@ -213,6 +213,9 @@ func TestWakeTurnOneBreath(t *testing.T) {
 	if asker.calls[0].Continuation != follow || !asker.stillThere[0] {
 		t.Fatal("the turn did not take over the live follow capture")
 	}
+	if answered := asker.calls[0].Answered; !answered("Ambrosio, enciende la luz.") || answered("Ambrosio.") || answered("") {
+		t.Fatal("the turn ends with its chime when a command was said, and only then")
+	}
 	if !asker.continued[0] || turn.continuing.Load() {
 		t.Fatalf("the VAD hold was %v during the turn and %v after it", asker.continued[0], turn.continuing.Load())
 	}
@@ -352,5 +355,30 @@ func TestWakeTurnCheckTranscriptDoesNotCutOneBreath(t *testing.T) {
 	}
 	if ev := events.last(); ev.Text != "enciende la luz del patio." {
 		t.Fatalf("wake = %+v", ev)
+	}
+}
+
+// A command far quieter than the wake word (shouted, or a door slammed with it)
+// is still listened to: whole when the check read only its start, and without a
+// reply over it when it read none of it.
+func TestWakeTurnQuietCommandIsNotCut(t *testing.T) {
+	for heard, speech := range map[string]func(int) bool{
+		"ambrosio en": commandAt,                              // over within the window
+		"ambrosio":    func(ms int) bool { return ms >= 400 }, // still going on after it
+	} {
+		turn, asker, events, _ := newTurn(t, turnSetup{
+			verify: true, heard: heard, oneBreath: true, speech: speech,
+			results: []ask.Result{{Status: "success", Transcription: "Ambrosio, enciende la luz."}},
+		})
+		for i := range turn.pre {
+			turn.pre[i] = 0.5 // the capture after it is silence, to the level
+		}
+		turn.run(context.Background())
+		if len(asker.calls) != 1 || asker.calls[0].Continuation == nil {
+			t.Fatalf("check heard %q: turns = %+v, want the one-breath turn only", heard, asker.calls)
+		}
+		if ev := events.last(); ev.Text != "enciende la luz." {
+			t.Fatalf("check heard %q: wake = %+v", heard, ev)
+		}
 	}
 }

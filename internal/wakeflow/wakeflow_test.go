@@ -9,41 +9,54 @@ import (
 	"gocalis/internal/session"
 )
 
-func feed(s *session.Session, d time.Duration, speech bool) {
-	chunk := make([]float32, 320)
-	for i := 0; i < Samples(d)/320; i++ {
-		s.FeedPCM(chunk, speech)
+// feed gives s d of audio at the level db (dBFS), which the VAD calls speech or not.
+func feed(s *session.Session, d time.Duration, db float64, speech bool) {
+	for x := tone(d, db); len(x) >= 320; x = x[320:] {
+		s.FeedPCM(x[:320], speech)
 	}
 }
 
 func TestSpeechFollows(t *testing.T) {
-	// The wake word's own tail right after the detection does not count.
-	tail := session.New("a", "n")
-	tail.StartContinuation()
-	feed(tail, 200*time.Millisecond, true)
-	feed(tail, 800*time.Millisecond, false)
-	if SpeechFollows(tail) {
-		t.Error("the wake word's tail was taken for a command")
+	const ms = time.Millisecond
+	type part struct {
+		d      time.Duration
+		db     float64
+		speech bool
 	}
-
-	// A command straight after it does.
-	cmd := session.New("b", "n")
-	cmd.StartContinuation()
-	feed(cmd, 200*time.Millisecond, true)
-	feed(cmd, 200*time.Millisecond, false)
-	feed(cmd, 600*time.Millisecond, true)
-	if !SpeechFollows(cmd) {
-		t.Error("a command said straight after the wake word was missed")
-	}
-
-	// Speech after the window is someone who waited for the reply, even when
-	// the decision is taken late (the check ran first).
-	waited := session.New("c", "n")
-	waited.StartContinuation()
-	feed(waited, 1200*time.Millisecond, false)
-	feed(waited, 1000*time.Millisecond, true)
-	if SpeechFollows(waited) {
-		t.Error("speech 1.2 s after the wake word was taken for one breath")
+	wake := tone(500*ms, -14)
+	for _, c := range []struct {
+		name  string
+		heard []part // from the detection on
+		want  bool
+		// worded is want when the second opinion read words after the wake word.
+		worded bool
+	}{
+		{"the wake word's own tail", []part{{200 * ms, -20, true}, {800 * ms, -57, false}}, false, false},
+		// Silero lets go of a loud word slowly: recorded on living_room, 2027-01-01.
+		{"silence the VAD still calls speech", []part{{560 * ms, -57, true}, {440 * ms, -57, false}}, false, true},
+		{"a breath", []part{{500 * ms, -57, false}, {300 * ms, -43, true}, {200 * ms, -57, false}}, false, true},
+		{"a command straight after it", []part{{200 * ms, -20, true}, {200 * ms, -57, false}, {600 * ms, -16, true}}, true, true},
+		{"a command said more quietly", []part{{400 * ms, -57, true}, {600 * ms, -28, true}}, true, true},
+		// After a slam or a shout: more than 20 dB below the loudest of the pre-roll.
+		{"a command far below the loudest sound", []part{{400 * ms, -57, false}, {600 * ms, -40, true}}, true, true},
+		{"a short one of those, over within the window", []part{{400 * ms, -57, false}, {400 * ms, -40, true}, {200 * ms, -57, false}}, false, true},
+		{"someone starting as the window ends", []part{{960 * ms, -57, false}, {600 * ms, -14, true}}, false, false},
+		{"a noise the VAD does not call speech", []part{{400 * ms, -57, false}, {600 * ms, -14, false}}, false, false},
+		// Someone who waited for the reply, even when the decision is taken
+		// late (the check ran first).
+		{"speech after the window", []part{{1200 * ms, -57, false}, {1000 * ms, -14, true}}, false, false},
+	} {
+		follow := session.New("a", "n")
+		follow.StartContinuation()
+		for _, p := range c.heard {
+			feed(follow, p.d, p.db, p.speech)
+		}
+		if got := SpeechFollows(wake, follow, false); got != c.want {
+			t.Errorf("%s: SpeechFollows = %v, want %v", c.name, got, c.want)
+		}
+		if got := SpeechFollows(wake, follow, true); got != c.worded {
+			t.Errorf("%s, with words read after the wake word: SpeechFollows = %v, want %v", c.name, got, c.worded)
+		}
 	}
 }
 
