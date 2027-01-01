@@ -23,7 +23,7 @@ const sampleRate = 16000
 // The spotter fires after the wake word has ended (its right context), so
 // speech more than FollowSkip after the detection is new speech. The VAD alone
 // cannot tell: after a loud word it may go on reporting speech for most of a
-// second of silence, so what counts also has to be near the wake word's level.
+// second of silence, so the level counts too (SpeechFollows).
 // Speech starting later than about FollowWindow - FollowSkip - 0.25 s (the VAD's
 // minimum speech duration) is a person waiting for the reply.
 const (
@@ -34,8 +34,8 @@ const (
 	FollowWindow = 1000 * time.Millisecond
 	// FollowMinSpeech is how much speech after FollowSkip makes it one breath.
 	FollowMinSpeech = 100 * time.Millisecond
-	// FollowQuieterDB is how far below the wake word a command may be: the
-	// same person, in the same breath.
+	// FollowQuieterDB is how far below the wake word a command is expected to
+	// be at most: the same person, in the same breath.
 	FollowQuieterDB = 20.0
 )
 
@@ -52,26 +52,40 @@ func SecondsToSamples(s float64) int { return int(s * sampleRate) }
 
 // SpeechFollows reports whether follow, capturing since the detection, has
 // heard a command start right after the wake word, which wake holds: speech
-// between FollowSkip and FollowWindow after it, at most FollowQuieterDB quieter.
-// Speech later than that is someone who waited for the reply, however late the
-// decision is taken.
-func SpeechFollows(wake []float32, follow *session.Session) bool {
-	floor := loudest(wake) * math.Pow(10, -FollowQuieterDB/10)
+// between FollowSkip and FollowWindow after it. Speech later than that is
+// someone who waited for the reply, however late the decision is taken.
+//
+// Speech more than FollowQuieterDB below the wake word is the VAD letting go of
+// it, unless there is more to go by: it is still going on when the window ends,
+// or worded, that the second opinion read words after the wake phrase.
+func SpeechFollows(wake []float32, follow *session.Session, worded bool) bool {
+	skip, window, enough := Samples(FollowSkip), Samples(FollowWindow), Samples(FollowMinSpeech)
 	runs := follow.SpeechRuns() // before the audio, which then holds them all
+	spoken := 0
+	for _, run := range runs {
+		n := max(0, min(run[1], window)-max(run[0], skip))
+		if spoken += n; n >= enough && run[1] >= window {
+			return true
+		}
+	}
+	if worded || spoken < enough {
+		return spoken >= enough
+	}
+	floor := loudest(wake) * math.Pow(10, -FollowQuieterDB/10)
 	heard := follow.Snapshot()
-	heard = heard[:min(len(heard), Samples(FollowWindow))]
+	heard = heard[:min(len(heard), window)]
 	var level levelMeter
-	total := 0
+	loud := 0
 	for i, s := range heard {
-		loud := level.add(s) >= floor
+		above := level.add(s) >= floor
 		for len(runs) > 0 && runs[0][1] <= i {
 			runs = runs[1:]
 		}
-		if loud && i >= Samples(FollowSkip) && len(runs) > 0 && runs[0][0] <= i {
-			total++
+		if above && i >= skip && len(runs) > 0 && runs[0][0] <= i {
+			loud++
 		}
 	}
-	return total >= Samples(FollowMinSpeech)
+	return loud >= enough
 }
 
 // WaitFed blocks until follow has been fed n samples, ctx ends, or audio has

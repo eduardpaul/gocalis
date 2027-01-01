@@ -94,11 +94,13 @@ starts.
 
 With it, the node keeps capturing from the detection on. If the VAD hears at
 least 0.1 s of speech between 0.3 s and 1.0 s after the detection (the wake
-word's own tail is over by 0.3 s), at most 20 dB quieter than the wake word,
-the turn skips the reply, the chime and the capture delay and listens on until
-the speaker pauses. The level matters because Silero lets go of a loud word
+word's own tail is over by 0.3 s), the turn skips the reply, the chime and the
+capture delay and listens on until the speaker pauses. Speech more than 20 dB
+quieter than the wake word does not count, as Silero lets go of a loud word
 slowly: on a living room recording it went on calling speech 0.75 s of silence
-after "Ambrosio", which was then taken for a command. The ASR transcribes the
+after "Ambrosio", which was then taken for a command. It does count when it is
+still going on at 1.0 s, or when the second opinion read words after the wake
+phrase: then it is a quiet command. The ASR transcribes the
 pre-roll and the capture together, and the command is the text after the wake
 phrase: after its first good enough match, so "Alfred, llama a Alfredo" keeps
 "llama a Alfredo". Speech that starts later than 1.0 s counts as someone who

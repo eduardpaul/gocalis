@@ -165,7 +165,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	followed := false
 	if t.oneBreath && t.follow != nil {
 		wakeflow.WaitFed(wakeCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
-		followed = wakeflow.SpeechFollows(t.wakeAudio(), t.follow)
+		followed = wakeflow.SpeechFollows(t.wakeAudio(), t.follow, spotted != "")
 	}
 	if !followed {
 		dropFollow()

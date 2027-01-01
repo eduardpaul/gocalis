@@ -28,25 +28,34 @@ func TestSpeechFollows(t *testing.T) {
 		name  string
 		heard []part // from the detection on
 		want  bool
+		// worded is want when the second opinion read words after the wake word.
+		worded bool
 	}{
-		{"the wake word's own tail", []part{{200 * ms, -20, true}, {800 * ms, -57, false}}, false},
+		{"the wake word's own tail", []part{{200 * ms, -20, true}, {800 * ms, -57, false}}, false, false},
 		// Silero lets go of a loud word slowly: recorded on living_room, 2027-01-01.
-		{"silence the VAD still calls speech", []part{{560 * ms, -57, true}, {440 * ms, -57, false}}, false},
-		{"a breath", []part{{500 * ms, -57, false}, {300 * ms, -43, true}, {200 * ms, -57, false}}, false},
-		{"a command straight after it", []part{{200 * ms, -20, true}, {200 * ms, -57, false}, {600 * ms, -16, true}}, true},
-		{"a command said more quietly", []part{{400 * ms, -57, true}, {600 * ms, -28, true}}, true},
-		{"a noise the VAD does not call speech", []part{{400 * ms, -57, false}, {600 * ms, -14, false}}, false},
+		{"silence the VAD still calls speech", []part{{560 * ms, -57, true}, {440 * ms, -57, false}}, false, true},
+		{"a breath", []part{{500 * ms, -57, false}, {300 * ms, -43, true}, {200 * ms, -57, false}}, false, true},
+		{"a command straight after it", []part{{200 * ms, -20, true}, {200 * ms, -57, false}, {600 * ms, -16, true}}, true, true},
+		{"a command said more quietly", []part{{400 * ms, -57, true}, {600 * ms, -28, true}}, true, true},
+		// After a slam or a shout: more than 20 dB below the loudest of the pre-roll.
+		{"a command far below the loudest sound", []part{{400 * ms, -57, false}, {600 * ms, -40, true}}, true, true},
+		{"a short one of those, over within the window", []part{{400 * ms, -57, false}, {400 * ms, -40, true}, {200 * ms, -57, false}}, false, true},
+		{"someone starting as the window ends", []part{{960 * ms, -57, false}, {600 * ms, -14, true}}, false, false},
+		{"a noise the VAD does not call speech", []part{{400 * ms, -57, false}, {600 * ms, -14, false}}, false, false},
 		// Someone who waited for the reply, even when the decision is taken
 		// late (the check ran first).
-		{"speech after the window", []part{{1200 * ms, -57, false}, {1000 * ms, -14, true}}, false},
+		{"speech after the window", []part{{1200 * ms, -57, false}, {1000 * ms, -14, true}}, false, false},
 	} {
 		follow := session.New("a", "n")
 		follow.StartContinuation()
 		for _, p := range c.heard {
 			feed(follow, p.d, p.db, p.speech)
 		}
-		if got := SpeechFollows(wake, follow); got != c.want {
+		if got := SpeechFollows(wake, follow, false); got != c.want {
 			t.Errorf("%s: SpeechFollows = %v, want %v", c.name, got, c.want)
+		}
+		if got := SpeechFollows(wake, follow, true); got != c.worded {
+			t.Errorf("%s, with words read after the wake word: SpeechFollows = %v, want %v", c.name, got, c.worded)
 		}
 	}
 }

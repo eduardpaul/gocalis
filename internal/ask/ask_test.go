@@ -28,6 +28,7 @@ func (s testTTS) Close()                                                        
 type testASR struct {
 	samples []float32
 	err     error
+	during  func() // called while it transcribes
 }
 
 func (s *testASR) TranscribeSamples(ctx context.Context, samples []float32, _ int, _ ai.JobOptions) (string, error) {
@@ -35,6 +36,9 @@ func (s *testASR) TranscribeSamples(ctx context.Context, samples []float32, _ in
 		return "", err
 	}
 	s.samples = append([]float32(nil), samples...)
+	if s.during != nil {
+		s.during()
+	}
 	if s.err != nil {
 		return "", s.err
 	}

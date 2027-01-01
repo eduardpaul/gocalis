@@ -96,6 +96,13 @@ func TestContinuationChimesOnlyForACommand(t *testing.T) {
 				p.SetState(node.StateIdle)
 			}
 			asr.err = c.asrErr
+			asr.during = func() {
+				line.mu.Lock()
+				defer line.mu.Unlock()
+				if line.held {
+					t.Errorf("%s: kept out of the call while the recognizer works", name)
+				}
+			}
 			follow := session.New("wake", "test")
 			follow.StartContinuation()
 			b.Sessions().Add(follow)

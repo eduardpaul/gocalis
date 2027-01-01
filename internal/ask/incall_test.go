@@ -22,12 +22,18 @@ type fakeLine struct {
 	clips  [][]int16
 	seat   context.Context
 	played chan struct{} // receives after every clip
+	busy   bool          // something else uses the line, and goes on
 }
 
 func (l *fakeLine) Play(context.Context, []int16, int, bool) error { return nil }
 
 func (l *fakeLine) Hold(ctx context.Context) (brain.CallHold, error) {
 	l.mu.Lock()
+	if l.busy {
+		l.mu.Unlock()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	defer l.mu.Unlock()
 	l.held = true
 	l.holds++
@@ -226,5 +232,29 @@ func TestAskInCallContinuesACapture(t *testing.T) {
 	}
 	if p.GetState() != node.StateIntercom {
 		t.Fatalf("the ask changed the node's state to %s", p.GetState())
+	}
+}
+
+// A line still busy when the transcript is in does not hold up what was said:
+// the stop chime is given up.
+func TestAskInCallDoesNotWaitForABusyLine(t *testing.T) {
+	e, b, asr, _, _, line, _ := inCallRig(t)
+	asr.during = func() {
+		line.mu.Lock()
+		line.busy = true
+		line.mu.Unlock()
+	}
+	cont := session.New("wake", "test")
+	cont.StartContinuation()
+	b.Sessions().Add(cont)
+	b.Sessions().FeedPCM("test", []float32{0.3, 0.4}, true)
+	started := time.Now()
+	result := e.Run(context.Background(), Config{NodeID: "test", InCall: true, Continuation: cont, PostSpeechSilenceSeconds: 0.05,
+		Answered: func(string) bool { return true }})
+	if result.Status != "success" || result.Transcription == "" || len(line.clips) != 0 {
+		t.Fatalf("result = %+v, %d clips", result, len(line.clips))
+	}
+	if took := time.Since(started); took > chimeInCallWait+time.Second {
+		t.Fatalf("the command waited %s for the line", took)
 	}
 }
