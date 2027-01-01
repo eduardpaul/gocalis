@@ -232,7 +232,7 @@ func TestStopEndsAskAtAnyStage(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		if stopped, err := b.Stop(id, false); err != nil || len(stopped) != 1 {
+		if stopped, err := b.Stop(id, "", false); err != nil || len(stopped) != 1 {
 			t.Fatalf("Stop = %v, %v", stopped, err)
 		}
 		select {
@@ -258,7 +258,7 @@ func TestStopEndsAskWithTheCommandInHand(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer talk.End()
-	if stopped, _ := b.Stop("test", false); len(stopped) != 1 {
+	if stopped, _ := b.Stop("test", "", false); len(stopped) != 1 {
 		t.Fatal("nothing was stopped")
 	}
 	r := NewEngine(b, &testASR{}, nil, config.SpeakerIDConfig{}).Run(context.Background(),
@@ -284,7 +284,7 @@ func TestStopEndsAskWhileTheSpeakerIsVerified(t *testing.T) {
 	p := &brain.NodeHandle{Audio: &audionode.Stub{}}
 	b.RegisterNode("test", p)
 	defer b.UnregisterNode("test")
-	id := &stoppingSpeakerID{stop: func() { _, _ = b.Stop("test", false) }}
+	id := &stoppingSpeakerID{stop: func() { _, _ = b.Stop("test", "", false) }}
 	r := NewEngine(b, &testASR{}, id, config.SpeakerIDConfig{}).Run(context.Background(),
 		Config{NodeID: "test", RequireSpeakerID: true, Captured: make([]float32, 16000), Transcript: "abre la puerta"})
 	if r.Status != "stopped" || r.Transcription != "" || r.Speaker != "" {

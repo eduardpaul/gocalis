@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/intercom"
+	"gocalis/internal/playback"
 	"gocalis/internal/plugin"
 	"gocalis/internal/taskgroup"
 )
@@ -35,6 +37,7 @@ type Executor struct {
 	Publisher      EventPublisher
 	AskEngine      *ask.Engine
 	IntercomEngine *intercom.Engine
+	Playbacks      *playback.Manager
 	// Plugins is set by StartPlugins; nil when no plugin is configured.
 	Plugins *plugin.Manager
 
@@ -61,6 +64,7 @@ func NewExecutor(ctx context.Context, brain *brain.Brain, asr ai.Transcriber, sp
 		e.Publisher.Publish(Response{
 			StateKey:             intercomStateKey,
 			Event:                ev.Event,
+			RequestID:            ev.RequestID,
 			CallID:               ev.CallID,
 			NodeIDs:              ev.NodeIDs,
 			RemoteIDs:            ev.RemoteIDs,
@@ -74,6 +78,27 @@ func NewExecutor(ctx context.Context, brain *brain.Brain, asr ai.Transcriber, sp
 			RemainingSeconds:     ev.RemainingSeconds,
 		})
 	}, intercom.NewSpeexEchoCanceller)
+	e.Playbacks = playback.New(brain, func(ev playback.Event) {
+		r := Response{
+			StateKey:   playbacksStateKey,
+			Event:      ev.Name,
+			RequestID:  ev.RequestID,
+			PlaybackID: ev.PlaybackID,
+			Role:       string(ev.Role),
+			NodeIDs:    ev.NodeIDs,
+			Status:     ev.Status,
+			Reason:     ev.Reason,
+			Message:    ev.Message,
+		}
+		if len(ev.NodeIDs) == 1 {
+			r.NodeID = ev.NodeIDs[0]
+		}
+		log.Printf("[Executor] %s %s (%s on %s, request %q): %s %s %s\n", ev.Name, ev.PlaybackID, ev.Role, strings.Join(ev.NodeIDs, ", "), ev.RequestID, ev.Status, ev.Reason, ev.Message)
+		if ev.Name == "play_completed" {
+			r.PlayedSeconds = tenths(ev.Played)
+		}
+		e.Publisher.Publish(r)
+	})
 	return e
 }
 
@@ -152,7 +177,8 @@ var actions = map[string]action{
 	"asr":              {run: (*Executor).executeASR},
 	"speaker_id":       {run: (*Executor).executeSpeakerID},
 	"ask":              {run: (*Executor).executeAsk},
-	"play":             {run: (*Executor).executePlay},
+	"play":             {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executePlay(req) }},
+	"play_stop":        {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executePlayStop(req) }},
 	"intercom":         {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercom(req) }},
 	"intercom_leave":   {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomLeave(req) }},
 	"intercom_extend":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomExtend(req) }},
@@ -177,6 +203,11 @@ func Actions() []string {
 
 // Execute dispatches a request to the appropriate handler based on Action.
 func (e *Executor) Execute(ctx context.Context, req Request) {
+	if req.RequestID != "" {
+		own := *e
+		own.Publisher = named{e.Publisher, req.RequestID}
+		e = &own
+	}
 	if err := req.Validate(); err != nil {
 		e.publishError(req.NodeID, err.Error())
 		return
@@ -214,40 +245,91 @@ func (e *Executor) executeTTS(ctx context.Context, req Request) {
 	e.publishSpoken("tts_completed", req.NodeID, err)
 }
 
-// executePlay plays back a base64-encoded PCM16 WAV recording on a node,
-// following the same routing rules as TTS: node_id "all" broadcasts to every
-// node and Priority orders the node's turn.
-func (e *Executor) executePlay(ctx context.Context, req Request) {
-	if req.NodeID == "" {
-		e.publishError("", "missing 'node_id' parameter")
-		return
+// playback is the "play" as the playbacks take it.
+func (r Request) playback() (playback.Request, error) {
+	p := playback.Request{
+		RequestID: r.RequestID,
+		Role:      playback.Role(r.Role),
+		Max:       time.Duration(r.MaxSeconds * float64(time.Second)),
+		Volume:    100,
+		FadeIn:    time.Duration(r.FadeInSeconds * float64(time.Second)),
+		Priority:  r.Priority,
+		InCall:    r.callMode(),
 	}
-	if req.AudioWavBase64 == "" {
-		e.publishError(req.NodeID, "missing 'audio_wav_base64' parameter")
-		return
+	if p.Role == "" {
+		p.Role = playback.Announcement
 	}
+	if r.Volume != nil {
+		p.Volume = *r.Volume
+	}
+	if r.Loop != nil {
+		p.Loop = &playback.Loop{Pause: time.Duration(r.Loop.PauseSeconds * float64(time.Second))}
+	}
+	nodes := r.NodeIDs
+	if r.NodeID != "" {
+		nodes = append([]string{r.NodeID}, nodes...)
+	}
+	if len(nodes) == 0 {
+		return p, fmt.Errorf("play requires node_id or node_ids, and items")
+	}
+	for _, id := range nodes {
+		if id == "" || len(id) > 256 {
+			return p, fmt.Errorf("play: node_ids must be non-empty identifiers")
+		}
+		if !slices.Contains(p.NodeIDs, id) {
+			p.NodeIDs = append(p.NodeIDs, id)
+		}
+	}
+	if slices.Contains(nodes, "all") {
+		p.NodeIDs = nil
+	}
+	size := 0
+	for _, i := range r.Items {
+		size += len(i.AudioBase64)
+		data, err := base64.StdEncoding.DecodeString(i.AudioBase64)
+		if err != nil {
+			return p, fmt.Errorf("play: audio_base64 is not valid base64")
+		}
+		p.Items = append(p.Items, playback.Item{Audio: data, Text: i.Text})
+	}
+	if size > 8<<20 {
+		return p, fmt.Errorf("audio payload exceeds 8 MiB")
+	}
+	return p, nil
+}
 
-	raw, err := base64.StdEncoding.DecodeString(req.AudioWavBase64)
+// executePlay begins a playback, which tells of itself from then on.
+func (e *Executor) executePlay(req Request) {
+	play, err := req.playback()
+	if err == nil && e.Playbacks == nil {
+		err = errors.New("no playbacks")
+	}
+	if err == nil {
+		_, err = e.Playbacks.Start(play)
+	}
 	if err != nil {
-		e.publishError(req.NodeID, "invalid base64 audio: "+err.Error())
-		return
+		e.publishError(req.NodeID, err.Error())
 	}
+}
 
-	samples, sampleRate, err := audio.DecodeWAVPCM16(raw)
-	if err != nil {
-		e.publishError(req.NodeID, "invalid WAV audio: "+err.Error())
-		return
+// executePlayStop ends the playbacks that the request names, and answers as a stop
+// does. What was stopped completes on its own.
+func (e *Executor) executePlayStop(req Request) {
+	var stopped []playback.Info
+	if e.Playbacks != nil {
+		stopped = e.Playbacks.Stop(req.PlaybackID, req.RequestID)
 	}
-
-	if req.NodeID == "all" {
-		log.Printf("[Executor] Play recording on all nodes (%d samples @ %dHz)\n", len(samples), sampleRate)
-		err = e.Brain.PlaySamplesAll(ctx, samples, sampleRate, req.Priority, req.callMode())
-	} else {
-		log.Printf("[Executor] Play recording on node '%s' (%d samples @ %dHz)\n", req.NodeID, len(samples), sampleRate)
-		err = e.Brain.PlaySamples(ctx, req.NodeID, samples, sampleRate, req.Priority, req.callMode())
+	var nodes []string
+	for _, p := range stopped {
+		nodes = append(nodes, p.NodeIDs...)
 	}
+	e.stopped(req, len(stopped) > 0, nodes)
+}
 
-	e.publishSpoken("play_completed", req.NodeID, err)
+// stopped answers a "stop" or "play_stop".
+func (e *Executor) stopped(req Request, any bool, nodes []string) {
+	log.Printf("[Executor] %s '%s%s%s' (layer=%q, queued=%v): %v, on [%s]\n", req.Action, req.NodeID, req.ConversationID, req.PlaybackID, req.Layer, req.Queued, any, strings.Join(nodes, ", "))
+	e.Publisher.Publish(Response{Event: "stop_completed", NodeID: req.NodeID, NodeIDs: nodes, PlaybackID: req.PlaybackID, ConversationID: req.ConversationID, Status: "success", Stopped: &any})
 }
 
 // inlineASRPieceSeconds is the longest piece of an inline recording (asr with
@@ -341,15 +423,18 @@ func NodeEvent(event, nodeID string, settings brain.NodeSettings) Response {
 }
 
 // The retained states (see Response.StateKey): the intercom calls in
-// progress, and each node.
-const intercomStateKey = "intercom"
+// progress, the playbacks, and each node.
+const (
+	intercomStateKey  = "intercom"
+	playbacksStateKey = "playbacks"
+)
 
 // NodeStateKey is the key of a node's retained state.
 func NodeStateKey(nodeID string) string { return "node/" + nodeID }
 
 // StateKeys lists the retained states there are now.
 func (e *Executor) StateKeys() []string {
-	keys := []string{intercomStateKey}
+	keys := []string{intercomStateKey, playbacksStateKey}
 	if e.Brain != nil {
 		for _, id := range e.Brain.NodeIDs() {
 			keys = append(keys, NodeStateKey(id))
@@ -359,7 +444,8 @@ func (e *Executor) StateKeys() []string {
 }
 
 // State is the value of a retained state now: the calls in progress
-// ({"calls": [...]}) for "intercom", the node
+// ({"calls": [...]}) for "intercom", what plays or waits to
+// ({"playbacks": [...]}) for "playbacks", the node
 // (brain.NodeStatus) for "node/<id>". ok is false for a key there is no state for.
 func (e *Executor) State(key string) (value any, ok bool) {
 	if key == intercomStateKey {
@@ -369,6 +455,13 @@ func (e *Executor) State(key string) (value any, ok bool) {
 		}
 		return map[string]any{"calls": calls}, true
 	}
+	if key == playbacksStateKey {
+		list := []playback.Info{}
+		if e.Playbacks != nil {
+			list = e.Playbacks.List()
+		}
+		return map[string]any{"playbacks": list}, true
+	}
 	if id, isNode := strings.CutPrefix(key, "node/"); isNode && e.Brain != nil {
 		return e.Brain.NodeStatus(id)
 	}
@@ -376,8 +469,11 @@ func (e *Executor) State(key string) (value any, ok bool) {
 }
 
 // OfflineState is what a retained state is left as when gocalis goes away: no
-// calls, and no state at all (nil) for a node.
+// calls, no playbacks, and no state at all (nil) for a node.
 func (e *Executor) OfflineState(key string) any {
+	if key == playbacksStateKey {
+		return map[string]any{"playbacks": []playback.Info{}}
+	}
 	if key == intercomStateKey {
 		return map[string]any{"calls": []intercom.CallInfo{}}
 	}
@@ -422,22 +518,44 @@ func (e *Executor) executeSound(req Request) {
 	e.Publisher.Publish(Response{Event: "sound_state", NodeID: req.NodeID, Status: "success", Enabled: &on, Seconds: seconds})
 }
 
-// executeStop cuts short what a node, or with "all" every node, is saying or
-// asking, and answers with a "stop_completed" event that tells whether there was
-// anything to stop. What was stopped completes on its own.
+// executeStop cuts short what a node, or with "all" every node, sounds, or what the
+// wake word of a conversation was said over, and answers with a "stop_completed"
+// event that tells whether there was anything to stop. What was stopped completes
+// on its own.
 func (e *Executor) executeStop(req Request) {
 	if e.Brain == nil {
 		e.publishError(req.NodeID, "no nodes")
 		return
 	}
-	nodes, err := e.Brain.Stop(req.NodeID, req.Queued)
+	if req.ConversationID != "" {
+		nodeID, over, ok := e.Brain.SaidOver(req.ConversationID)
+		if !ok {
+			e.publishError(req.NodeID, fmt.Sprintf("unknown conversation %q", req.ConversationID))
+			return
+		}
+		// What is said the wake word has cut already; an alert and media go on
+		// under the conversation, if they have not ended meanwhile.
+		any := over != nil
+		if any && over.PlaybackID != "" && e.Playbacks != nil {
+			ended := e.Playbacks.Stop(over.PlaybackID, "")
+			any = len(ended) > 0 || over.Layer == "announcement"
+		} else if any && (over.Layer == "media" || over.Layer == "alert") {
+			nodes, _ := e.Brain.Stop(nodeID, over.Layer, false)
+			any = len(nodes) > 0
+		}
+		var nodes []string
+		if any {
+			nodes = []string{nodeID}
+		}
+		e.stopped(req, any, nodes)
+		return
+	}
+	nodes, err := e.Brain.Stop(req.NodeID, req.Layer, req.Queued)
 	if err != nil {
 		e.publishError(req.NodeID, err.Error())
 		return
 	}
-	log.Printf("[Executor] Stop '%s' (queued=%v): stopped on [%s]\n", req.NodeID, req.Queued, strings.Join(nodes, ", "))
-	stopped := len(nodes) > 0
-	e.Publisher.Publish(Response{Event: "stop_completed", NodeID: req.NodeID, NodeIDs: nodes, Status: "success", Stopped: &stopped})
+	e.stopped(req, len(nodes) > 0, nodes)
 }
 
 // executeConversationEnd ends a conversation for which no answer is coming. There
@@ -524,6 +642,7 @@ func (e *Executor) executeIntercom(req Request) {
 		WaitTimeout: time.Duration(req.WaitSeconds * float64(time.Second)),
 		WaitTone:    req.WaitTone,
 		Attended:    req.Attended,
+		RequestID:   req.RequestID,
 	}
 	log.Printf("[Executor] Intercom among [%s] (duration=%v, wait=%v, wait timeout=%v, wait tone=%v)\n", strings.Join(req.NodeIDs, ", "), opts.Duration, opts.Wait, opts.WaitTimeout, opts.WaitTone)
 	if err := e.IntercomEngine.Connect(req.NodeIDs, opts); err != nil {
@@ -589,16 +708,21 @@ func (e *Executor) publishError(nodeID string, message string) {
 	})
 }
 
-// publishSpoken reports how a tts or play came out: event when it was played, or
-// stopped, and otherwise the error.
+// tenths is d in seconds, to one decimal.
+func tenths(d time.Duration) *float64 {
+	seconds := math.Round(d.Seconds()*10) / 10
+	return &seconds
+}
+
+// publishSpoken reports how a tts came out: event when it was said, or stopped, and
+// otherwise the error.
 func (e *Executor) publishSpoken(event, nodeID string, err error) {
 	resp := Response{Event: event, NodeID: nodeID, Status: "success"}
 	var stopped *brain.StoppedError
 	switch {
 	case errors.As(err, &stopped):
 		log.Printf("[Executor] %s (node: %s): %v\n", event, nodeID, err)
-		played := math.Round(stopped.Played.Seconds()*10) / 10
-		resp.Status, resp.PlayedSeconds = "stopped", &played
+		resp.Status, resp.PlayedSeconds = "stopped", tenths(stopped.Played)
 	case err != nil:
 		e.publishFailure(nodeID, err)
 		return
@@ -606,7 +730,7 @@ func (e *Executor) publishSpoken(event, nodeID string, err error) {
 	e.Publisher.Publish(resp)
 }
 
-// publishFailure reports why a tts or play did not happen. On a node somebody
+// publishFailure reports why a tts did not happen. On a node somebody
 // has to answer the error also says, in reason, that nobody did ("unanswered")
 // or that they left before it was through ("hung_up").
 func (e *Executor) publishFailure(nodeID string, err error) {
@@ -704,7 +828,7 @@ func (r Request) Validate() error {
 	if len(r.Text) > ai.MaxTextBytes {
 		return fmt.Errorf("text exceeds %d bytes", ai.MaxTextBytes)
 	}
-	if len(r.ContextID) > 256 || len(r.ConversationID) > 256 || len(r.NodeID) > 256 || len(r.AudioFile) > 4096 {
+	if len(r.ContextID) > 256 || len(r.ConversationID) > 256 || len(r.RequestID) > 256 || len(r.PlaybackID) > 256 || len(r.NodeID) > 256 || len(r.AudioFile) > 4096 {
 		return fmt.Errorf("request identifier or path is too long")
 	}
 	if r.OutputFormat != "" && r.OutputFormat != "text" && r.OutputFormat != "audio" && r.OutputFormat != "both" {
@@ -725,11 +849,14 @@ func (r Request) Validate() error {
 			return fmt.Errorf("tts requires node_id and text")
 		}
 	case "play":
-		if r.NodeID == "" || r.AudioWavBase64 == "" {
-			return fmt.Errorf("play requires node_id and audio_wav_base64")
+		play, err := r.playback()
+		if err != nil {
+			return err
 		}
-		if len(r.AudioWavBase64) > 8<<20 {
-			return fmt.Errorf("audio payload exceeds 8 MiB")
+		return play.Validate()
+	case "play_stop":
+		if r.PlaybackID == "" && r.RequestID == "" {
+			return fmt.Errorf("play_stop requires playback_id or request_id")
 		}
 	case "asr":
 		if (r.AudioFile == "") == (r.AudioBase64 == "") {
@@ -781,8 +908,11 @@ func (r Request) Validate() error {
 			return fmt.Errorf("conversation_end requires conversation_id")
 		}
 	case "stop":
-		if r.NodeID == "" {
-			return fmt.Errorf("stop requires node_id")
+		if r.NodeID == "" && r.ConversationID == "" {
+			return fmt.Errorf("stop requires node_id or conversation_id")
+		}
+		if !brain.IsLayer(r.Layer) {
+			return fmt.Errorf("stop: no layer %q", r.Layer)
 		}
 	case "sound":
 		if r.NodeID == "" || r.Enabled == nil {

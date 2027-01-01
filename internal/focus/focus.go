@@ -319,43 +319,47 @@ func (f *Focus) Waiting() int {
 	return len(f.waiting)
 }
 
-// Stop ends the grants whose use is one that which picks, with ErrStopped, and
-// with queued the claims that wait for such a one. It tells whether there was
-// any.
-func (f *Focus) Stop(which func(Use) bool, queued bool) bool {
+// Stop ends the grants that are used for one of these, with ErrStopped. It tells
+// whether there was any.
+func (f *Focus) Stop(uses ...Use) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	stopped := false
 	for _, g := range f.held {
-		if which(g.use) && g.ctx.Err() == nil {
+		if slices.Contains(uses, g.use) && g.ctx.Err() == nil {
 			g.end(ErrStopped)
 			stopped = true
 		}
 	}
-	if !queued {
-		return stopped
-	}
-	for _, w := range slices.Clone(f.waiting) {
-		if which(w.Use) {
-			f.drop(w)
-			w.result <- result{err: ErrStopped}
-			stopped = true
-		}
-	}
-	for e := range f.expected {
-		if which(e.use) {
-			delete(f.expected, e)
-			e.dropped()
-			stopped = true
-		}
-	}
-	f.settle()
 	return stopped
 }
 
+// Drop is Stop for the claims for one of these that wait, and those that are
+// expected.
+func (f *Focus) Drop(uses ...Use) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dropped := false
+	for _, w := range slices.Clone(f.waiting) {
+		if slices.Contains(uses, w.Use) {
+			f.drop(w)
+			w.result <- result{err: ErrStopped}
+			dropped = true
+		}
+	}
+	for e := range f.expected {
+		if slices.Contains(uses, e.use) {
+			delete(f.expected, e)
+			e.dropped()
+			dropped = true
+		}
+	}
+	f.settle()
+	return dropped
+}
+
 // Expected is a claim that is still to come, while its sound is made: a
-// broadcast claims its nodes only once it has it. A Stop of what waits drops it
-// too.
+// broadcast claims its nodes only once it has it. A Drop drops it too.
 type Expected struct {
 	f       *Focus
 	use     Use

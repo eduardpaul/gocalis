@@ -137,7 +137,7 @@ func TestStopEndsTheWholeAnswer(t *testing.T) {
 			go func() { said <- b.Answer(context.Background(), c.ID, "room", "a sentence", 0, CallReject) }()
 		}
 		time.Sleep(300 * time.Millisecond)
-		if stopped, _ := b.Stop("room", false); len(stopped) != 1 {
+		if stopped, _ := b.Stop("room", "", false); len(stopped) != 1 {
 			t.Fatal("nothing was stopped")
 		}
 		for range 2 {

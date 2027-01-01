@@ -386,7 +386,7 @@ func TestWakeTurnStoppedWhileItWaitsForTheNode(t *testing.T) {
 		for h.Focus.Waiting() == 0 {
 			time.Sleep(time.Millisecond)
 		}
-		h.Focus.Stop(func(u focus.Use) bool { return u == focus.Woken }, true)
+		h.Focus.Drop(focus.Woken)
 	}()
 	turn.run(context.Background())
 	if got := events.names(); !slices.Equal(got, []string{"wake"}) || len(asker.calls) != 0 {

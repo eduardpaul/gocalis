@@ -418,12 +418,16 @@ func TestRetainedStates(t *testing.T) {
 	b := brain.New(nil)
 	wakeNode(b, "living_room", true)
 	e := &Executor{Brain: b, Publisher: &recorder{}}
-	if keys := e.StateKeys(); !slices.Equal(keys, []string{"intercom", "node/living_room"}) {
+	if keys := e.StateKeys(); !slices.Equal(keys, []string{"intercom", "playbacks", "node/living_room"}) {
 		t.Fatalf("state keys %v", keys)
 	}
 	calls, ok := e.State("intercom")
 	if data, _ := json.Marshal(calls); !ok || string(data) != `{"calls":[]}` {
 		t.Fatalf("intercom state %s", data)
+	}
+	plays, ok := e.State("playbacks")
+	if data, _ := json.Marshal(plays); !ok || string(data) != `{"playbacks":[]}` {
+		t.Fatalf("playbacks state %s", data)
 	}
 	node, ok := e.State("node/living_room")
 	if data, _ := json.Marshal(node); !ok || string(data) != `{"node_id":"living_room","settings":{"wake":true},"ready":true,"roles":["announcement","alert"]}` {

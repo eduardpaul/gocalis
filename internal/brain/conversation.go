@@ -66,6 +66,7 @@ type Conversation struct {
 type exchange struct {
 	h    *NodeHandle
 	lead chan struct{} // holds one while somebody leads
+	over *Over         // Conversation.Over, set before anybody else has it
 
 	// The rest is guarded by h.talk.mu.
 	state    ConversationState
@@ -151,6 +152,7 @@ func (b *Brain) Detect(h *NodeHandle, inCall, shown bool) *Conversation {
 	c := b.newConversation(h)
 	if !inCall {
 		c.Over = h.sounding()
+		c.over = c.Over
 		c.heard = h.Focus.Try(context.Background(), focus.Claim{Use: focus.Heard})
 	}
 	h.talk.mu.Lock()
@@ -247,7 +249,7 @@ func (x *exchange) settled() {
 func (b *Brain) Ask(ctx context.Context, nodeID, id string, priority int, inCall bool) (*Conversation, error) {
 	h := b.GetNodeHandle(nodeID)
 	if h == nil {
-		return nil, fmt.Errorf("node '%s' not registered", nodeID)
+		return nil, notRegistered(nodeID)
 	}
 	var c *Conversation
 	if x := b.exchange(id, h); x != nil {
@@ -456,6 +458,18 @@ func (b *Brain) EndConversation(id string) bool {
 	x := b.conversations.all[id]
 	b.conversations.mu.Unlock()
 	return x != nil && x.endIf(id, func() bool { return x.state != over })
+}
+
+// SaidOver tells at which node the conversation with the id was begun, and over what
+// (Conversation.Over). ok is false when there is no such conversation (any more).
+func (b *Brain) SaidOver(id string) (nodeID string, sounding *Over, ok bool) {
+	b.conversations.mu.Lock()
+	defer b.conversations.mu.Unlock()
+	x := b.conversations.all[id]
+	if x == nil {
+		return "", nil, false
+	}
+	return x.h.ID, x.over, true
 }
 
 // Answer says a text in the conversation with the id. Where that is unknown, or

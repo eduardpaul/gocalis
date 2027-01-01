@@ -12,7 +12,12 @@ import (
 
 // Request defines the structure of incoming commands from any transport.
 type Request struct {
-	Action    string `json:"action"` // one of Actions(): "tts", "asr", "speaker_id", "ask", "play", "intercom", "intercom_leave", "intercom_extend", "intercom_stop", "plugin", "set", "sound"
+	Action string `json:"action"` // one of Actions()
+	// RequestID is the client's own name for the request. Every event that comes of
+	// it repeats it: also those of a call that an "intercom" began, and not those of
+	// a plugin. In "play_stop" it names the playback to stop, by the "play" that
+	// began it.
+	RequestID string `json:"request_id,omitempty"`
 	NodeID    string `json:"node_id"`
 	Text      string `json:"text,omitempty"`       // For TTS
 	AudioFile string `json:"audio_file,omitempty"` // For ASR and Speaker ID
@@ -37,10 +42,26 @@ type Request struct {
 	Enabled *bool   `json:"enabled,omitempty"`
 	Seconds float64 `json:"seconds,omitempty"`
 
-	// AudioWavBase64 carries a base64-encoded PCM16 WAV recording to play back on
-	// a node (action == "play"). It follows the same routing rules as TTS: a
-	// node_id of "all" broadcasts to every node, and Priority orders the turn.
-	AudioWavBase64 string `json:"audio_wav_base64,omitempty"`
+	// Play has the Items heard one after the other (action == "play") on NodeID,
+	// on NodeIDs, or with "all" on every node that is always there, at Priority
+	// among what waits for a node.
+	//
+	// Role is "announcement" (the default), which is said in its turn, or "alert",
+	// what somebody has to react to: it sounds at once, under what is said, and is
+	// silent while somebody speaks to the node. An alert can be repeated with Loop.
+	// MaxSeconds ends the playback so long after its first sound (0: when it is
+	// over, and a loop after 600). Volume is in percent of full (the default), to
+	// which it rises over FadeInSeconds.
+	//
+	// It is answered with "play_waiting", "play_started" and "play_completed"
+	// events. "play_stop" ends the playback that PlaybackID, or RequestID, names.
+	Items         []PlayItem `json:"items,omitempty"`
+	Role          string     `json:"role,omitempty"`
+	Loop          *PlayLoop  `json:"loop,omitempty"`
+	MaxSeconds    float64    `json:"max_seconds,omitempty"`
+	Volume        *int       `json:"volume,omitempty"`
+	FadeInSeconds float64    `json:"fade_in_seconds,omitempty"`
+	PlaybackID    string     `json:"playback_id,omitempty"`
 
 	// CallMode says what "tts", "play" and "ask" do when the node is in an
 	// intercom call, where the call owns the node. Omitted, the request fails
@@ -99,8 +120,14 @@ type Request struct {
 	// a rule (intercom.unattended): where the call was asked for by voice.
 	Attended []string `json:"attended,omitempty"`
 
-	// Queued has "stop" also drop what waits for the node.
-	Queued bool `json:"queued,omitempty"`
+	// "stop" ends what NodeID, or with "all" every node, sounds: the topmost of
+	// "conversation", "alert", "announcement" and "media", or the Layer of these
+	// that is named, or "all" of them. Queued has it also drop what waits for the
+	// node. With ConversationID it ends instead what the wake word of that
+	// conversation was said over ("over" in "wake"), which is what a person means
+	// by it. A call is never ended by it.
+	Layer  string `json:"layer,omitempty"`
+	Queued bool   `json:"queued,omitempty"`
 
 	// Plugin fields. action == "plugin" sends Command to the plugin whose id
 	// (from the configuration) is Plugin. NodeID is the node the command is
@@ -111,11 +138,32 @@ type Request struct {
 	Args    json.RawMessage `json:"args,omitempty"`
 }
 
+// PlayItem is one part of what a "play" has heard: a recording or a text.
+type PlayItem struct {
+	AudioBase64 string `json:"audio_base64,omitempty"` // a WAV (PCM16) or Ogg Opus file
+	Text        string `json:"text,omitempty"`
+}
+
+// PlayLoop has the items of a "play" heard again and again.
+type PlayLoop struct {
+	PauseSeconds float64 `json:"pause_seconds,omitempty"` // silence in between
+}
+
 // Response defines the structure of outgoing events and command responses.
 type Response struct {
 	Event     string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "node_ready", "node_gone", "node_state", "settings_changed", "sound", "sound_state", "stop_completed", "error"
 	NodeID    string `json:"node_id"`
 	ContextID string `json:"context_id,omitempty"` // the request's context_id (asr)
+	RequestID string `json:"request_id,omitempty"` // the request's
+
+	// PlaybackID and Role are of a playback, on the "play_…" events. NodeIDs is
+	// where it is heard, or ["all"]. "play_completed" tells in Status how it ended:
+	// "success", "stopped", "expired" (max_seconds), "unavailable", "refused" or
+	// "error"; in Reason why: "not_ready" (no such node, or not up), "unanswered",
+	// "hung_up" or "call" (the node is in an intercom call, or was taken by one);
+	// and in PlayedSeconds about how much was heard.
+	PlaybackID string `json:"playback_id,omitempty"`
+	Role       string `json:"role,omitempty"`
 
 	// Settings is the node's settings now, on "node_ready" (the node is up
 	// and takes commands), "settings_changed" (the answer to "set") and
@@ -139,7 +187,7 @@ type Response struct {
 	// Whoever raises the event sets it; transports do not go by event names.
 	StateKey string `json:"-"`
 
-	Status         string `json:"status,omitempty"`           // "success", "error"; "stopped" for a tts, play or ask the "stop" command cut short
+	Status         string `json:"status,omitempty"`           // "success", "error"; "stopped" for a tts or ask the "stop" command cut short
 	Text           string `json:"text,omitempty"`             // For ASR result
 	AudioWavBase64 string `json:"audio_wav_base64,omitempty"` // base64 PCM16 WAV recording
 	Speaker        string `json:"speaker,omitempty"`          // For Speaker ID result
@@ -162,7 +210,7 @@ type Response struct {
 
 	// Stopped answers the "stop" command ("stop_completed"): whether there was
 	// anything to stop, NodeIDs being where. PlayedSeconds is, on a "stopped"
-	// tts or play, about how much of it was heard.
+	// tts, about how much of it was heard.
 	Stopped       *bool    `json:"stopped,omitempty"`
 	PlayedSeconds *float64 `json:"played_seconds,omitempty"`
 
@@ -191,7 +239,7 @@ type Response struct {
 	// it gives up. Every call that waits is announced with "intercom_ringing"
 	// when it is created, RingingIDs empty when it rings nobody.
 	//
-	// Reason is also set on the "error" that answers a tts or play for a node
+	// Reason is also set on the "error" that answers a tts for a node
 	// somebody has to answer: "unanswered" when nobody did, "hung_up" when they
 	// left before it was through. An ask reports the same two as its Status.
 	//
@@ -252,4 +300,17 @@ func (m *MultiPublisher) Publish(event Response) {
 	for _, p := range publishers {
 		p.Publish(event)
 	}
+}
+
+// named is a publisher of the events that come of one request.
+type named struct {
+	EventPublisher
+	requestID string
+}
+
+func (n named) Publish(event Response) {
+	if event.RequestID == "" {
+		event.RequestID = n.requestID
+	}
+	n.EventPublisher.Publish(event)
 }

@@ -158,7 +158,7 @@ func TestABroadcastDoesNotRing(t *testing.T) {
 	if err := b.SpeakAll(context.Background(), "dinner is ready", 0, CallReject); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.PlaySamplesAll(context.Background(), []int16{1, 2, 3}, 16000, 0, CallReject); err != nil {
+	if err := playAll(b, []int16{1, 2, 3}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(speaker.Played) != 2 {

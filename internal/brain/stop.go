@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -23,13 +24,37 @@ func (e *StoppedError) Error() string {
 
 func (e *StoppedError) Unwrap() error { return focus.ErrStopped }
 
-// Stop cuts short what a node is doing, or with nodeID "all" what every node
-// is: a speak, a play or an ask, also while its node connects or rings. With
-// queued the turns waiting for the node go too; otherwise the next of them
-// follows. An intercom call, and what is said inside one, is not touched. It
-// returns the nodes there was something to stop on. A node that is idle, or not
-// up, is not an error; one gocalis does not have is.
-func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
+type layer struct {
+	name string
+	uses []focus.Use
+}
+
+// layers are what a node can sound, the topmost first: what a stop ends by name.
+// What waits for its answer, or is over unless something follows, is silent
+// already.
+var layers = []layer{
+	{"conversation", []focus.Use{focus.Asked, focus.Woken, focus.Listening, focus.Replying}},
+	{"alert", []focus.Use{focus.Alert}},
+	{"announcement", []focus.Use{focus.Announcement, focus.Clip}},
+	{"media", []focus.Use{focus.Media}},
+}
+
+// EveryLayer stops all of them.
+const EveryLayer = "all"
+
+// IsLayer tells whether Stop knows the layer.
+func IsLayer(name string) bool {
+	return name == "" || name == EveryLayer || slices.ContainsFunc(layers, func(l layer) bool { return l.name == name })
+}
+
+// Stop cuts short what a node sounds, or with nodeID "all" what every node does:
+// the layer, every one with EveryLayer, and without one the topmost there is. Also
+// while its node connects or rings. With queued what waits for the node in such a
+// layer goes too, without a layer all of it; otherwise the next of it follows. An
+// intercom call, and what is said inside one, is not touched. It returns the nodes
+// there was something to stop on. A node that is idle, or not up, is not an error;
+// one gocalis does not have is.
+func (b *Brain) Stop(nodeID, layer string, queued bool) ([]string, error) {
 	var handles []*NodeHandle
 	if nodeID == "all" {
 		b.nodesMutex.RLock()
@@ -44,7 +69,7 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	}
 	var stopped []string
 	for _, h := range handles {
-		if h.Focus.Stop(stoppable, queued) {
+		if h.stop(layer, queued) {
 			stopped = append(stopped, h.ID)
 		}
 	}
@@ -52,9 +77,28 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	return stopped, nil
 }
 
-// stoppable tells whether a use is one that Stop ends.
-func stoppable(u focus.Use) bool {
-	return u == focus.Announcement || u == focus.Clip || u == focus.Alert || u == focus.Asked || u == focus.Woken || u == focus.Listening || u == focus.Replying
+func (h *NodeHandle) stop(layer string, queued bool) bool {
+	stopped := false
+	// What waits goes first, or it would be let in by what is stopped.
+	if queued {
+		for _, l := range layers {
+			if layer == "" || layer == EveryLayer || layer == l.name {
+				stopped = h.Focus.Drop(l.uses...) || stopped
+			}
+		}
+	}
+	for _, l := range layers {
+		if layer != "" && layer != EveryLayer && layer != l.name {
+			continue
+		}
+		if h.Focus.Stop(l.uses...) {
+			stopped = true
+			if layer == "" {
+				break
+			}
+		}
+	}
+	return stopped
 }
 
 // Speaking tells whether the node says a text that the wake word may cut: not a clip, a question or an

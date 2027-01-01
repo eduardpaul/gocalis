@@ -113,6 +113,7 @@ func (r *Remote) Left() <-chan struct{} { return r.left }
 type Event struct {
 	Event            string   // "intercom_ringing" | "intercom_started" | "intercom_joined" | "intercom_left" | "intercom_extended" | "intercom_ended"
 	CallID           string   // the call's id, unique for the life of the engine ("call-1", ...)
+	RequestID        string   // the client's own name for the request that began the call
 	ParticipantID    string   // who is rung to join a running call, joined or left (a node id or a remote id); on "intercom_started", who started a call that waited for an answer
 	NodeIDs          []string // nodes in the call after the event, in join order, including those still being rung
 	RemoteIDs        []string // remotes in the call after the event, in join order
@@ -171,12 +172,13 @@ type Engine struct {
 // call is one conference. Its fields are guarded by Engine.mu, and its methods
 // expect it held unless they say otherwise.
 type call struct {
-	e       *Engine
-	id      string
-	seq     int
-	started time.Time
-	mix     *mixer
-	over    chan struct{} // closed when the call has to end
+	requestID string // CallOptions.RequestID
+	e         *Engine
+	id        string
+	seq       int
+	started   time.Time
+	mix       *mixer
+	over      chan struct{} // closed when the call has to end
 
 	nodes    []*nodeMember // in join order
 	remotes  []*Remote     // in join order
@@ -270,6 +272,10 @@ func (e *Engine) Shutdown() { e.baseCancel() }
 
 // CallOptions is how a call asked for with Connect is to be.
 type CallOptions struct {
+	// RequestID is the client's own name for the request. The events of a new call
+	// carry it.
+	RequestID string
+
 	// Duration is how long the call lasts from now at least; when <= 0 the
 	// configured default is used.
 	Duration time.Duration
@@ -389,6 +395,7 @@ func (e *Engine) Connect(nodes []string, opts CallOptions) error {
 	}
 	if c == nil {
 		c = e.newCall(opts.Duration)
+		c.requestID = opts.RequestID
 		c.wait = opts.Wait
 		c.waitFor = opts.WaitTimeout
 		if c.waitFor <= 0 && opts.Wait {
@@ -879,7 +886,7 @@ func (c *call) addRemote(r *Remote) {
 
 // event builds a lifecycle event from the call as it is now.
 func (c *call) event(name, participant string) Event {
-	ev := Event{Event: name, CallID: c.id, ParticipantID: participant, Status: "success"}
+	ev := Event{Event: name, CallID: c.id, RequestID: c.requestID, ParticipantID: participant, Status: "success"}
 	for _, m := range c.nodes {
 		ev.NodeIDs = append(ev.NodeIDs, m.id)
 	}

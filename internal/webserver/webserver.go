@@ -23,6 +23,7 @@ import (
 	"gocalis/internal/audio"
 	"gocalis/internal/brain"
 	"gocalis/internal/httpsec"
+	"gocalis/internal/playback"
 	"gocalis/internal/plugin"
 	"gocalis/internal/protocol"
 	"gocalis/internal/taskgroup"
@@ -123,6 +124,7 @@ func (s *Server) Start() error {
 	// without embedding credentials; control endpoints require the auth token.
 	mux.HandleFunc("/api/status", s.withCORS(s.handleStatus))
 	mux.HandleFunc("/api/nodes", s.withCORS(s.handleNodes))
+	mux.HandleFunc("/api/playbacks", s.withCORS(s.auth.Require(httpsec.ScopeAll, s.handlePlaybacks)))
 	mux.HandleFunc("/api/plugins", s.withCORS(s.auth.Require(httpsec.ScopeAll, s.handlePlugins)))
 	// Clients with the intercom scope may run its actions; handleExecute checks.
 	mux.HandleFunc("/api/execute", s.withCORS(s.auth.Require(httpsec.ScopeIntercom, s.handleExecute)))
@@ -237,6 +239,19 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, s.brain.ListNodes())
 }
 
+// handlePlaybacks lists what plays or waits to.
+func (s *Server) handlePlaybacks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	list := []playback.Info{}
+	if s.executor != nil && s.executor.Playbacks != nil {
+		list = s.executor.Playbacks.List()
+	}
+	s.writeJSON(w, list)
+}
+
 // handlePlugins lists the configured plugins and whether each can take
 // commands right now.
 func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
@@ -329,6 +344,8 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		Event:  req.Action + "_accepted",
 		NodeID: req.NodeID,
 		Status: "accepted",
+
+		RequestID: req.RequestID,
 	})
 }
 
@@ -428,6 +445,8 @@ func (s *Server) handleSynthesize(w http.ResponseWriter, r *http.Request) {
 
 // AskResponse is the result returned to the Node-RED gocalis-ask node.
 type AskResponse struct {
+	RequestID      string `json:"request_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"` // for the answer to what was said
 	ContextID      string `json:"context_id"`
 	NodeID         string `json:"node_id"`
 	Status         string `json:"status"`
@@ -465,6 +484,8 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSON(w, AskResponse{
+		RequestID:      req.RequestID,
+		ConversationID: result.ConversationID,
 		ContextID:      req.ContextID,
 		NodeID:         req.NodeID,
 		Status:         result.Status,

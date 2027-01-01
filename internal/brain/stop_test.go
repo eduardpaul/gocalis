@@ -75,6 +75,12 @@ func play(b *Brain, id string, value int16, seconds float64) <-chan error {
 	return done
 }
 
+// playAll plays a clip on every node a broadcast reaches.
+func playAll(b *Brain, pcm []int16, priority int) error {
+	return b.PlayOn(context.Background(), nil, focus.Claim{Use: focus.Clip, Priority: priority}, CallReject,
+		func(context.Context) (Sound, error) { return Sound{PCM: pcm, Rate: 16000}, nil }, func() {})
+}
+
 func waiting(h *NodeHandle) int {
 	return h.Focus.Waiting()
 }
@@ -113,7 +119,7 @@ func TestStopCutsTheTurnAndLeavesTheQueue(t *testing.T) {
 	eventually(t, "the second waits", func() bool { return waiting(h) == 1 })
 	time.Sleep(100 * time.Millisecond)
 
-	stopped, err := b.Stop("kitchen", false)
+	stopped, err := b.Stop("kitchen", "", false)
 	if err != nil || !slices.Equal(stopped, []string{"kitchen"}) {
 		t.Fatalf("Stop = %v, %v", stopped, err)
 	}
@@ -136,7 +142,7 @@ func TestStopWithTheQueue(t *testing.T) {
 	eventually(t, "the first clip plays", func() bool { return len(s.played()) == 1 })
 	second := play(b, "kitchen", 2, 10)
 	eventually(t, "the second waits", func() bool { return waiting(h) == 1 })
-	if stopped, err := b.Stop("kitchen", true); err != nil || len(stopped) != 1 {
+	if stopped, err := b.Stop("kitchen", "", true); err != nil || len(stopped) != 1 {
 		t.Fatalf("Stop = %v, %v", stopped, err)
 	}
 	wantStopped(t, first, 0, 3*time.Second)
@@ -151,11 +157,11 @@ func TestStopOfAnIdleOrUnknownNode(t *testing.T) {
 	registerSpeaker(t, b, "kitchen")
 	b.Declare("garage", false) // configured, not up
 	for _, id := range []string{"kitchen", "garage", "all"} {
-		if stopped, err := b.Stop(id, true); err != nil || len(stopped) != 0 {
+		if stopped, err := b.Stop(id, "", true); err != nil || len(stopped) != 0 {
 			t.Errorf("Stop(%s) = %v, %v; want nothing stopped", id, stopped, err)
 		}
 	}
-	if _, err := b.Stop("nowhere", false); err == nil {
+	if _, err := b.Stop("nowhere", "", false); err == nil {
 		t.Error("an unknown node was stopped")
 	}
 }
@@ -168,7 +174,7 @@ func TestStopLeavesAnIntercomCallAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer call.Release()
-	if stopped, err := b.Stop("door", true); err != nil || len(stopped) != 0 || call.Context().Err() != nil {
+	if stopped, err := b.Stop("door", "", true); err != nil || len(stopped) != 0 || call.Context().Err() != nil {
 		t.Fatalf("Stop in a call = %v, %v; call %v", stopped, err, call.Context().Err())
 	}
 }
@@ -180,7 +186,7 @@ func TestStopWhileItRings(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- b.Speak(context.Background(), "phone", "hello", 0, CallReject) }()
 	eventually(t, "the phone rings", phone.Ringing)
-	if stopped, _ := b.Stop("phone", false); len(stopped) != 1 {
+	if stopped, _ := b.Stop("phone", "", false); len(stopped) != 1 {
 		t.Fatal("nothing was stopped")
 	}
 	wantStopped(t, done, 0, 0)
@@ -196,12 +202,12 @@ func TestStopOneNodeOfABroadcast(t *testing.T) {
 	hall, _ := registerSpeaker(t, b, "hall")
 	broadcast := func(times int) <-chan error {
 		done := make(chan error, 1)
-		go func() { done <- b.PlaySamplesAll(context.Background(), clip(1, 0.5), 16000, 10, CallReject) }()
+		go func() { done <- playAll(b, clip(1, 0.5), 10) }()
 		eventually(t, "both play", func() bool { return len(kitchen.played()) == times && len(hall.played()) == times })
 		return done
 	}
 	done := broadcast(1)
-	if stopped, _ := b.Stop("kitchen", false); !slices.Equal(stopped, []string{"kitchen"}) {
+	if stopped, _ := b.Stop("kitchen", "", false); !slices.Equal(stopped, []string{"kitchen"}) {
 		t.Fatalf("stopped %v", stopped)
 	}
 	select {
@@ -214,7 +220,7 @@ func TestStopOneNodeOfABroadcast(t *testing.T) {
 	}
 
 	done = broadcast(2)
-	if stopped, _ := b.Stop("all", false); !slices.Equal(stopped, []string{"hall", "kitchen"}) {
+	if stopped, _ := b.Stop("all", "", false); !slices.Equal(stopped, []string{"hall", "kitchen"}) {
 		t.Fatalf("stopped %v", stopped)
 	}
 	wantStopped(t, done, time.Nanosecond, 3*time.Second)
@@ -242,10 +248,10 @@ func TestStopABroadcastBeingSynthesized(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- b.SpeakAll(context.Background(), "hello", 10, CallReject) }()
 	<-tts.started
-	if stopped, _ := b.Stop("kitchen", false); len(stopped) != 0 {
+	if stopped, _ := b.Stop("kitchen", "", false); len(stopped) != 0 {
 		t.Fatalf("stopped %v, want what waits left", stopped)
 	}
-	if stopped, _ := b.Stop("kitchen", true); len(stopped) != 1 {
+	if stopped, _ := b.Stop("kitchen", "", true); len(stopped) != 1 {
 		t.Fatal("nothing was stopped")
 	}
 	close(tts.goOn)
@@ -278,12 +284,12 @@ func TestStopEndsTheSynthesisOfADroppedBroadcast(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- b.SpeakAll(context.Background(), "hello", 10, CallReject) }()
 	<-tts.started
-	_, _ = b.Stop("kitchen", true)
+	_, _ = b.Stop("kitchen", "", true)
 	select {
 	case err := <-done:
 		t.Fatalf("dropped in the kitchen alone, it ended: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	_, _ = b.Stop("all", true)
+	_, _ = b.Stop("all", "", true)
 	wantStopped(t, done, 0, 0)
 }

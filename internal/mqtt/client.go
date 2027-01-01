@@ -266,7 +266,7 @@ func (c *Client) onMessage(_ paho.Client, msg paho.Message) {
 	}
 
 	if err := c.executor.Submit(req); err != nil {
-		c.executor.Publisher.Publish(protocol.Response{Event: "error", NodeID: req.NodeID, Status: "error", Message: err.Error()})
+		c.executor.Publisher.Publish(protocol.Response{Event: "error", NodeID: req.NodeID, RequestID: req.RequestID, Status: "error", Message: err.Error()})
 	}
 }
 

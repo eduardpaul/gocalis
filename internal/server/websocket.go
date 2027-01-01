@@ -113,9 +113,9 @@ func (s *Server) handleConnection(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := s.executor.Submit(req); err != nil {
-			client.Send(protocol.Response{Event: "error", NodeID: req.NodeID, Status: "error", Message: err.Error()})
+			client.Send(protocol.Response{Event: "error", NodeID: req.NodeID, RequestID: req.RequestID, Status: "error", Message: err.Error()})
 			continue
 		}
-		client.Send(protocol.Response{Event: req.Action + "_accepted", NodeID: req.NodeID, Status: "accepted"})
+		client.Send(protocol.Response{Event: req.Action + "_accepted", NodeID: req.NodeID, RequestID: req.RequestID, Status: "accepted"})
 	}
 }

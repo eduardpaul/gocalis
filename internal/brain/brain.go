@@ -98,6 +98,13 @@ type NodeInfo struct {
 	Diagnostics any   `json:"diagnostics,omitempty"`
 }
 
+// ErrNotRegistered is that a node is not there: it is not up, or there is no such.
+var ErrNotRegistered = errors.New("not registered")
+
+func notRegistered(nodeID string) error {
+	return fmt.Errorf("node '%s' %w", nodeID, ErrNotRegistered)
+}
+
 // Brain is the central orchestrator for all audio streams / physical devices.
 type Brain struct {
 	ttsEngine  ai.Synthesizer
@@ -227,7 +234,7 @@ func (b *Brain) Speak(ctx context.Context, nodeID string, text string, priority 
 	b.nodesMutex.RUnlock()
 
 	if !ok {
-		return fmt.Errorf("node '%s' not registered", nodeID)
+		return notRegistered(nodeID)
 	}
 
 	// Empty text is a no-op: never claim the node for nothing.
@@ -269,7 +276,7 @@ func (b *Brain) PlaySamples(ctx context.Context, nodeID string, samples []int16,
 	b.nodesMutex.RUnlock()
 
 	if !ok {
-		return fmt.Errorf("node '%s' not registered", nodeID)
+		return notRegistered(nodeID)
 	}
 
 	if sampleRate <= 0 || sampleRate > 192000 || len(samples) > sampleRate*ai.MaxAudioSeconds {
@@ -293,24 +300,6 @@ func (b *Brain) PlaySamples(ctx context.Context, nodeID string, samples []int16,
 		return fmt.Errorf("node '%s': %w", nodeID, err)
 	}
 	return nil
-}
-
-// PlaySamplesAll plays the same recording on every node a broadcast reaches
-// (see SpeakAll). Each node is
-// driven independently through its own focus at the given priority, exactly
-// like SpeakAll: free nodes play immediately, busy nodes queue behind their
-// current turn, and nodes never block one another.
-func (b *Brain) PlaySamplesAll(ctx context.Context, samples []int16, sampleRate int, priority int, inCall CallMode) error {
-	if len(samples) == 0 {
-		return nil
-	}
-
-	handles := b.broadcastHandles()
-	if len(handles) == 0 {
-		return fmt.Errorf("no nodes registered")
-	}
-
-	return b.playAll(ctx, handles, nil, "", samples, sampleRate, priority, inCall)
 }
 
 // playSamplesToHandle plays pre-recorded samples on a single node, and tells in
@@ -342,7 +331,7 @@ func playSamplesToHandle(ctx context.Context, handle *NodeHandle, samples []int1
 func (b *Brain) Acquire(ctx context.Context, nodeID string, c focus.Claim) (*Turn, error) {
 	handle := b.GetNodeHandle(nodeID)
 	if handle == nil {
-		return nil, fmt.Errorf("node '%s' not registered", nodeID)
+		return nil, notRegistered(nodeID)
 	}
 	if _, callee := handle.Audio.(audionode.Callee); callee && c.Use == focus.Tone {
 		return nil, fmt.Errorf("node '%s' has to be answered: no tone", nodeID)
@@ -354,23 +343,51 @@ func (b *Brain) Acquire(ctx context.Context, nodeID string, c focus.Claim) (*Tur
 	return turn, nil
 }
 
-// SpeakAll routes the same TTS utterance to every registered node that is
-// always there. A node somebody has to answer is not part of a broadcast: an
-// announcement for the house must not ring a phone.
+// Sound is something to play.
+type Sound struct {
+	PCM  []int16
+	Rate int
+	Says string // the words in it, as far as they are known
+}
+
+// SpeakAll says the same text on every registered node that is always there. A
+// node somebody has to answer is not part of a broadcast: an announcement for the
+// house must not ring a phone.
 //
-// The utterance is synthesized once. Each node then waits independently for
-// its turn and applies its own gain without changing the shared recording.
+// The text is synthesized once. Each node then waits independently for its turn
+// and applies its own gain without changing the shared recording.
 func (b *Brain) SpeakAll(ctx context.Context, text string, priority int, inCall CallMode) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	handles := b.broadcastHandles()
-	if len(handles) == 0 {
-		return fmt.Errorf("no nodes registered")
+	return b.PlayOn(ctx, nil, focus.Claim{Use: focus.Announcement, Priority: priority}, inCall, func(ctx context.Context) (Sound, error) {
+		samples, rate, err := b.Synthesize(ctx, text, priority)
+		return Sound{PCM: samples, Rate: rate, Says: text}, err
+	}, func() {})
+}
+
+// PlayOn plays what make gives on the nodes, each at its own turn for the claim: an
+// Announcement or a Clip. Without nodes it is a broadcast (see SpeakAll); of those
+// given the ones that are not there are left out, unless none is, which is
+// ErrNotRegistered. begun is called for each node it begins on.
+func (b *Brain) PlayOn(ctx context.Context, nodeIDs []string, claim focus.Claim, inCall CallMode, make func(ctx context.Context) (Sound, error), begun func()) error {
+	var handles []*NodeHandle
+	if nodeIDs == nil {
+		if handles = b.broadcastHandles(); len(handles) == 0 {
+			return fmt.Errorf("no nodes registered")
+		}
 	}
-	// Dropped on every node, it is not synthesized any further: the next thing
-	// to say would wait for that.
-	synthesis, cancel := context.WithCancelCause(ctx)
+	for _, id := range nodeIDs {
+		if h := b.GetNodeHandle(id); h != nil {
+			handles = append(handles, h)
+		}
+	}
+	if len(handles) == 0 {
+		return notRegistered(strings.Join(nodeIDs, "', '"))
+	}
+	// Dropped on every node, it is not made any further: the next thing to say
+	// would wait for that.
+	making, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var left atomic.Int32
 	left.Store(int32(len(handles)))
@@ -379,33 +396,32 @@ func (b *Brain) SpeakAll(ctx context.Context, text string, priority int, inCall 
 			cancel(focus.ErrStopped)
 		}
 	}
-	expected := make([]*focus.Expected, len(handles))
-	for i, handle := range handles {
-		expected[i] = handle.Focus.Expect(focus.Announcement, dropped)
-		defer expected[i].Over()
+	var expected []*focus.Expected
+	for _, handle := range handles {
+		e := handle.Focus.Expect(claim.Use, dropped)
+		expected = append(expected, e)
+		defer e.Over()
 	}
-	samples, rate, err := b.Synthesize(synthesis, text, priority)
+	sound, err := make(making)
 	if err != nil {
-		if errors.Is(context.Cause(synthesis), focus.ErrStopped) {
+		if errors.Is(context.Cause(making), focus.ErrStopped) {
 			return &StoppedError{}
 		}
 		return err
 	}
-	return b.playAll(ctx, handles, expected, text, samples, rate, priority, inCall)
+	return b.playAll(ctx, handles, expected, sound, claim, inCall, begun)
 }
 
-// playAll plays the clip on every given node at once. A node in an intercom
-// call gets it inside the call, for itself alone, unless inCall rejects calls:
-// then the broadcast skips it rather than failing for every other node. A node
-// it was stopped on is not a failure either: the broadcast is stopped when every
-// node was. expected, when set, is its announced turn on each node, and text what
-// the clip says, "" when that is not known.
-func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*focus.Expected, text string, samples []int16, rate, priority int, inCall CallMode) error {
-	claim := focus.Claim{Use: focus.Announcement, Priority: priority}
-	if text == "" {
-		claim.Use = focus.Clip
+// playAll plays the sound on every given node at once. A node in an intercom
+// call gets it inside the call, for itself alone when there are several, unless
+// inCall rejects calls: then the node is skipped rather than failing for every
+// other one. A node it was stopped on is not a failure either: it is stopped when
+// it was on every node. expected is its announced turn on each node.
+func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*focus.Expected, sound Sound, claim focus.Claim, inCall CallMode, begun func()) error {
+	if len(sound.PCM) == 0 {
+		return nil
 	}
-	if inCall == CallAll {
+	if inCall == CallAll && len(handles) > 1 {
 		// One copy per node of a call would play several times over for the
 		// whole call.
 		inCall = CallNode
@@ -418,14 +434,15 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if expected != nil && !expected[i].Over() {
+			if !expected[i].Over() {
 				stopped[i] = &StoppedError{}
 				return
 			}
 			said := func() {}
 			done, err := b.playInCall(ctx, handle.ID, inCall, func() ([]int16, int, error) {
-				said = b.Saying(text)
-				return samples, rate, nil
+				begun()
+				said = b.Saying(sound.Says)
+				return sound.PCM, sound.Rate, nil
 			})
 			said()
 			if done {
@@ -433,11 +450,12 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 				return
 			}
 			err = b.say(ctx, handle, claim, func(ctx context.Context, heard *time.Duration) error {
-				defer b.Saying(text)()
-				return playSamplesToHandle(ctx, handle, samples, rate, heard)
+				begun()
+				defer b.Saying(sound.Says)()
+				return playSamplesToHandle(ctx, handle, sound.PCM, sound.Rate, heard)
 			})
 			if errors.Is(err, focus.ErrIntercomActive) {
-				log.Printf("[Brain] broadcast skips node '%s': %v\n", handle.ID, err)
+				log.Printf("[Brain] '%s' is skipped: %v\n", handle.ID, err)
 				skipped[i] = true
 				return
 			}
@@ -445,7 +463,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 				return
 			}
 			if err != nil {
-				errs[i] = fmt.Errorf("node %s: %w", handle.ID, err)
+				errs[i] = fmt.Errorf("node '%s': %w", handle.ID, err)
 			}
 		}()
 	}

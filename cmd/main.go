@@ -159,6 +159,7 @@ func main() {
 		// Shared command executor used by all transports.
 		executor := protocol.NewExecutor(ctx, centralBrain, asrEngine, speakerEngine, eventBus, cfg.Models.SpeakerID, cfg.Intercom)
 		defer executor.IntercomEngine.Shutdown()
+		defer executor.Playbacks.Close()
 
 		// Initialize global WebSocket API server for Node-RED integration.
 		log.Printf("Starting Global Node-RED WebSocket API Server on %s...\n", *wsAddr)
@@ -301,6 +302,7 @@ func main() {
 		// announce it are still there, instead of letting them fail one by one as
 		// the nodes close under them.
 		executor.IntercomEngine.Shutdown()
+		executor.Playbacks.Close()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutdownCancel()
 		if err := wsServer.Shutdown(shutdownCtx); err != nil {

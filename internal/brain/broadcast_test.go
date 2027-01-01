@@ -61,7 +61,7 @@ func TestBroadcastReturnsPlaybackFailures(t *testing.T) {
 	if err := b.SpeakAll(context.Background(), "hello", 0, CallReject); !errors.Is(err, want) {
 		t.Fatalf("broadcast error = %v", err)
 	}
-	if err := b.PlaySamplesAll(context.Background(), []int16{1}, 16000, 0, CallReject); !errors.Is(err, want) {
+	if err := playAll(b, []int16{1}, 0); !errors.Is(err, want) {
 		t.Fatalf("recording broadcast error = %v", err)
 	}
 }

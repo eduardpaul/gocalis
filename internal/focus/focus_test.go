@@ -308,18 +308,17 @@ func TestStop(t *testing.T) {
 	queued := ask(context.Background(), f, Claim{Use: Announcement})
 	dropped := false
 	e := f.Expect(Announcement, func() { dropped = true })
-	talk := func(u Use) bool { return u == Announcement || u.Conversation() }
 
-	if !f.Stop(talk, false) || !errors.Is(context.Cause(speech.Context()), ErrStopped) {
+	if !f.Stop(Asked, Announcement) || !errors.Is(context.Cause(speech.Context()), ErrStopped) {
 		t.Fatal("the speech goes on")
 	}
 	if queued.answered() || dropped || music.Context().Err() != nil {
 		t.Fatal("more was stopped than was asked for")
 	}
-	if f.Stop(talk, false) {
+	if f.Stop(Asked, Announcement) {
 		t.Fatal("stopped twice")
 	}
-	if !f.Stop(talk, true) || !dropped || e.Over() {
+	if !f.Drop(Asked, Announcement) || !dropped || e.Over() {
 		t.Fatal("what was to come was not dropped")
 	}
 	<-queued.done
@@ -378,7 +377,11 @@ func TestNobodyIsLeftWaiting(t *testing.T) {
 			case <-g.Context().Done():
 			}
 			if r.Intn(10) == 0 {
-				f.Stop(func(Use) bool { return true }, r.Intn(2) == 0)
+				all := []Use{Media, Announcement, Clip, Alert, Asked, Woken, Listening, Awaiting, Replying, Call, Tone}
+				if r.Intn(2) == 0 {
+					f.Drop(all...)
+				}
+				f.Stop(all...)
 			}
 			mu.Lock()
 			in[u]--
