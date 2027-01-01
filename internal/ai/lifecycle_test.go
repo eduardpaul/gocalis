@@ -52,7 +52,7 @@ func TestASRCloseCancelsSubmittersAndJoinsWorker(t *testing.T) {
 
 func TestTTSCloseCancelsSubmittersAndJoinsWorker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	engine := &vitsSynthesizer{ctx: ctx, cancel: cancel, done: make(chan struct{}), pq: workqueue.New[*ttsJob](2)}
+	engine := &vitsSynthesizer{voice: &fakeVoice{}, ctx: ctx, cancel: cancel, done: make(chan struct{}), pq: workqueue.New[*ttsJob](2)}
 	submitted := make(chan error, 1)
 	go func() {
 		_, err := engine.SynthesizeToStream(context.Background(), "hello", JobOptions{})

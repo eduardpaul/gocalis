@@ -61,6 +61,10 @@ type Config struct {
 	Continuation *session.Session
 	Preroll      []float32
 
+	// Turn, when set, is the node already taken for the ask, which then does not
+	// wait for it. The caller releases it.
+	Turn *brain.Turn
+
 	// Answered, with Continuation, tells from the transcript whether a command
 	// was said at all. The stop chime then waits for the transcript, and is not
 	// played when there was none: the caller goes on to ask for it, and an end
@@ -87,7 +91,8 @@ type Result struct {
 	NodeID    string
 	// Status is "success", "silence_timeout", "verification_failed" or "error";
 	// on a node somebody has to answer also "unanswered" (nobody did) and
-	// "hung_up" (they left before giving an answer).
+	// "hung_up" (they left before giving an answer). "stopped": it was told to
+	// stop (the "stop" command).
 	Status        string
 	Transcription string
 	Speaker       string
@@ -141,23 +146,31 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			return e.runInCall(ctx, cfg, line)
 		}
 	}
-	turn, err := e.Brain.AcquireNode(ctx, cfg.NodeID, cfg.Priority)
-	if err != nil {
-		status := "error"
-		if errors.Is(err, audionode.ErrUnanswered) {
-			status = "unanswered"
+	turn := cfg.Turn
+	if turn == nil {
+		var err error
+		turn, err = e.Brain.AcquireNode(ctx, cfg.NodeID, cfg.Priority)
+		if err != nil {
+			status := "error"
+			switch {
+			case errors.Is(err, audionode.ErrUnanswered):
+				status = "unanswered"
+			case errors.Is(err, brain.ErrStopped):
+				status = "stopped"
+			}
+			return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: err.Error()}
 		}
-		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: err.Error()}
+		defer turn.Release()
 	}
-	defer turn.Release()
 	// Run the whole flow on the turn's context: an intercom call that takes the
 	// node over cancels it, ending the ask cleanly with a clear reason instead of
 	// letting it listen to (or answer) the people talking on the intercom. So
-	// does whoever answered the node hanging up.
+	// does whoever answered the node hanging up, and a stop.
 	requestCtx := ctx
 	ctx = turn.Context()
 	defer func() {
-		if result.Status == "success" {
+		// Stopped, it does not hand over a command, even one it already has.
+		if result.Status == "success" && !turn.Stopped() {
 			return
 		}
 		switch {
@@ -167,10 +180,14 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		case turn.HungUp():
 			result.Status = "hung_up"
 			result.ErrorMessage = audionode.ErrHungUp.Error()
+		case turn.Stopped():
+			result.Status = "stopped"
+			result.ErrorMessage = brain.ErrStopped.Error()
 		default:
 			return
 		}
 		result.Transcription = ""
+		result.Speaker = ""
 		result.Audio = nil
 	}()
 	handle := turn.Handle
@@ -260,7 +277,9 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 				// transitions straight to LISTENING next.
 				handle.Node.SetState(node.StateSpeaking)
 				playbackAt := time.Now()
-				err := turn.PlayStream(promptCtx, source)
+				heard, said := e.Brain.SayingFrom(source, cfg.TTSText)
+				err := turn.PlayStream(promptCtx, heard)
+				said()
 				timings["prompt_playback"] = time.Since(playbackAt)
 				cancelPrompt()
 				<-bargeDone
@@ -412,7 +431,9 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			}
 
 			handle.Node.SetState(node.StateSpeaking)
+			said := e.Brain.Saying(challengeText)
 			err = turn.Play(ctx, challengeSamples, challengeSampleRate)
+			said()
 			if err != nil && err != context.Canceled {
 				return Result{
 					ContextID:    cfg.ContextID,
@@ -603,7 +624,10 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 			cue, rate = append(prompt, renderChimeAt(chimeStart, promptRate)...), promptRate
 		}
 	}
-	if err := hold.Play(cue, rate); err != nil {
+	said := e.Brain.Saying(cfg.TTSText)
+	err = hold.Play(cue, rate)
+	said()
+	if err != nil {
 		return failed(err)
 	}
 	// Let the node's speaker play the chime out before listening, so a
@@ -753,6 +777,7 @@ func (e *Engine) playFailPrompt(ctx context.Context, turn *brain.Turn, priority 
 	if handle != nil {
 		handle.Node.SetState(node.StateSpeaking)
 	}
+	defer e.Brain.Saying(prompt)()
 	_ = turn.Play(ctx, samples, sampleRate)
 }
 

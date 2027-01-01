@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -152,8 +153,6 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		verifier:  ai.NewWakeVerifier(&fakeASR{text: setup.heard, err: setup.asrErr}, nodeCfg.KWS.Verify, "es", 10),
 		postroll:  wakeflow.SecondsToSamples(nodeCfg.KWS.Verify.PostRollSeconds),
 		oneBreath: setup.oneBreath,
-		detected:  time.Now(),
-		wakes:     &brain.Wakes{},
 		ask:       asker,
 		sessions:  sessions,
 		events:    events,
@@ -361,6 +360,52 @@ func TestWakeTurnCheckTranscriptDoesNotCutOneBreath(t *testing.T) {
 	}
 }
 
+// Told to stop while it waited for the node, the turn does not ask for it again.
+func TestWakeTurnStoppedWhileItWaitsForTheNode(t *testing.T) {
+	turn, asker, events, sessions := newTurn(t, turnSetup{verify: true, heard: "ambrosio apaga la luz", oneBreath: true, speech: commandAt})
+	turn.interrupt = func(context.Context) (*brain.Turn, error) {
+		return nil, fmt.Errorf("node 'door': %w", brain.ErrStopped)
+	}
+	turn.run(context.Background())
+	if got := events.names(); !slices.Equal(got, []string{"wake"}) || len(asker.calls) != 0 {
+		t.Fatalf("events = %v, turns = %d", got, len(asker.calls))
+	}
+	if ev := events.last(); ev.Status != "stopped" || ev.Text != "" || !ev.AutoAsk {
+		t.Fatalf("wake = %+v", ev)
+	}
+	if n := sessions.ActiveCount(testNode); n != 0 {
+		t.Fatalf("the follow capture is still registered (%d sessions)", n)
+	}
+}
+
+// windowASR notes how much audio it is given.
+type windowASR struct {
+	fakeASR
+	samples int
+}
+
+func (f *windowASR) TranscribeSamples(_ context.Context, x []float32, _ int, _ ai.JobOptions) (string, error) {
+	f.samples = len(x)
+	return f.text, nil
+}
+
+// A room that had to wait for a louder one checks the wake word it heard, not
+// what was said while it waited: half a command is not one in hand.
+func TestWakeTurnChecksNoMoreForHavingWaited(t *testing.T) {
+	turn, _, _, _ := newTurn(t, turnSetup{verify: true, heard: "ambrosio", speech: commandAt})
+	asr := &windowASR{fakeASR: fakeASR{text: "ambrosio"}}
+	turn.verifier = ai.NewWakeVerifier(asr, turn.node.KWS.Verify, "es", 10)
+	var rooms wakeflow.Rooms
+	now := time.Now()
+	louder := rooms.Heard("kitchen", now.Add(-time.Second), now, -10, wakeflow.Seat{}, 0)
+	turn.claim = rooms.Heard(testNode, now.Add(-time.Second), now, -30, wakeflow.Seat{}, 0)
+	time.AfterFunc(50*time.Millisecond, louder.Done)
+	turn.run(context.Background())
+	if want := len(turn.pre) + turn.postroll; asr.samples != want {
+		t.Fatalf("the check was given %d samples, want %d", asr.samples, want)
+	}
+}
+
 // A command far quieter than the wake word (shouted, or a door slammed with it)
 // is still listened to: whole when the check read only its start, and without a
 // reply over it when it read none of it.
@@ -394,17 +439,19 @@ func TestWakeTurnTheNearestDeviceAnswers(t *testing.T) {
 	far, farAsk, farEvents, farSessions := newTurn(t, setup)
 	near, nearAsk, nearEvents, _ := newTurn(t, setup)
 	misheard, misheardAsk, _, _ := newTurn(t, turnSetup{verify: true, heard: "la alfombra", oneBreath: true, speech: commandAt})
+	var rooms wakeflow.Rooms
 	for _, d := range []struct {
 		turn  *wakeTurn
 		id    string
 		level float32
 	}{{far, "far", 0.02}, {near, "near", 0.3}, {misheard, "misheard", 0.9}} {
-		d.turn.node.NodeID, d.turn.wakes = d.id, near.wakes
+		d.turn.node.NodeID = d.id
 		for i := range d.turn.pre {
 			d.turn.pre[i] = d.level
 		}
-		// What follows the detection arrives as it is said: all have heard the
-		// wake word by the time the first of them decides.
+		now := time.Now()
+		d.turn.claim = rooms.Heard(d.id, now.Add(-wakeflow.RoomsWindow), now, wakeflow.WakeLevel(d.turn.pre), wakeflow.Seat{}, wakeflow.RoomsHold)
+		// What follows the detection arrives as it is said.
 		d.turn.sessions.Remove(d.turn.follow)
 		d.turn.follow = session.New("wake-live", testNode)
 		d.turn.follow.StartContinuation()

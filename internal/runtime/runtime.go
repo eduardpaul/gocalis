@@ -12,6 +12,7 @@ import (
 	"gocalis/internal/taskgroup"
 	"log"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -320,6 +321,54 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		return r.brain.Speak(ctx, nodeCfg.NodeID, text, nodeCfg.KWS.Priority, brain.CallNode)
 	}
 
+	// A node hears its own playback unless its transport declares otherwise
+	// (audionode.EchoFree) or its configuration does (echo_cancellation).
+	echoFree := audionode.IsEchoFree(audioNode)
+	halfDuplex := !echoFree && !nodeCfg.CancelsEcho()
+	// kws.wake_while_speaking: the wake word is heard over a tts too.
+	wakeOverSpeech := nodeCfg.KWS.Enabled && nodeCfg.KWS.WakeWhileSpeaking
+	if wakeOverSpeech && halfDuplex {
+		log.Printf("[Node:%s] kws.wake_while_speaking is ignored: the node hears itself (see echo_cancellation, echo_free)\n", nodeCfg.NodeID)
+		wakeOverSpeech = false
+	}
+	// ownVoice tells whether a detection in audio from from to to may be gocalis's
+	// own voice, here or in another room: something it was saying then holds the
+	// wake phrase. Echo cancellation takes out only what the node itself says.
+	ownVoice := func(keyword string, from, to time.Time) bool {
+		return slices.ContainsFunc(r.brain.SaidBetween(from, to), func(text string) bool {
+			return ai.SaysWake(nodeCfg.KWS.Verify, keyword, text, r.global.Models.ASR.Language)
+		})
+	}
+	// nodeState is the node's state and whether, calls aside, the wake word may
+	// start a turn in it: the node is idle, or says something that can be cut.
+	nodeState := func() (state node.NodeState, free bool) {
+		state = pNode.GetState()
+		if wakeOverSpeech && state != node.StateIdle {
+			if handle.Speaking() {
+				return state, state == node.StateProcessing || state == node.StateSpeaking
+			}
+			// An ask or a call. Or what it was saying ended just now.
+			state = pNode.GetState()
+		}
+		return state, state == node.StateIdle
+	}
+	// interrupt is wakeTurn.interrupt, nil without kws.wake_while_speaking.
+	var interrupt func(ctx context.Context) (*brain.Turn, error)
+	if wakeOverSpeech {
+		interrupt = func(ctx context.Context) (*brain.Turn, error) {
+			if !nodeCfg.KWS.AutoAsk {
+				handle.StopSpeech()
+				return nil, nil
+			}
+			return r.brain.AcquireNodeOverSpeech(ctx, nodeCfg.NodeID, nodeCfg.KWS.Priority)
+		}
+	}
+
+	// wakeHeard enters a detection among those of the other rooms.
+	wakeHeard := func(from, to time.Time, wake []float32) *wakeflow.Claim {
+		return r.brain.WakeHeard(nodeCfg.NodeID, from, to, wakeflow.WakeLevel(wake), halfDuplex)
+	}
+
 	// Create wake word audio stream
 	wakeStream, err = wakeDetector.CreateStream(func(keyword string) {
 		wakeCtx, finish, err := wakeTasks.Start(ctx)
@@ -333,10 +382,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			return
 		}
 		// The wake word starts a turn on an idle node, or, where the node opted
-		// in (kws.wake_in_call), on a node that is in an intercom call.
-		state := pNode.GetState()
+		// in, over what it is saying (kws.wake_while_speaking) or in an
+		// intercom call (kws.wake_in_call).
+		state, free := nodeState()
 		inCall := state == node.StateIntercom && nodeCfg.KWS.WakeInCall
-		if state != node.StateIdle && !inCall {
+		if !free && !inCall {
 			finish()
 			return
 		}
@@ -360,7 +410,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			follow.StartContinuation()
 			r.brain.Sessions().Add(follow)
 		}
+		now := time.Now()
+		began := now.Add(-wakeflow.RoomsWindow)
 		turn := &wakeTurn{
+			claim:      wakeHeard(began, now, wakeflow.WakeAudio(pre)),
+			ownVoice:   func() bool { return ownVoice(keyword, began, now) },
+			overSpeech: !inCall && state != node.StateIdle,
 			node:       nodeCfg,
 			lang:       r.global.Models.ASR.Language,
 			keyword:    keyword,
@@ -370,12 +425,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			verifier:   verifier,
 			postroll:   wakeflow.SecondsToSamples(postrollSeconds),
 			oneBreath:  oneBreath,
-			detected:   time.Now(),
-			wakes:      r.brain.Wakes(),
 			ask:        r.ask,
 			sessions:   r.brain.Sessions(),
 			events:     r.events,
 			speak:      speak,
+			interrupt:  interrupt,
 			vadGain:    &vadGain,
 			floor:      &floor,
 			signs:      signs,
@@ -394,15 +448,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 
 	// Subscribe incoming audio: wake word runs on the continuous stream while
 	// speaker ID and ask/capture are routed through the VAD Gate.
-	// A node hears its own playback unless its transport declares otherwise
-	// (audionode.EchoFree) or its configuration does (echo_cancellation).
-	echoFree := audionode.IsEchoFree(audioNode)
-	halfDuplex := !echoFree && !nodeCfg.RTCStream.EchoCancellation
 	// Without a wake word nothing listens to the node between turns: the
 	// gate then runs only while a turn is registered on the node.
 	lazyGate := !nodeCfg.KWS.Enabled
 	gateIdle := false
 	previousState := node.StateIdle
+	wasFree := true     // nodeState's free, on the last chunk
 	wakeActive := false // whether the wake stream is currently being fed
 	askInCall := false  // whether an ask was listening to the node on the last chunk of a call
 	// The recognizer listens for the wake word in a call too (kws.asr_fallback
@@ -449,6 +500,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// holds a wake phrase, starts the turn the spotter would have started.
 	lang := r.global.Models.ASR.Language
 	asrWake := func(utt []float32) {
+		ended := time.Now()
 		err := asrTasks.Go(func(actx context.Context) {
 			started := time.Now()
 			text, err := r.ask.ASR.TranscribeSamples(actx, utt, captureRate, ai.JobOptions{Priority: nodeCfg.KWS.Priority})
@@ -465,11 +517,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				return
 			}
 			// As for the spotter: a turn on an idle node, or, where the node
-			// opted in (kws.wake_in_call), on a node in an intercom call that
-			// no other turn is listening to.
-			state := pNode.GetState()
+			// opted in, over what it is saying (kws.wake_while_speaking), or in
+			// an intercom call (kws.wake_in_call) where no other turn is
+			// listening to it.
+			state, free := nodeState()
 			inCall := state == node.StateIntercom && nodeCfg.KWS.WakeInCall
-			free := state == node.StateIdle || (inCall && r.brain.Sessions().ActiveCount(nodeCfg.NodeID) == 0)
+			free = free || (inCall && r.brain.Sessions().ActiveCount(nodeCfg.NodeID) == 0)
 			if !handle.WakeOn() || !free {
 				log.Printf("[Node:%s] ASR wake: wake phrase heard, but the node is no longer free with its wake word on\n", nodeCfg.NodeID)
 				return
@@ -484,7 +537,13 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 			log.Printf("[Node:%s] ASR wake: matched %q %.2f in %.1f s (%s)\n", nodeCfg.NodeID, verdict.Phrase, verdict.Similarity, samplesToSeconds(len(utt)), elapsed)
 			logx.Debugf("[Node:%s] ASR wake heard %q\n", nodeCfg.NodeID, text)
+			// It may have come as late as another room's detection, or as what
+			// gocalis was saying.
+			began := ended.Add(-time.Duration(len(utt))*time.Second/captureRate - wakeflow.RoomsWindow)
 			turn := &wakeTurn{
+				claim:      wakeHeard(began, ended, utt),
+				ownVoice:   func() bool { return ownVoice(keyword, began, ended) },
+				overSpeech: !inCall && state != node.StateIdle,
 				node:       nodeCfg,
 				lang:       lang,
 				keyword:    keyword,
@@ -492,12 +551,11 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				heard:      text,
 				command:    command,
 				inCall:     inCall,
-				detected:   time.Now(),
-				wakes:      r.brain.Wakes(),
 				ask:        r.ask,
 				sessions:   r.brain.Sessions(),
 				events:     r.events,
 				speak:      speak,
+				interrupt:  interrupt,
 				vadGain:    &vadGain,
 				floor:      &floor,
 				signs:      signs,
@@ -540,11 +598,16 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 			soundWasOn = on
 		}
-		state := pNode.GetState()
+		state, free := nodeState()
+		// The wake word listens on while the node starts or stops saying
+		// something (kws.wake_while_speaking), and so does all that serves it: a
+		// command may be under way.
+		listensOn := wakeOverSpeech && wasFree && free
+		wasFree = free
 		if state != previousState {
 			// A one-breath turn moves the node to LISTENING while the command
 			// is still being said: the VAD must not start over in its middle.
-			if !(continuing.Load() && (state == node.StateListening || state == node.StateProcessing)) {
+			if !listensOn && !(continuing.Load() && (state == node.StateListening || state == node.StateProcessing)) {
 				vadGate.Reset()
 			}
 			if previousState == node.StateIntercom {
@@ -558,7 +621,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 					intercomGuardUntil = time.Now().Add(intercomTail)
 				}
 			}
-			if cutter != nil {
+			if cutter != nil && !listensOn {
 				cutter.reset()
 			}
 			previousState = state
@@ -567,7 +630,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		// picks up that audio. Without acoustic echo cancellation, feeding it to the
 		// wake/speaker/barge-in/capture paths causes self-wake and self-barge-in.
 		// Drop incoming audio while SPEAKING unless the device declares echo
-		// cancellation (rtc_stream.echo_cancellation: true).
+		// cancellation (echo_cancellation: true, or a plugin's echo_free).
 		if halfDuplex && state == node.StateSpeaking {
 			return
 		}
@@ -633,20 +696,21 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		}
 
 		// Wake word detection runs on the CONTINUOUS audio stream, but only while the
-		// node is IDLE (waiting for a fresh activation). The streaming zipformer KWS
-		// needs future (right-context) frames to decode the final phonemes of a
+		// node is IDLE (waiting for a fresh activation) or, with
+		// kws.wake_while_speaking, says something that can be cut. The streaming
+		// zipformer KWS needs future (right-context) frames to decode the final phonemes of a
 		// keyword, and its featurizer holds back the last frames of every
 		// AcceptWaveform call until more audio arrives. Feeding it isolated VAD
 		// segments truncates the keyword tail — a short keyword like "Alfred" that
 		// ends a segment is never decoded — so it must see the continuous stream.
 		//
-		// While a turn is already in progress (LISTENING/PROCESSING/SPEAKING/
+		// While any other turn is in progress (LISTENING/PROCESSING/SPEAKING/
 		// CHALLENGING) the detector is paused: otherwise it re-fires on the user's
 		// follow-up speech or the echo of its own backchannel TTS reply, spawning
 		// overlapping AutoAsk sessions that abort each other (empty ASR results). On
 		// the transition back to IDLE the stream is reset so stale audio buffered
 		// during the previous turn cannot immediately re-trigger the wake word.
-		if state == node.StateIdle && !wakePending.Load() {
+		if free && !wakePending.Load() {
 			if !wakeActive {
 				wakeStream.Reset()
 				preroll.Reset()
@@ -665,7 +729,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		if cutter != nil {
 			// The spotter's detection (wakePending) or the wake word switched
 			// off drops the utterance under way.
-			if state == node.StateIdle && !wakePending.Load() && handle.WakeOn() {
+			if free && !wakePending.Load() && handle.WakeOn() {
 				if utt := cutter.feed(samples, speech); utt != nil {
 					asrWake(utt)
 				}

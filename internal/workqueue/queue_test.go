@@ -73,3 +73,29 @@ func TestCanceledPendingJobReleasesAdmissionCapacity(t *testing.T) {
 	}
 	q.Close()
 }
+
+func TestMoreOfAdmittedWork(t *testing.T) {
+	q := New[string](2)
+	for _, e := range []struct {
+		v string
+		p int
+	}{{"new", 0}, {"urgent", 10}} {
+		if err := q.Push(context.Background(), e.v, e.p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range []string{"more 1", "more 2"} {
+		if err := q.PushMore(context.Background(), v, 0); err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+	}
+	for _, want := range []string{"urgent", "more 1", "more 2", "new"} {
+		if got, ok := q.Pop(); !ok || got != want {
+			t.Fatalf("Pop = %q, %v; want %q", got, ok, want)
+		}
+	}
+	q.Close()
+	if err := q.PushMore(context.Background(), "closed", 0); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed PushMore = %v", err)
+	}
+}

@@ -85,6 +85,91 @@ is written for your voices under `phrases`, and leave out of `confusables`
 anything one of them may be written as. In Home Assistant, accepting three
 pronunciations of "nabu" took British speakers from 65.5% to 92.5% recall.
 
+### One wake word, one room
+
+Two rooms with the door open, or a doorbell and the hall, hear the same person. A
+speakerphone in another room than the speaker heard "Ambrosio" well enough to pass
+the check (2027-01-01), and both it and the device the speaker was talking to
+carried out the command, the far one as it misheard it.
+Every detection is entered in one place (`wakeflow.Rooms`, in the brain), and of
+those within 1.5 s of each other one node answers:
+
+1. A detection waits 0.3 s for the other rooms'. With `verify` that is no delay:
+   the check hears 0.4 s after the detection anyway. Nor is there one when no
+   other node has its wake word on.
+2. The node that heard the wake word loudest goes first. Only it is checked, so
+   the recognizer is not kept busy with the same words from every room.
+3. If the check refuses it, the next loudest goes. If not, it answers, and the
+   others drop their turn without a chime or an event.
+
+It answers as late as it can without a wait of its own: with `one_breath` 1.0 s
+after the detection, otherwise once it is checked. With `wake_while_speaking` it is
+before the node's speech is cut, also once it is checked. A louder room's detection
+that comes until then, from a device that lags (0.3 s was measured between two
+rooms, and Wi-Fi may stall), still goes first. One that comes later is too late,
+however loud: a camera whose audio lags by more loses to a room farther away. So does what
+`asr_fallback` finds in an utterance that was being said when another node
+answered, or that began less than 1.5 s later.
+
+In an intercom call a node that hears its own speaker has the other rooms' voices
+on it. When one of those rooms claims the wake word too, it goes before that node
+whatever the levels. Compared with a room outside the call, the node counts for
+what it heard.
+
+Loudness is the level of the loudest tenth of the last 1.2 s, not the distance to
+the background (what Home Assistant compares). In a simulation of two rooms 12 dB
+apart, microphones of different gain included, the loudest was the nearer one in
+about 90% of the cases, whatever the microphones did to the noise. The distance to
+the background did better without noise suppression (96%) and failed with it: a
+far microphone that suppresses noise won 98% of the time. In a house, two devices
+were measured about 25 dB apart when one was in another room, and about 6 dB when
+the speaker was next to each: gains that differ by more than that (a camera's faint
+microphone) could pick the wrong one. Every detection logs its level, which tells whether one microphone is so
+much more sensitive than the others that it always wins:
+
+```
+[Node:living_room] Wake word heard at -31 dBFS
+[Node:kitchen] Wake word heard at -44 dBFS
+[Node:kitchen] Wake word answered by 'living_room'
+```
+
+A node that is speaking does not listen for its wake word, so a person who talks
+to it then may be answered by the next room. With `wake_while_speaking` it does.
+
+### gocalis's own voice
+
+A node's echo cancellation takes out what that node plays, not what the next room
+does. A reply with the name in it ("Soy Ambrosio") is a wake word to every other
+microphone that hears it, said by a clear voice, and passes the check. So the brain
+keeps what is being said, in every room, and a detection during it or up to 1.5 s
+after is refused (`own_voice`) when the text holds the wake phrase, by the same
+comparison, `verify.phrases` and `verify.confusables` the check uses: "la ambrosía"
+in a reply does not count, since the check refuses it. It counts for the whole text, not
+only for the moment of the name: a long reply that holds it cannot be interrupted
+by voice, and a wake word said meanwhile in any room has to be repeated.
+
+What does not hold the phrase needs nothing more: the recognizer hears something
+else and the check refuses it. A node without `verify` has only its spotter, so
+there a confusable does count.
+
+### While the node speaks (`kws.wake_while_speaking`)
+
+Off by default. The spotter (and `asr_fallback`) stays on during a `tts`. Of what
+happens on a detection this is different:
+
+1. The speech goes on while the rooms are compared and the recognizer checks.
+2. It is cut only if the recognizer wrote the wake phrase. `fail_open` and
+   `empty` do not count here: they refuse (`unverified`, `empty`).
+3. The node is taken for the turn in the same step, so that no `tts` that waits for
+   it is said over the command, whatever its `priority`.
+
+Rooms that hear each other were tested with two simulated ones, each with the
+other's speaker in its microphone and a spotter that fires on any voice: one
+speaking or both, a broadcast, replies with and without the name, a check that
+fails. One room at most is cut, and the answer to the command, which said the name,
+woke neither. What real microphones, and their echo cancellation at full volume,
+make of it has not been measured.
+
 ### One breath (`kws.one_breath`)
 
 Without it, a wake word starts a turn that plays the reply (or the chime),
@@ -152,31 +237,6 @@ Home Assistant's other two endpointing rules are already in gocalis: sherpa's
 Silero wrapper starts speech at a probability of 0.5 and ends it below 0.35
 (hysteresis), and needs 0.25 s of speech to start, so a cough does not restart
 the silence count.
-
-### Several devices hear the same wake word
-
-A speakerphone in another room than the speaker still heard "Ambrosio" well enough to
-pass the check (2027-01-01), and both it and the device the speaker was talking
-to carried out the command, the far one as it misheard it. So nodes that hear
-the wake word within 1.5 s of each other count as having heard the same one, and
-the node that heard it loudest answers. The others drop their turn without a
-chime or an event; the log says which node has it and both levels:
-
-```
-[Node:living_room] Wake word left to 'room_1', which heard it at -8 dBFS (here -34)
-```
-
-- A node the second opinion refused does not compete: if the nearest misheard
-  the wake word, the next one answers.
-- It adds no wait with `one_breath`, as the nodes decide 1.0 s after the
-  detection, when the other's check is over; for a louder one still being
-  checked a node waits 0.7 s at most. Without `one_breath` a node may decide
-  before the other has heard the wake word, and the first to decide answers.
-- The level is that of the loudest 128 ms, as the device delivers it. From the
-  same place two devices were measured about 25 dB apart when one was in another
-  room, and about 6 dB when the speaker was next to each: gains that differ by
-  more than that (a camera's faint microphone) could pick the wrong one.
-- Two people who say it in two rooms within 1.5 s get one answer.
 
 ### The recognizer as a second spotter (`kws.asr_fallback`)
 

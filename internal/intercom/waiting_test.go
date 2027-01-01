@@ -2,6 +2,8 @@ package intercom
 
 import (
 	"context"
+	"errors"
+	"io"
 	"slices"
 	"sync"
 	"testing"
@@ -44,6 +46,20 @@ func (s *speakerNode) Play(ctx context.Context, pcm []int16, rate int) error {
 	s.clips = append(s.clips, playedClip{pcm: pcm, cut: err != nil})
 	s.mu.Unlock()
 	return err
+}
+
+func (s *speakerNode) PlayStream(ctx context.Context, src audionode.PCM16Source) error {
+	var pcm []int16
+	for {
+		chunk, err := src.ReadPCM16(ctx, 4096)
+		if errors.Is(err, io.EOF) {
+			return s.Play(ctx, pcm, src.SampleRate())
+		}
+		if err != nil {
+			return err
+		}
+		pcm = append(pcm, chunk...)
+	}
 }
 
 // count is how many times the clip was played, or started to be.

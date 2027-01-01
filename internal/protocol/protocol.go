@@ -93,6 +93,9 @@ type Request struct {
 	// a rule (intercom.unattended): where the call was asked for by voice.
 	Attended []string `json:"attended,omitempty"`
 
+	// Queued has "stop" also drop what waits for the node.
+	Queued bool `json:"queued,omitempty"`
+
 	// Plugin fields. action == "plugin" sends Command to the plugin whose id
 	// (from the configuration) is Plugin. NodeID is the node the command is
 	// about, when it is about one; Args is a JSON object with the command's
@@ -104,7 +107,7 @@ type Request struct {
 
 // Response defines the structure of outgoing events and command responses.
 type Response struct {
-	Event     string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "node_ready", "node_gone", "settings_changed", "sound", "sound_state", "error"
+	Event     string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "node_ready", "node_gone", "settings_changed", "sound", "sound_state", "stop_completed", "error"
 	NodeID    string `json:"node_id"`
 	ContextID string `json:"context_id,omitempty"` // the request's context_id (asr)
 
@@ -118,7 +121,7 @@ type Response struct {
 	// Whoever raises the event sets it; transports do not go by event names.
 	StateKey string `json:"-"`
 
-	Status         string `json:"status,omitempty"`           // "success", "error"
+	Status         string `json:"status,omitempty"`           // "success", "error"; "stopped" for a tts, play or ask the "stop" command cut short
 	Text           string `json:"text,omitempty"`             // For ASR result
 	AudioWavBase64 string `json:"audio_wav_base64,omitempty"` // base64 PCM16 WAV recording
 	Speaker        string `json:"speaker,omitempty"`          // For Speaker ID result
@@ -139,6 +142,12 @@ type Response struct {
 	Recording  string `json:"recording,omitempty"`   // base64-encoded WAV (PCM16) of the captured speech
 	SampleRate int    `json:"sample_rate,omitempty"` // sample rate of the recording
 	Timestamp  int64  `json:"timestamp,omitempty"`   // unix seconds when the event was raised
+
+	// Stopped answers the "stop" command ("stop_completed"): whether there was
+	// anything to stop, NodeIDs being where. PlayedSeconds is, on a "stopped"
+	// tts or play, about how much of it was heard.
+	Stopped       *bool    `json:"stopped,omitempty"`
+	PlayedSeconds *float64 `json:"played_seconds,omitempty"`
 
 	// InCall marks a "wake" or "ask_completed" event that happened while the
 	// node was in an intercom call: the wake word was said in the call, or the

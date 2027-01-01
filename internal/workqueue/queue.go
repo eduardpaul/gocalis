@@ -4,6 +4,7 @@ package workqueue
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 )
 
@@ -14,6 +15,7 @@ type entry[T any] struct {
 	ctx      context.Context
 	value    T
 	priority int
+	more     bool // the next part of work already admitted (PushMore)
 }
 
 type Queue[T any] struct {
@@ -56,6 +58,27 @@ func (q *Queue[T]) Push(ctx context.Context, value T, priority int) error {
 	return nil
 }
 
+// PushMore queues the next part of work that was already admitted. A full queue
+// does not refuse it, and it goes before new work of the same priority: a reply
+// under way is neither cut short nor left waiting by what came after it.
+func (q *Queue[T]) PushMore(ctx context.Context, value T, priority int) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if q.closed {
+		return ErrClosed
+	}
+	at := 0
+	for at < len(q.entries) && q.entries[at].more {
+		at++
+	}
+	q.entries = slices.Insert(q.entries, at, entry[T]{ctx: ctx, value: value, priority: priority, more: true})
+	q.cond.Signal()
+	return nil
+}
+
 func (q *Queue[T]) Pop() (T, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -77,6 +100,13 @@ func (q *Queue[T]) Pop() (T, bool) {
 	q.entries[len(q.entries)-1] = entry[T]{}
 	q.entries = q.entries[:len(q.entries)-1]
 	return value, true
+}
+
+// Len is how many entries wait.
+func (q *Queue[T]) Len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.entries)
 }
 
 // Close stops admission and releases pending entries. Callers waiting for results

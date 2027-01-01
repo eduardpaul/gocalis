@@ -340,6 +340,11 @@ type AudioConfig struct {
 	OutputDeviceIndex string  `yaml:"output_device_index"`
 	SampleRate        int     `yaml:"sample_rate"`
 	Gain              float32 `yaml:"gain"`
+
+	// EchoCancellation says that what the microphone gives has the node's own
+	// sound taken out (a speakerphone that cancels its echo): the same as
+	// rtc_stream.echo_cancellation, for a local node.
+	EchoCancellation bool `yaml:"echo_cancellation"`
 }
 
 // RTCStreamConfig holds settings for WebRTC connections.
@@ -497,6 +502,15 @@ type KWSConfig struct {
 	// own speaker (hardware echo cancellation), or anyone in the call can wake
 	// the assistant through that speaker.
 	WakeInCall bool `yaml:"wake_in_call"`
+
+	// WakeWhileSpeaking keeps the wake word armed while the node says a tts:
+	// saying it stops that, as the "stop" command does, and the turn starts as on
+	// an idle node. Not during a play, whose words gocalis does not know, nor an
+	// ask, whose prompt has barge_in. Needs Verify, which has to hear the wake
+	// word before anything is cut, and a node that does not hear itself
+	// (echo_cancellation, or a plugin's echo_free): any other has its microphone
+	// closed while it speaks.
+	WakeWhileSpeaking bool `yaml:"wake_while_speaking"`
 
 	// Verify is the wake word's second opinion: the recognizer transcribes the
 	// audio around each detection and the detection stands only if the text
@@ -735,6 +749,9 @@ func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 	if k.ASRFallback.Enabled && (!k.Enabled || !k.Verify.Enabled || len(k.Verify.Phrases) == 0) {
 		return fmt.Errorf("%s: kws.asr_fallback needs kws.enabled and kws.verify.enabled with phrases", owner)
 	}
+	if k.WakeWhileSpeaking && (!k.Enabled || !k.Verify.Enabled) {
+		return fmt.Errorf("%s: kws.wake_while_speaking needs kws.enabled and kws.verify.enabled", owner)
+	}
 	if err := k.ASRFallback.Normalize(); err != nil {
 		return fmt.Errorf("%s: kws.asr_fallback: %w", owner, err)
 	}
@@ -759,6 +776,12 @@ func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 		}
 	}
 	return nil
+}
+
+// CancelsEcho tells whether the configuration says the node's microphone does not
+// carry what the node plays. Its transport may say so too (audionode.EchoFree).
+func (n *NodeConfig) CancelsEcho() bool {
+	return n.RTCStream.EchoCancellation || n.Audio.EchoCancellation
 }
 
 // GetKWSNumThreads returns the node-specific KWS num threads, falling back to a default value if not specified (<=0).
@@ -999,6 +1022,9 @@ func (c *Config) normalizeAndValidate() error {
 		if err := c.validateKWS("node "+n.NodeID, &n.KWS); err != nil {
 			return err
 		}
+		if n.KWS.WakeWhileSpeaking && !n.CancelsEcho() {
+			return fmt.Errorf("node %s: kws.wake_while_speaking needs a node that does not hear itself (echo_cancellation under audio or rtc_stream)", n.NodeID)
+		}
 		if err := validateSound(n.NodeID, n.Sound); err != nil {
 			return err
 		}
@@ -1111,17 +1137,15 @@ func (c *Config) CaptureNodes() int {
 	return max(n, 1)
 }
 
-// WakeNodes lists the ids of the nodes that have a wake word, the ones
-// plugins add included.
+// WakeNodes lists the ids of the nodes, the ones plugins add included, and
+// whether each has a wake word.
 func (c *Config) WakeNodes() map[string]bool {
 	ids := map[string]bool{}
 	for _, n := range c.Nodes {
 		ids[n.NodeID] = n.KWS.Enabled
 	}
 	for _, p := range c.Plugins {
-		if p.Node.KWS.Enabled {
-			ids[p.ID] = true
-		}
+		ids[p.ID] = p.Node.KWS.Enabled
 	}
 	return ids
 }

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,12 @@ type wakeTurn struct {
 	lang    string // the ASR's language
 	keyword string
 
+	// claim has one node answer when several heard the wake word.
+	claim *wakeflow.Claim
+	// ownVoice, when set, tells whether the wake word may be in what gocalis
+	// itself was saying, here or in another room.
+	ownVoice func() bool
+
 	// pre is the audio before the detection, holding the wake word.
 	pre []float32
 	// follow is a capture from the detection on, registered in sessions, for
@@ -41,6 +48,9 @@ type wakeTurn struct {
 	follow *session.Session
 	// inCall is set when the node was in an intercom call at the detection.
 	inCall bool
+	// overSpeech is set when the node was saying something at the detection
+	// (kws.wake_while_speaking).
+	overSpeech bool
 
 	verifier  *ai.WakeVerifier // nil: no second opinion
 	postroll  int              // samples after the detection the second opinion hears
@@ -52,16 +62,16 @@ type wakeTurn struct {
 	heard   string
 	command string
 
-	// detected is when the node heard the wake word, and wakes tells whether
-	// another node answers it.
-	detected time.Time
-	wakes    *brain.Wakes
-
 	ask      asker
 	sessions *session.Registry
 	events   protocol.EventPublisher
 	// speak plays the wake reply on the node when there is no AutoAsk.
 	speak func(ctx context.Context, text string) error
+	// interrupt, set with kws.wake_while_speaking, stops what the node is
+	// saying once the wake word stands, and with AutoAsk returns the node, taken
+	// for the turn, or why it could not be (brain.ErrStopped: it was told to stop
+	// while it waited).
+	interrupt func(ctx context.Context) (*brain.Turn, error)
 
 	// vadGain is the gain of the node's VAD for the turn (kws.vad_gain),
 	// floor how loud speech has to be in it (kws.ignore_quieter_db), and
@@ -80,6 +90,14 @@ const (
 	detectorRecognizer = "recognizer"
 )
 
+// reasonOwnVoice is the reason of a "wake_rejected" event when gocalis was saying
+// the wake phrase itself, and reasonUnverified when the node was saying something
+// and the second opinion failed, which on an idle node accepts the detection.
+const (
+	reasonOwnVoice   = "own_voice"
+	reasonUnverified = "unverified"
+)
+
 // wakeAudio is the part of the pre-roll that holds the wake word.
 func (t *wakeTurn) wakeAudio() []float32 {
 	if t.heard != "" {
@@ -88,8 +106,9 @@ func (t *wakeTurn) wakeAudio() []float32 {
 	return wakeflow.WakeAudio(t.pre)
 }
 
-// run plays the detection out: refused by the second opinion
-// ("wake_rejected"), or the turn it starts and its "wake" event.
+// run plays the detection out: left to the node that heard it better, which
+// raises no event, refused ("wake_rejected"), or the turn it starts and its
+// "wake" event.
 func (t *wakeTurn) run(wakeCtx context.Context) {
 	// The follow capture is dropped unless one breath hands it to the ask.
 	dropFollow := func() {
@@ -101,18 +120,36 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	defer dropFollow()
 	defer t.signs.done(false)
+	defer t.claim.Done()
 	detector := detectorSpotter
 	if t.heard != "" {
 		detector = detectorRecognizer
 	}
 	log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s' by the %s\n", t.node.NodeID, t.keyword, detector)
-
-	// Other nodes may hear the same wake word: the loudest answers.
-	from := t.detected
-	if t.heard != "" { // somewhere in the utterance
-		from = from.Add(-time.Duration(float64(len(t.pre)) / captureRate * float64(time.Second)))
+	rejected := func(reason string) protocol.Response {
+		return protocol.Response{
+			Event:     "wake_rejected",
+			NodeID:    t.node.NodeID,
+			Keyword:   t.keyword,
+			Detector:  detector,
+			Reason:    reason,
+			InCall:    t.inCall,
+			Timestamp: time.Now().Unix(),
+		}
 	}
-	claim := t.wakes.Hear(t.node.NodeID, from, t.detected, wakeflow.Level(t.wakeAudio()))
+	if t.ownVoice != nil && t.ownVoice() {
+		log.Printf("[Node:%s] Wake word ignored: gocalis was saying it\n", t.node.NodeID)
+		t.events.Publish(rejected(reasonOwnVoice))
+		return
+	}
+
+	// mine tells what came of the claim: another node may answer instead.
+	mine := func(ok bool, other string) bool {
+		if other != "" {
+			log.Printf("[Node:%s] Wake word answered by '%s'\n", t.node.NodeID, other)
+		}
+		return ok
+	}
 
 	// The turn's VAD hears the node at the wake word's level.
 	if t.node.KWS.VADGain {
@@ -137,7 +174,20 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	spotted := ""
 	if t.verifier != nil {
 		wakeflow.WaitFed(wakeCtx, t.follow, t.postroll)
+	}
+	// The check is for the node that is to answer: the recognizer hears one
+	// room at a time.
+	if !mine(t.claim.First(wakeCtx)) {
+		return
+	}
+	// sure: the recognizer did hear the wake word. Only then is what the node is
+	// saying cut short.
+	sure := t.heard != ""
+	if t.verifier != nil {
+		// Not what was said while it waited for a louder room: a command heard
+		// by halves would count as one in hand.
 		after := t.follow.Snapshot()
+		after = after[:min(len(after), t.postroll)]
 		window := append(append(make([]float32, 0, len(t.pre)+len(after)), t.pre...), after...)
 		verdict := t.verifier.Verify(wakeCtx, t.keyword, window)
 		if verdict.Err != nil {
@@ -147,19 +197,15 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 			verdict.Reason, verdict.Phrase, verdict.Similarity, verdict.Rival, verdict.RivalSimilarity, verdict.Elapsed.Round(time.Millisecond))
 		// What was said near the node is not for the log, unless asked for.
 		logx.Debugf("[Node:%s] Wake check heard %q\n", t.node.NodeID, verdict.Transcript)
-		if !verdict.Accepted {
-			claim.Refuse()
+		sure = verdict.Reason == ai.WakeMatch
+		if !verdict.Accepted || t.overSpeech && !sure {
 			t.signs.refuse()
-			t.events.Publish(protocol.Response{
-				Event:     "wake_rejected",
-				NodeID:    t.node.NodeID,
-				Keyword:   t.keyword,
-				Detector:  detector,
-				Reason:    verdict.Reason,
-				Text:      verdict.Transcript,
-				InCall:    t.inCall,
-				Timestamp: time.Now().Unix(),
-			})
+			event := rejected(verdict.Reason)
+			if verdict.Reason == ai.WakeFailOpen {
+				event.Reason = reasonUnverified
+			}
+			event.Text = verdict.Transcript
+			t.events.Publish(event)
 			return
 		}
 		if verdict.Accepted && verdict.Transcript != "" {
@@ -169,22 +215,55 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 
-	claim.Stand()
-
 	// The recognizer found the wake phrase with a command after it, in the
 	// utterance it has already transcribed: the command is in hand, so there
 	// is nothing to reply to or listen for.
 	inHand := t.heard != "" && len(wakematch.Words(t.command)) > 0
 
+	// What the node is saying gives way to the wake word. The turn holds the
+	// node from here on, so that nothing else waiting to be said starts over the
+	// command.
+	var held *brain.Turn
+	waitCtx := wakeCtx
+	if t.interrupt != nil && !t.inCall && sure {
+		if !mine(t.claim.Answer(wakeCtx)) {
+			return // before anything is cut
+		}
+		turn, err := t.interrupt(wakeCtx)
+		if err != nil {
+			log.Printf("[Node:%s] The wake word could not take the node: %v\n", t.node.NodeID, err)
+		}
+		if errors.Is(err, brain.ErrStopped) {
+			// It ends as an ask that was stopped does: it does not ask for the
+			// node again.
+			t.signs.done(false)
+			t.events.Publish(protocol.Response{
+				Event:     "wake",
+				NodeID:    t.node.NodeID,
+				Keyword:   t.keyword,
+				Detector:  detector,
+				AutoAsk:   true,
+				Status:    "stopped",
+				Timestamp: time.Now().Unix(),
+			})
+			return
+		}
+		if held = turn; held != nil {
+			defer held.Release()
+			waitCtx = held.Context()
+		}
+	}
+
 	// One breath: a command started straight after the wake word, so the
 	// reply would talk over it. The turn takes over the follow capture.
 	followed := false
 	if t.oneBreath && t.follow != nil {
-		wakeflow.WaitFed(wakeCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
+		wakeflow.WaitFed(waitCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
 		followed = wakeflow.SpeechFollows(t.wakeAudio(), t.follow, spotted != "")
 	}
-	if by, ok := claim.Answer(wakeCtx); !ok {
-		log.Printf("[Node:%s] Wake word left to '%s', which heard it at %.0f dBFS (here %.0f)\n", t.node.NodeID, by.Node(), by.Level(), claim.Level())
+	// Only now: a louder room's detection may have come late, and one breath
+	// has waited for it anyway.
+	if !mine(t.claim.Answer(wakeCtx)) {
 		return
 	}
 	if !followed {
@@ -227,6 +306,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				CaptureDelaySeconds: t.node.GetAutoAskCaptureDelaySeconds(1.5),
 				Priority:            t.node.KWS.Priority,
 				InCall:              t.inCall,
+				Turn:                held,
 			}
 			var result ask.Result
 			command := ""
@@ -334,7 +414,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	log.Printf("[Node:%s] TTS: Routing wake reply through brain: \"%s\"\n", t.node.NodeID, replyText)
 	// In a call the reply is for the node alone.
-	if err := t.speak(wakeCtx, replyText); err != nil {
+	if err := t.speak(wakeCtx, replyText); err != nil && !errors.Is(err, brain.ErrStopped) {
 		log.Printf("[Node:%s] TTS: Failed to play wake reply: %v\n", t.node.NodeID, err)
 	}
 }

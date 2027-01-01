@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 
 	"gocalis/internal/audionode"
@@ -23,6 +24,10 @@ var ErrPreempted = errors.New("interrupted by an intercom call")
 // ErrYielded is the cancellation cause of a background turn that gave way to
 // another turn requested for its node.
 var ErrYielded = errors.New("gave way to another turn")
+
+// ErrStopped is the cancellation cause of a turn that was told to stop (the
+// "stop" command), and the error of one dropped while it waited.
+var ErrStopped = errors.New("stopped")
 
 // exclusivePriority orders an exclusive (intercom) waiter ahead of every
 // ordinary one, and backgroundPriority a background waiter behind every one.
@@ -44,7 +49,18 @@ const (
 	// waits behind every other request and gives way to any that arrives
 	// while it holds the node: it is cut off with ErrYielded.
 	backgroundTurn
+	// speechTurn is an ordinary turn that only says a text (tts).
+	speechTurn
+	// overSpeechTurn is an ordinary turn that does not wait for what the node
+	// is saying: a speechTurn that holds the node is stopped (ErrStopped), those
+	// waiting go after it whatever their priority, and the turn goes ahead of the
+	// others with its own priority. Any other holder is waited for.
+	overSpeechTurn
 )
+
+// ordinary tells whether a turn of the kind waits for its node like the rest,
+// and can be stopped.
+func (k turnKind) ordinary() bool { return k != exclusiveTurn && k != backgroundTurn }
 
 // nodeQueue serializes access to a single node's audio output so that at most
 // one "turn" owns the device at a time. A turn is either a speak utterance
@@ -74,8 +90,10 @@ type nodeQueue struct {
 	busy      bool
 	closed    bool
 	exclusive bool                    // an exclusive turn holds or is taking over the node
-	yielding  bool                    // the current holder is a background turn
-	preempt   context.CancelCauseFunc // cancels the current holder's turn context
+	holder    turnKind                // what the current holder is, while busy
+	turn      context.Context         // the current holder's turn context
+	preempt   context.CancelCauseFunc // cancels it
+	expected  map[*expectedTurn]bool  // turns announced but not requested yet
 }
 
 func newNodeQueue() *nodeQueue {
@@ -125,18 +143,23 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 	}
 	if exclusive {
 		q.exclusive = true
-		if q.busy && q.preempt != nil {
+		if q.busy {
 			q.preempt(ErrPreempted)
 		}
 		// Ordinary waiters must notice the takeover and leave.
 		q.cond.Broadcast()
-	} else if kind == ordinaryTurn && q.busy && q.yielding && q.preempt != nil {
+	} else if kind.ordinary() && q.busy && q.holder == backgroundTurn {
 		// A background turn gives way to every other.
 		q.preempt(ErrYielded)
+	} else if kind == overSpeechTurn && q.busy && q.holder == speechTurn {
+		q.preempt(ErrStopped)
 	}
 
-	w := &waiter{priority: priority, seq: q.seq}
 	q.seq++
+	w := &waiter{kind: kind, priority: priority, seq: q.seq}
+	if kind == overSpeechTurn {
+		w.seq = 0
+	}
 	heap.Push(&q.pq, w)
 
 	// Wake parked waiters without a watcher goroutine per queued turn.
@@ -155,6 +178,9 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 		if err == nil && !exclusive && q.exclusive {
 			err = ErrIntercomActive
 		}
+		if err == nil && w.stopped {
+			err = ErrStopped
+		}
 		if err != nil {
 			if w.index >= 0 {
 				heap.Remove(&q.pq, w.index)
@@ -166,12 +192,11 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 			q.mu.Unlock()
 			return nil, nil, err
 		}
-		if !q.busy && q.pq.Len() > 0 && q.pq[0] == w {
-			heap.Pop(&q.pq)
+		if !q.busy && q.next() == w {
+			heap.Remove(&q.pq, w.index)
 			q.busy = true
-			q.yielding = kind == backgroundTurn
 			turnCtx, cancel := context.WithCancelCause(ctx)
-			q.preempt = cancel
+			q.holder, q.turn, q.preempt = kind, turnCtx, cancel
 			q.mu.Unlock()
 
 			var once sync.Once
@@ -179,8 +204,7 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 				once.Do(func() {
 					q.mu.Lock()
 					q.busy = false
-					q.yielding = false
-					q.preempt = nil
+					q.turn, q.preempt = nil, nil
 					if exclusive {
 						q.exclusive = false
 					}
@@ -194,21 +218,103 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 	}
 }
 
+// next is the waiter that gets the node once it is free, nil without one: the
+// first in order, but no speechTurn while an overSpeechTurn waits. q.mu is held.
+func (q *nodeQueue) next() *waiter {
+	over := slices.ContainsFunc(q.pq, func(w *waiter) bool { return w.kind == overSpeechTurn })
+	var first *waiter
+	for i, w := range q.pq {
+		if over && w.kind == speechTurn {
+			continue
+		}
+		if first == nil || q.pq.Less(i, first.index) {
+			first = w
+		}
+	}
+	return first
+}
+
+// stop ends the ordinary turn that holds the node (cause ErrStopped), only a
+// speechTurn with speechOnly, and, with queued, the ordinary ones that wait for
+// it. An intercom call and its tones are left alone. It tells whether there was
+// anything to stop.
+func (q *nodeQueue) stop(speechOnly, queued bool) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	stopped := false
+	if q.busy && q.turn.Err() == nil && (q.holder == speechTurn || !speechOnly && q.holder.ordinary()) {
+		q.preempt(ErrStopped)
+		stopped = true
+	}
+	if queued {
+		for _, w := range q.pq {
+			if w.kind.ordinary() && !w.stopped {
+				w.stopped, stopped = true, true
+			}
+		}
+		for e := range q.expected {
+			e.dropped()
+			stopped = true
+		}
+		clear(q.expected)
+		q.cond.Broadcast()
+	}
+	return stopped
+}
+
+// speaking tells whether a speechTurn holds the node.
+func (q *nodeQueue) speaking() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.busy && q.holder == speechTurn
+}
+
+// expectedTurn is a turn whose audio is still being made: a broadcast takes its
+// nodes only once it has it. A stop of what waits for the node drops it too.
+type expectedTurn struct {
+	q       *nodeQueue
+	dropped func() // called when a stop drops it, with the queue locked
+}
+
+func (q *nodeQueue) expect(dropped func()) *expectedTurn {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	e := &expectedTurn{q: q, dropped: dropped}
+	if q.expected == nil {
+		q.expected = make(map[*expectedTurn]bool)
+	}
+	q.expected[e] = true
+	return e
+}
+
+// over ends the expectation: the turn is requested now, or never will be. It
+// tells whether it still stood.
+func (e *expectedTurn) over() bool {
+	e.q.mu.Lock()
+	defer e.q.mu.Unlock()
+	stood := e.q.expected[e]
+	delete(e.q.expected, e)
+	return stood
+}
+
 // turnErr reports the error of a turn that was cut short as what cut it: an
 // intercom call taking the node over (ErrPreempted), the far side of a node
-// hanging up (audionode.ErrHungUp), or, for a background turn, another turn
-// (ErrYielded), so callers see why instead of a bare "context canceled".
+// hanging up (audionode.ErrHungUp), a stop (ErrStopped), or, for a background
+// turn, another turn (ErrYielded), so callers see why instead of a bare "context
+// canceled".
 func turnErr(turnCtx context.Context, err error) error {
 	if err == nil || turnCtx == nil {
 		return err
 	}
-	if cause := context.Cause(turnCtx); errors.Is(cause, ErrPreempted) || errors.Is(cause, audionode.ErrHungUp) || errors.Is(cause, ErrYielded) {
+	if cause := context.Cause(turnCtx); errors.Is(cause, ErrPreempted) || errors.Is(cause, audionode.ErrHungUp) || errors.Is(cause, ErrStopped) || errors.Is(cause, ErrYielded) {
 		return cause
 	}
 	return err
 }
 
 type waiter struct {
+	kind     turnKind
+	stopped  bool // dropped by a stop
 	priority int
 	seq      uint64
 	index    int
@@ -254,7 +360,7 @@ func (pq *waiterPQ) Pop() any {
 func (q *nodeQueue) close() {
 	q.mu.Lock()
 	q.closed = true
-	if q.busy && q.preempt != nil {
+	if q.busy {
 		q.preempt(audionode.ErrHungUp)
 	}
 	q.cond.Broadcast()

@@ -119,7 +119,10 @@ module.exports = function(RED) {
                     return;
                 }
 
-                node.status({ fill: "green", shape: "dot", text: "done" });
+                // Told to stop ("gocalis stop"): over as well, and not an error.
+                node.status(result.status === "stopped"
+                    ? { fill: "yellow", shape: "dot", text: "stopped" }
+                    : { fill: "green", shape: "dot", text: "done" });
                 send(msg);
                 done();
             } catch (err) {

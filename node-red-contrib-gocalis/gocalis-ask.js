@@ -207,9 +207,9 @@ module.exports = function(RED) {
                     node.status({ fill: "yellow", shape: "ring", text: "silence timeout" });
                     send([null, msg]);
                     done();
-                } else if (result.status === "unanswered" || result.status === "hung_up") {
+                } else if (result.status === "unanswered" || result.status === "hung_up" || result.status === "stopped") {
                     // A node somebody has to answer: nobody did, or they left
-                    // before giving an answer.
+                    // before giving an answer. Or it was told to stop.
                     node.status({ fill: "yellow", shape: "ring", text: result.status.replace("_", " ") });
                     send([null, msg]);
                     done();

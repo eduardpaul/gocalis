@@ -54,18 +54,20 @@ type CallHold interface {
 
 // callSeat is what the intercom engine registers for a node in a call.
 type callSeat struct {
+	call any
 	tap  func(samples []float32)
 	line CallLine
 }
 
-// EnterCall registers a node as being in an intercom call. Until LeaveCall,
+// EnterCall registers a node as being in an intercom call, which call tells from
+// the others (any value that can be compared). Until LeaveCall,
 // every mic chunk delivered to ForwardRawAudio for that node is handed to tap
 // (raw float32, model rate, NOT VAD-gated), which mixes it into the call, and
 // line reaches the node inside the call.
-func (b *Brain) EnterCall(nodeID string, tap func(samples []float32), line CallLine) {
+func (b *Brain) EnterCall(nodeID string, call any, tap func(samples []float32), line CallLine) {
 	b.callsMu.Lock()
 	defer b.callsMu.Unlock()
-	b.calls[nodeID] = callSeat{tap: tap, line: line}
+	b.calls[nodeID] = callSeat{call: call, tap: tap, line: line}
 }
 
 // LeaveCall removes the node's intercom call registration (if any).

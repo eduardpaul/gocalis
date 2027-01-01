@@ -247,6 +247,8 @@ func TestIntercomClientScopes(t *testing.T) {
 		code        int
 	}{
 		{"maria-token-0123456789", `{"action":"tts","node_id":"door","text":"hola"}`, http.StatusForbidden},
+		{"maria-token-0123456789", `{"action":"stop","node_id":"door"}`, http.StatusForbidden},
+		{"admin-token-0123456789", `{"action":"stop","node_id":"door"}`, http.StatusAccepted},
 		{"maria-token-0123456789", `{"action":"intercom","node_ids":["door","hall"]}`, http.StatusForbidden},
 		{"maria-token-0123456789", `{"action":"intercom_stop","node_id":"maria"}`, http.StatusAccepted},
 		{"maria-token-0123456789", `{"action":"intercom_stop","node_id":"bob"}`, http.StatusForbidden},

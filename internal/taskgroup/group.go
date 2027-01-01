@@ -28,6 +28,16 @@ func New(ctx context.Context, limit int) *Group {
 // Start reserves a slot and links the caller's context to the group lifetime.
 // finish must be called exactly once after all work using the slot ends.
 func (g *Group) Start(parent context.Context) (context.Context, func(), error) {
+	return g.start(parent, 1)
+}
+
+// StartBrief is Start for work that is over at once: it is joined like the
+// rest but takes no slot, so it gets in when the group is full.
+func (g *Group) StartBrief(parent context.Context) (context.Context, func(), error) {
+	return g.start(parent, 0)
+}
+
+func (g *Group) start(parent context.Context, slots int) (context.Context, func(), error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed || g.ctx.Err() != nil {
@@ -36,10 +46,10 @@ func (g *Group) Start(parent context.Context) (context.Context, func(), error) {
 	if err := parent.Err(); err != nil {
 		return nil, nil, err
 	}
-	if g.active >= g.limit {
+	if slots > 0 && g.active >= g.limit {
 		return nil, nil, ErrBusy
 	}
-	g.active++
+	g.active += slots
 	g.wg.Add(1)
 	ctx, cancel := context.WithCancel(parent)
 	stop := context.AfterFunc(g.ctx, cancel)
@@ -49,7 +59,7 @@ func (g *Group) Start(parent context.Context) (context.Context, func(), error) {
 			stop()
 			cancel()
 			g.mu.Lock()
-			g.active--
+			g.active -= slots
 			g.mu.Unlock()
 			g.wg.Done()
 		})

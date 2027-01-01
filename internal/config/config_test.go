@@ -72,6 +72,24 @@ func TestRejectInvalidConfiguration(t *testing.T) {
 	}
 }
 
+// kws.wake_while_speaking is for a node that does not hear itself, with a second
+// opinion to ask before anything is cut.
+func TestWakeWhileSpeakingNeeds(t *testing.T) {
+	const (
+		kws    = "    kws:\n      enabled: true\n      engine: livekit\n      model: wake.onnx\n      keyword: AMBROSIO\n      wake_while_speaking: true\n"
+		verify = "      verify:\n        enabled: true\n"
+		echo   = "    audio:\n      echo_cancellation: true\n"
+	)
+	if cfg, err := loadText(t, minimalConfig+echo+kws+verify); err != nil || !cfg.Nodes[0].KWS.WakeWhileSpeaking {
+		t.Fatalf("refused: %v", err)
+	}
+	for name, text := range map[string]string{"kws.verify": echo + kws, "echo_cancellation": kws + verify} {
+		if _, err := loadText(t, minimalConfig+text); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("without %s: %v", name, err)
+		}
+	}
+}
+
 // nemoConfig selects the NeMo transducer, which needs a joiner as well.
 var nemoConfig = strings.Replace(strings.Replace(minimalConfig, "engine: moonshine", "engine: nemo_transducer", 1),
 	"    tokens: tokens.txt", "    joiner: joiner.onnx\n    tokens: tokens.txt", 1)
@@ -253,6 +271,17 @@ func TestPluginWakeWord(t *testing.T) {
 	}
 	if cfg.CaptureNodes() != 2 || !cfg.WakeNodes()["door"] || cfg.WakeNodes()["room"] {
 		t.Fatalf("capture nodes %d, wake nodes %v", cfg.CaptureNodes(), cfg.WakeNodes())
+	}
+}
+
+// The node of a plugin is known before it is up, with a wake word or without.
+func TestWakeNodesListsEveryNode(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig+"plugins:\n  - id: kitchen\n    type: satellite\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasWake, known := cfg.WakeNodes()["kitchen"]; !known || hasWake {
+		t.Fatalf("kitchen: known %v, wake word %v", known, hasWake)
 	}
 }
 
@@ -544,5 +573,18 @@ func TestUnattendedNodesMustExist(t *testing.T) {
 	}
 	if _, err := loadText(t, "intercom:\n  unattended: [rom]\n"+minimalConfig); err == nil {
 		t.Fatal("a node that is not there was accepted")
+	}
+}
+
+func TestEchoCancellationOfALocalNode(t *testing.T) {
+	cfg, err := loadText(t, minimalConfig+"    audio:\n      echo_cancellation: true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Nodes[0].CancelsEcho() {
+		t.Error("audio.echo_cancellation is not taken")
+	}
+	if cfg, err = loadText(t, minimalConfig); err != nil || cfg.Nodes[0].CancelsEcho() {
+		t.Errorf("by default: %v, error %v", cfg.Nodes[0].CancelsEcho(), err)
 	}
 }

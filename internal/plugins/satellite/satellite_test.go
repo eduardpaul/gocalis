@@ -194,6 +194,22 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+// The device says whether it takes its own sound out of its microphone.
+func TestEchoFree(t *testing.T) {
+	for text, want := range map[string]bool{
+		"{listen: ':9095', token: x}":                  false,
+		"{listen: ':9095', token: x, echo_free: true}": true,
+	} {
+		p, err := New(settings(t, text), plugin.Host{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := audionode.IsEchoFree(p); got != want {
+			t.Errorf("%s: echo free = %v", text, got)
+		}
+	}
+}
+
 func TestRefusesAWrongToken(t *testing.T) {
 	r := start(t, nil)
 	for _, header := range []http.Header{nil, {"Authorization": {"Bearer nope"}}} {

@@ -54,9 +54,9 @@ All AI modules are decoupled using clean interfaces that natively support both *
 
 ### 1. TTS (Text-to-Speech with Queue Serialization)
 *   **File Output**: `SynthesizeToFile(ctx context.Context, text string, outputPath string, opts JobOptions) error` — submits task to queue, waits, and saves WAV to disk.
-*   **Stream Output**: `SynthesizeToStream(ctx context.Context, text string, opts JobOptions) (AudioStream, error)` — submits the task to the queue and returns a stream reader (`ReadPCM16(ctx, chunkSize)`) **before** synthesis finishes. Audio chunks are emitted as they are produced by the Sherpa generation callback, so the first audio can play while later audio is still being synthesized (lower first-audio latency). The brain's single-node `Speak` path uses `AudioNode.PlayStream` to play chunks as they arrive.
+*   **Stream Output**: `SynthesizeToStream(ctx context.Context, text string, opts JobOptions) (AudioStream, error)` — submits the task to the queue and returns a stream reader (`ReadPCM16(ctx, chunkSize)`) **before** synthesis finishes. The text is synthesized one sentence at a time, so the first plays while the next ones are still to be made. Where the voice makes audio slower than it plays (Supertonic on one thread of a Raspberry Pi 5), the start is held back just long enough, by the pace of the sentences before, for the rest to be ready in time: later than the first sentence, sooner than the whole of a text of several, and without silences in the middle. What separates two sentences is told by the form of the text alone (punctuation, line breaks); where that leaves a doubt ("Sr. García") they stay together, and one over 300 characters is cut at a comma or a space. The brain's single-node `Speak` path uses `AudioNode.PlayStream` to play chunks as they arrive.
 *   *Scheduling*: Priority is carried by `JobOptions` (a submission/scheduler concern) rather than leaking into the domain method signatures.
-*   *Optimization*: The synthesizer implements an internal **priority worker queue** with bounded, stable priority admission. Concurrent requests (e.g. from multiple audio nodes or Node-RED automation) are serialized automatically so the heavy ONNX synthesis runs one request at a time (preventing CPU thread thrashing and latency spikes). Generation buffers at most two seconds of PCM and applies cancellation-aware backpressure. Broadcast commands synthesize once and share immutable PCM across nodes.
+*   *Optimization*: The synthesizer implements an internal **priority worker queue** with bounded, stable priority admission. Concurrent requests (e.g. from multiple audio nodes or Node-RED automation) are serialized automatically so the heavy ONNX synthesis runs one job at a time (preventing CPU thread thrashing and latency spikes). Each sentence of a streamed text is a job of its own, so more urgent speech gets in between two of them. Synthesis never waits for playback: with about eight seconds of audio ready the next sentence is left for later, and the worker goes on to other work. A cancelled text stops after the sentence under way at the latest. Files and the phrase cache are made of the whole text in one job. Broadcast commands synthesize once and share immutable PCM across nodes.
 
 ### 2. ASR (Speech-to-Text)
 *   **Samples Input**: `TranscribeSamples(ctx context.Context, samples []float32, sampleRate int, opts JobOptions) (string, error)` — transcribes an in-memory PCM buffer (resampling to 16 kHz when needed). This is the primary path used by the live `/ask` capture flow (no temp-WAV round-trip).
@@ -146,6 +146,45 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     }
     ```
 
+*   **Stop command** (`"all"`: every node):
+    ```json
+    {
+      "action": "stop",
+      "node_id": "kitchen"
+    }
+    ```
+    Returns (`stopped`: whether there was anything to stop, `node_ids`: where):
+    ```json
+    {
+      "event": "stop_completed",
+      "node_id": "kitchen",
+      "node_ids": ["kitchen"],
+      "status": "success",
+      "stopped": true
+    }
+    ```
+    It cuts short what the node is doing: a `tts`, a `play` or an `ask`, also
+    while the node is still connecting or ringing. What waits for the node stays
+    and follows; `"queued": true` drops it too. An idle node is not an error, an
+    unknown one is. An intercom call, and what is said inside one (`call_mode`),
+    goes on: that is `intercom_stop`. Stop works however busy gocalis is.
+
+    The request that was cut completes with status `stopped`: a `tts` or `play`
+    with about how much of it was heard, an `ask`, or the `wake` of a turn the wake
+    word started (`auto_ask`), without a transcription. A
+    broadcast stopped on some of its nodes plays on and succeeds on the others.
+    ```json
+    {
+      "event": "tts_completed",
+      "node_id": "kitchen",
+      "status": "stopped",
+      "played_seconds": 2.4
+    }
+    ```
+    What the device itself has already taken is still heard: up to 0.2 s on a
+    `satellite`, and as much as go2rtc and the camera hold on an `rtc_stream`
+    talkback.
+
 ### 2. Events Broadcast (Go Proxy -> Node-RED)
 *   **Wake word trigger**:
     ```json
@@ -166,6 +205,8 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
       "text": "pon la alfombra en el pasillo"
     }
     ```
+    `reason` `own_voice` means that gocalis was saying the wake phrase itself, and
+    `unverified` that the check failed while the node was saying something.
 *   **Speaker identified**:
     ```json
     {
@@ -221,7 +262,7 @@ Publish JSON payloads to:
       "audio_file": "received_audio.wav"
     }
     ```
-*   `gocalis/cmd/ask` and `gocalis/cmd/play` take the same payloads as over WebSocket.
+*   `gocalis/cmd/ask`, `gocalis/cmd/play` and `gocalis/cmd/stop` take the same payloads as over WebSocket.
 *   `gocalis/cmd/intercom`
     ```json
     {
@@ -508,12 +549,41 @@ Five per-node options under `kws:`, after Home Assistant's Voice Support app
   say): a command in the same utterance is taken at once, the node hearing
   the stop chime alone.
 
-When several nodes hear the same wake word, only the one that heard it loudest
-answers; there is nothing to configure
-([how](docs/wake-word.md#several-devices-hear-the-same-wake-word)).
-
 `tools/wakeeval` measures the first three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.
+
+#### One wake word, one room
+
+When several nodes hear one person say the wake word, one of them answers: the
+one that heard it loudest. The others stay as they were, without a chime or an
+event; the log says which node answered. There is nothing to configure. Detections up
+to 1.5 s apart are taken for one wake word, in a call too, so two people who say
+it in two rooms at that same moment get one answer. With a single node that has
+its wake word on nothing changes; with more, a node without `verify` answers 0.3 s
+later ([details](docs/wake-word.md#one-wake-word-one-room)).
+
+Nor does gocalis wake itself: while it says something that holds the wake phrase
+("Soy Ambrosio, ..."), in whatever room, and for 1.5 s after, detections raise
+`wake_rejected` with `reason: own_voice`. This goes by the text, so it does not
+cover a recording (`play`).
+
+#### The wake word while the node speaks
+
+`kws.wake_while_speaking: true` (off by default) has a node listen for its wake
+word while it says a `tts`. Saying it cuts that short, as the `stop` command does,
+and the turn starts as on an idle node. It needs:
+
+- `verify.enabled`: nothing is cut before the recognizer has heard the wake
+  phrase. A check that fails or hears nothing, which on an idle node accepts the
+  detection, cuts nothing.
+- a node whose microphone does not carry what it plays: `echo_cancellation` under
+  `audio` or `rtc_stream`, or a plugin's `echo_free`. Without it gocalis refuses
+  the configuration, or, for a plugin's node, logs that the option is ignored.
+
+Only the room that answers is cut: another one that is speaking goes on, as do the
+other rooms of a broadcast. A `play`, an `ask` (its prompt has `barge_in`) and an
+intercom call are not cut, and neither is a text that holds the wake phrase. Where
+another room can still be heard over the command, set `ignore_quieter_db`.
 
 ### Sound meter (lights that follow the music)
 
@@ -902,6 +972,7 @@ plugins:
       listen: "192.168.1.10:9095"    # where the device connects: an address its network reaches
       token: "a-long-random-string"  # the same one in the device's firmware
       output_gain_db: -12            # volume of all that is played on it (default 0)
+      echo_free: false               # its microphone never carries what it plays (default false)
     node:
       kws: {...}                     # as on any node
 ```
@@ -913,7 +984,8 @@ node. The node is there while the device is connected (`node_ready`,
 one device: a second one needs an entry with a port of its own.
 
 The microphone is not listened to while gocalis speaks on the node, as on any
-node that does not declare its echo cancelled. The audio and the token go over
+node that does not declare its echo cancelled. A device that does cancel it says
+so with `echo_free: true`, which is what `barge_in` needs. The audio and the token go over
 the network unencrypted: keep the port inside the home network.
 
 For a device of another make, the protocol is a WebSocket opened with

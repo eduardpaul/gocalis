@@ -208,3 +208,94 @@ func TestIntercomEndsAskCleanly(t *testing.T) {
 		t.Fatal("ASR ran on audio captured during the takeover")
 	}
 }
+
+// TestStopEndsAskAtAnyStage checks an ask that is told to stop while it
+// listens, and while it waits for somebody to answer.
+func TestStopEndsAskAtAnyStage(t *testing.T) {
+	b := brain.New(testTTS{})
+	p := node.NewPhysicalNode("test", "local")
+	defer p.Close()
+	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: &audionode.Stub{}})
+	defer b.UnregisterNode("test")
+	line := node.NewPhysicalNode("phone", "phone")
+	defer line.Close()
+	b.RegisterNode("phone", &brain.NodeHandle{Node: line, Audio: &audionode.PhoneStub{}})
+	defer b.UnregisterNode("phone")
+	asr := &testASR{}
+	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
+
+	for _, c := range []struct {
+		node  *node.PhysicalNode
+		state node.NodeState
+	}{{p, node.StateListening}, {line, node.StateRinging}} {
+		id := c.node.NodeID
+		done := make(chan Result, 1)
+		go func() { done <- e.Run(context.Background(), Config{NodeID: id, VADTimeoutSeconds: 5}) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for c.node.GetState() != c.state {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never got to %s", id, c.state)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if stopped, err := b.Stop(id, false); err != nil || len(stopped) != 1 {
+			t.Fatalf("Stop = %v, %v", stopped, err)
+		}
+		select {
+		case r := <-done:
+			if r.Status != "stopped" || r.Transcription != "" || len(asr.samples) != 0 {
+				t.Fatalf("%s: %+v", id, r)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: the ask went on", id)
+		}
+	}
+}
+
+// TestStopEndsAskWithTheCommandInHand checks that a command the caller brought
+// is not handed back as a success once its turn was told to stop.
+func TestStopEndsAskWithTheCommandInHand(t *testing.T) {
+	b := brain.New(testTTS{})
+	p := node.NewPhysicalNode("test", "local")
+	defer p.Close()
+	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: &audionode.Stub{}})
+	defer b.UnregisterNode("test")
+	turn, err := b.AcquireNode(context.Background(), "test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Release()
+	if stopped, _ := b.Stop("test", false); len(stopped) != 1 {
+		t.Fatal("nothing was stopped")
+	}
+	r := NewEngine(b, &testASR{}, nil, config.SpeakerIDConfig{}).Run(context.Background(),
+		Config{NodeID: "test", Turn: turn, Captured: make([]float32, 16000), Transcript: "abre la puerta"})
+	if r.Status != "stopped" || r.Transcription != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// stoppingSpeakerID tells its node to stop while it works out who spoke.
+type stoppingSpeakerID struct {
+	ai.SpeakerIdentifier
+	stop func()
+}
+
+func (s *stoppingSpeakerID) IdentifySamples([]float32, int) (string, error) {
+	s.stop()
+	return "ana", nil
+}
+
+func TestStopEndsAskWhileTheSpeakerIsVerified(t *testing.T) {
+	b := brain.New(testTTS{})
+	p := node.NewPhysicalNode("test", "local")
+	defer p.Close()
+	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: &audionode.Stub{}})
+	defer b.UnregisterNode("test")
+	id := &stoppingSpeakerID{stop: func() { _, _ = b.Stop("test", false) }}
+	r := NewEngine(b, &testASR{}, id, config.SpeakerIDConfig{}).Run(context.Background(),
+		Config{NodeID: "test", RequireSpeakerID: true, Captured: make([]float32, 16000), Transcript: "abre la puerta"})
+	if r.Status != "stopped" || r.Transcription != "" || r.Speaker != "" {
+		t.Fatalf("%+v", r)
+	}
+}

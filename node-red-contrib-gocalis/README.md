@@ -34,7 +34,7 @@ Plays synthesized Text-To-Speech (TTS) audio out loud through the system speaker
 * **Node ID**: The physical satellite node to play the audio on (defaults to `"default"`). Can be overridden dynamically via `msg.node_id` or `msg.room`.
 * **TTS Text**: The message to synthesize (can also be passed dynamically in `msg.payload`).
 * **In a call**: What to do when the node is in an intercom call. By default the request fails (`"node is in an intercom call"`); it can instead be said inside the call, to that node alone or to everyone in it. Overridable via `msg.call_mode` (`"node"` / `"all"`).
-* **Output**: Sends a message when playback finishes, allowing you to sequence actions.
+* **Output**: Sends a message when playback finishes, allowing you to sequence actions. Cut short by `gocalis stop` it sends one too, with `msg.status` `"stopped"` (otherwise `"success"`) and `msg.payload.played_seconds`, about how much was heard. The same goes for `gocalis play`.
 
 ### 3. `gocalis ask`
 An interactive prompt-and-capture node. Plays a TTS prompt, then records and transcribes the user's voice command.
@@ -49,7 +49,7 @@ An interactive prompt-and-capture node. Plays a TTS prompt, then records and tra
     * `msg.speaker`: The verified speaker's name.
     * `msg.node_id`: The originating physical node ID.
     * `msg.audio_wav_base64`: The captured audio as a WAV base64 string.
-  * **Output 2 (Timeout / Failed)**: Emits if VAD times out (silence) or speaker verification fails.
+  * **Output 2 (Timeout / Failed)**: Emits if VAD times out (silence), speaker verification fails, or the ask is cut short by `gocalis stop` (`msg.status` `"stopped"`).
 
 ### 4. `gocalis wake` (Wake Word Trigger)
 A real-time listener node that triggers when the background wakeword detection loop hears the wake word (e.g., *"Alfred"* or *"Hey Bro"*).
@@ -96,7 +96,13 @@ Changes settings of a node while Gocalis runs, and reports what Gocalis says abo
   * **Output 1 (Command sent)**: The request as it went to Gocalis.
   * **Output 2 (Node events)**: `node_ready` (the node is up), `node_gone` and `settings_changed`, of the configured node or of all, whoever caused them. `msg.settings` is the node's settings now (`{"wake": true}`; empty for a node without a wake word).
 
-### 8. `gocalis stt` (Speech-to-Text on Files)
+### 8. `gocalis stop` (Cut Short)
+Cuts short what a node is saying, playing or asking, also while it is still connecting or ringing. An intercom call is not touched: that is `gocalis intercom` with `"stop"`.
+* **Node**: The node ID, or `all` for every node. Overridable via `msg.node_id`.
+* **Queue too**: Also drop what waits for the node. By default it stays and follows. Overridable via `msg.queued`.
+* **Output**: `msg.stopped` tells whether there was anything to stop and `msg.node_ids` on which nodes. An idle node is not an error.
+
+### 9. `gocalis stt` (Speech-to-Text on Files)
 A stateless file transcription node.
 * **Audio Source**: Can be a file path string or a raw Buffer passed in `msg.payload` containing the audio file.
 * **Verify Speaker**: If enabled, runs biometric voice verification to check the speaker's identity on the file.
@@ -105,7 +111,7 @@ A stateless file transcription node.
   * `msg.transcription`: The transcribed text.
   * `msg.speaker`: The identified speaker (if verification was enabled).
 
-### 9. `gocalis tts` (Text-to-Speech to Files)
+### 10. `gocalis tts` (Text-to-Speech to Files)
 A stateless speech synthesis node.
 * **TTS Text**: The text to synthesize (can also be passed dynamically in `msg.payload`).
 * **Outputs**:
