@@ -3,15 +3,19 @@ package localaudio
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"gocalis/internal/audionode"
 	"gocalis/internal/config"
@@ -22,10 +26,31 @@ import (
 // reopenMax; a capture that ran stableAfter starts again from reopenMin. Variables for the tests.
 var (
 	recordCommand = "arecord"
+	playCommand   = "aplay"
 	reopenMin     = time.Second
 	reopenMax     = 10 * time.Second
 	stableAfter   = 30 * time.Second
 )
+
+// What was handed over and not heard yet plays on after a change of level, such
+// as music getting quieter for a voice: what aplay has in its own buffer, and
+// what waits in the pipe to it. The pipe takes 64 KB, over a second of a voice,
+// and cannot be made smaller than a page (16 KB on a Raspberry Pi 5), so it is
+// not filled.
+const (
+	playBuffer = 80 * time.Millisecond
+	pipeAhead  = 60 * time.Millisecond
+	pipePoll   = 5 * time.Millisecond
+)
+
+// unread is how many bytes the pipe holds.
+func unread(w *os.File) int {
+	n := 0
+	if conn, err := w.SyscallConn(); err == nil {
+		_ = conn.Control(func(fd uintptr) { n, _ = unix.IoctlGetInt(int(fd), unix.TIOCINQ) })
+	}
+	return n
+}
 
 // LocalAudioNode implements audionode.AudioNode by running arecord and aplay subprocesses.
 type LocalAudioNode struct {
@@ -284,11 +309,6 @@ func (l *LocalAudioNode) readLoop(cmd *exec.Cmd, out io.ReadCloser) string {
 	return why
 }
 
-// Play implements audionode.AudioNode.
-func (l *LocalAudioNode) Play(ctx context.Context, pcm16 []int16, sampleRate int) error {
-	return l.PlayStream(ctx, audionode.NewSliceSource(pcm16, sampleRate))
-}
-
 // PlayStream implements audionode.AudioNode.
 func (l *LocalAudioNode) PlayStream(ctx context.Context, src audionode.PCM16Source) error {
 	l.mu.Lock()
@@ -301,7 +321,8 @@ func (l *LocalAudioNode) PlayStream(ctx context.Context, src audionode.PCM16Sour
 	sampleRate := src.SampleRate()
 	log.Printf("[LocalAudioNode:%s] Playing stream on device %s via aplay...\n", l.nodeCfg.NodeID, device)
 
-	cmd := exec.CommandContext(ctx, "aplay",
+	cmd := exec.CommandContext(ctx, playCommand,
+		"--buffer-time", strconv.FormatInt(playBuffer.Microseconds(), 10),
 		"-t", "raw",
 		"-f", "S16_LE",
 		"-r", fmt.Sprintf("%d", sampleRate),
@@ -311,19 +332,27 @@ func (l *LocalAudioNode) PlayStream(ctx context.Context, src audionode.PCM16Sour
 
 	cmd.Stderr = os.Stderr
 
-	stdin, err := cmd.StdinPipe()
+	out, stdin, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("failed to create aplay stdin pipe: %w", err)
 	}
-
-	if err := cmd.Start(); err != nil {
+	cmd.Stdin = out
+	err = cmd.Start()
+	_ = out.Close()
+	if err != nil {
 		_ = stdin.Close()
 		return fmt.Errorf("failed to start aplay: %w", err)
 	}
 
 	defer stdin.Close()
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	exited := make(chan struct{})
+	var exit error
+	go func() { exit = cmd.Wait(); close(exited) }()
+	defer func() { _ = cmd.Process.Kill(); <-exited }()
 
+	ahead := int(pipeAhead*time.Duration(sampleRate)/time.Second) * 2
+	room := time.NewTicker(pipePoll)
+	defer room.Stop()
 	chunkSize := 1024
 	byteBuf := make([]byte, chunkSize*2)
 	for {
@@ -338,6 +367,13 @@ func (l *LocalAudioNode) PlayStream(ctx context.Context, src audionode.PCM16Sour
 			for i, value := range chunk {
 				binary.LittleEndian.PutUint16(byteBuf[i*2:], uint16(value))
 			}
+			for unread(stdin) > ahead {
+				select {
+				case <-room.C:
+				case <-exited:
+					return fmt.Errorf("aplay ended: %w", errors.Join(ctx.Err(), exit))
+				}
+			}
 			if _, err := stdin.Write(byteBuf[:len(chunk)*2]); err != nil {
 				return err
 			}
@@ -350,11 +386,12 @@ func (l *LocalAudioNode) PlayStream(ctx context.Context, src audionode.PCM16Sour
 		}
 	}
 	_ = stdin.Close()
-	if err := cmd.Wait(); err != nil {
+	<-exited
+	if exit != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("aplay failed: %w", err)
+		return fmt.Errorf("aplay failed: %w", exit)
 	}
 
 	return nil

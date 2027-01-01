@@ -192,7 +192,7 @@ func TestCallAnsweredTalkedAndReleased(t *testing.T) {
 	}
 
 	began := time.Now()
-	if err := p.Play(context.Background(), make([]int16, 4800), 24000); err != nil { // 200 ms
+	if err := p.PlayStream(context.Background(), audionode.NewSliceSource(make([]int16, 4800), 24000)); err != nil { // 200 ms
 		t.Fatal(err)
 	}
 	if took := time.Since(began); took < 150*time.Millisecond || took > 600*time.Millisecond {
@@ -212,7 +212,7 @@ func TestCallAnsweredTalkedAndReleased(t *testing.T) {
 	if !closed(r.line.Gone()) {
 		t.Error("the line is not gone")
 	}
-	if err := p.Play(context.Background(), make([]int16, 320), 16000); !errors.Is(err, audionode.ErrHungUp) {
+	if err := p.PlayStream(context.Background(), audionode.NewSliceSource(make([]int16, 320), 16000)); !errors.Is(err, audionode.ErrHungUp) {
 		t.Errorf("playing to nobody: %v", err)
 	}
 	if len(pr.texts) != 0 {
@@ -305,7 +305,9 @@ func TestConnectionLost(t *testing.T) {
 	ringing := call(context.Background(), p)
 	pr.next("call")
 	played := make(chan error, 1)
-	go func() { played <- p.Play(context.Background(), make([]int16, 16000*5), 16000) }()
+	go func() {
+		played <- p.PlayStream(context.Background(), audionode.NewSliceSource(make([]int16, 16000*5), 16000))
+	}()
 	time.Sleep(50 * time.Millisecond)
 
 	again := connect(t, p, url)

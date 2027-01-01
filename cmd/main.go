@@ -18,6 +18,7 @@ import (
 
 	"gocalis/internal/ai"
 	"gocalis/internal/audio"
+	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/httpsec"
@@ -680,7 +681,7 @@ func runRTCLoopbackMode(cfg *config.Config, nodeID, streamName, sendCodec string
 			log.Println("RTCLoopback: no incoming samples captured; retrying after 2s")
 		} else {
 			log.Printf("RTCLoopback: cycle %d playing captured audio", cycle)
-			if err := client.Play(ctx, audio.FloatToPCM16(recorded), 16000); err != nil {
+			if err := client.PlayStream(ctx, audionode.NewSliceSource(audio.FloatToPCM16(recorded), 16000)); err != nil {
 				log.Printf("RTCLoopback: playback failed: %v", err)
 				return
 			}

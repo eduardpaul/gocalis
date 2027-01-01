@@ -246,7 +246,8 @@ today. Music needs that declaration: without it the device could not be woken wh
 
 ### The port
 
-`AudioNode.Play` and `PlayStream` go. A node has one output for as long as it is registered:
+`AudioNode.Play` goes. `PlayStream` stays as what a device does: it pulls one stream at the pace it plays. What gocalis
+plays goes through the node's output, one for as long as the node is registered:
 
 ```go
 package audionode
@@ -258,12 +259,12 @@ type Output interface {
 	Play(t Track, src PCM16Source, o PlayOptions) Playback
 	// SetGain changes a track's level over ramp.
 	SetGain(t Track, db float64, ramp time.Duration)
-	// Audible tells whether anything can be heard, and since or until when.
-	Audible() (now bool, edge time.Time)
+	// Audible tells whether anything can be heard, and if not, until when.
+	Audible() (now bool, until time.Time)
 }
 
 type PlayOptions struct {
-	At time.Time // when the first sample is to be heard; zero: as soon as possible
+	Tap func(pcm []int16) // what the device gets: an echo canceller's reference
 }
 
 type Playback interface {
@@ -278,27 +279,28 @@ type Playback interface {
 
 Two implementations:
 
-- **`hostmix`** mixes in gocalis and hands 20 ms frames to a small per-transport sink. For the local sound card,
-  cameras, doorbells, phone rooms and, at first, satellites.
+- **`hostmix`** mixes in gocalis, in the one stream that the device pulls. The stream is open while anything plays. A
+  sound that plays alone is passed on as it is, so a voice on a camera sounds and starts as before. For the local
+  sound card, cameras, doorbells, phone rooms and, at first, satellites.
 - **The satellite's own**, where the music is a track on the device (below).
 
-Three things get simpler at once: a prompt and its chime no longer have to be joined into one sound to avoid a
-gap (`promptSource`), `meter` is replaced by `Heard`, and "what gocalis is saying" (`Brain.Saying`) starts and
-ends with what is heard.
+`meter` is replaced by `Heard`. A prompt and its chime stay joined into one sound (`promptSource`): on a camera two
+sounds in a row are two streams, with a gap.
 
 ### Each device
 
 | Device | Mixing | Rate | Connection | Music |
 |---|---|---|---|---|
-| Local sound card | gocalis | 48 kHz | open while something plays, and 5 s more | yes |
+| Local sound card | gocalis | the sound's own; 48 kHz with music | open while something plays | yes |
 | Satellite | on the device | 16 kHz now | always | yes |
 | `rtc_stream` | gocalis | as today | held by the grant, as a turn holds it today; no idle sound is sent | no |
 | `remote_room`, `telegram_call` | gocalis | as today | as today | no |
 
 **Local sound card.** Ducking is as fast as the buffer between the mixer and the speaker is short. Today `aplay`
 takes its audio through a pipe with the system's default size, which can hold seconds. The sink asks `aplay` for an
-80 ms buffer and shrinks the pipe to 4 KB (about 40 ms at 48 kHz mono), which adds up to some 150 ms. The card's
-own clock paces the mixer, so there is no drift to handle. Volume is applied in the mixer, before the device, so
+80 ms buffer and writes only when less than 60 ms waits in the pipe, which adds up to some 150 ms. (A pipe cannot be
+made smaller than a memory page, and that is 16 KB on a Raspberry Pi 5.) The card's own clock paces the mixer, so
+there is no drift to handle. Volume is applied in the mixer, before the device, so
 the device's echo canceller sees what is really played.
 
 **Satellite.** Over Wi-Fi, music needs seconds of buffer, and ducking has to be immediate. Only a mixer on the
@@ -322,7 +324,7 @@ anything else here and is a separate decision.
 
 ### Sync between rooms
 
-`PlayOptions.At` and `Heard` exist for this. Each output knows its delay from hand-over to sound, plus a measured
+`PlayOptions` gets a start time for this. Each output knows its delay from hand-over to sound, plus a measured
 offset in the configuration (`speaker.delay_ms`).
 
 - **Messages:** a broadcast gets the grant of every room, waits up to 1 s for them, then gives all of them one
@@ -552,8 +554,8 @@ With no `speaker` block a node sounds as it does today.
 | `signs.go` | a function from the conversation's state to the light |
 | `CallLine.Play`, `Hold` | kept: how the in-call cells of the table are carried out |
 
-Goes away: `internal/brain/queue.go`, `internal/node`'s states, `Speaking`, `StopSpeech`, `promptSource`, `meter`,
-`AudioNode.Play` and `PlayStream`. Nothing of it is kept beside the new code.
+Goes away: `internal/brain/queue.go`, `internal/node`'s states, `Speaking`, `StopSpeech`, `meter` and
+`AudioNode.Play`. Nothing of it is kept beside the new code.
 
 Outside the service, these read the room states and change with it: the dashboard (`web/src/App.jsx`,
 `components/NodeGrid.jsx`, `components/EventLog.jsx`) and the Node-RED node `gocalis-wake-trigger`, whose status

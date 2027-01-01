@@ -31,7 +31,7 @@ type playedClip struct {
 	cut bool // it was cut off before its end
 }
 
-func (s *speakerNode) Play(ctx context.Context, pcm []int16, rate int) error {
+func (s *speakerNode) play(ctx context.Context, pcm []int16, rate int) error {
 	s.mu.Lock()
 	s.playing = pcm
 	s.mu.Unlock()
@@ -53,7 +53,7 @@ func (s *speakerNode) PlayStream(ctx context.Context, src audionode.PCM16Source)
 	for {
 		chunk, err := src.ReadPCM16(ctx, 4096)
 		if errors.Is(err, io.EOF) {
-			return s.Play(ctx, pcm, src.SampleRate())
+			return s.play(ctx, pcm, src.SampleRate())
 		}
 		if err != nil {
 			return err

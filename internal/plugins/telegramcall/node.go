@@ -188,11 +188,6 @@ func (p *Plugin) heard(pcm []int16) {
 	}
 }
 
-// Play implements audionode.AudioNode.
-func (p *Plugin) Play(ctx context.Context, pcm16 []int16, sampleRate int) error {
-	return p.PlayStream(ctx, audionode.NewSliceSource(pcm16, sampleRate))
-}
-
 // PlayStream implements audionode.AudioNode: it sends the audio to the voice
 // chat at the pace it plays, and returns once the last of it is sent. With
 // nobody on the line it fails with audionode.ErrHungUp.

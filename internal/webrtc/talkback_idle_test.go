@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gocalis/internal/audionode"
 )
 
 // newIdleTalkback connects an always-connected node whose backchannel is open
@@ -63,7 +65,7 @@ func TestTalkbackIdleOpensToPlayAndClosesAfterIdle(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := c.Play(ctx, tone(), 16000); err != nil {
+	if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 		t.Fatal(err)
 	}
 	ended := time.Now()
@@ -91,7 +93,7 @@ func TestTalkbackIdleOpensToPlayAndClosesAfterIdle(t *testing.T) {
 		t.Fatal("closing the backchannel dropped the node's microphone")
 	}
 
-	if err := c.Play(ctx, tone(), 16000); err != nil {
+	if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.counts(); n.whipTotal != 2 || n.routePosts != 2 || n.deadBridges != 0 || !n.attached {
@@ -107,7 +109,7 @@ func TestTalkbackIdleStaysOpenBetweenPlays(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for i := 0; i < 3; i++ {
-		if err := c.Play(ctx, tone(), 16000); err != nil {
+		if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(idle / 2)
@@ -131,8 +133,8 @@ func TestTalkbackIdleHeldWhilePlaying(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Add(2)
-	go func() { defer wg.Done(); errs <- c.Play(ctx, tone(), 16000) }()
-	go func() { defer wg.Done(); errs <- c.Play(ctx, long, 16000) }()
+	go func() { defer wg.Done(); errs <- c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)) }()
+	go func() { defer wg.Done(); errs <- c.PlayStream(ctx, audionode.NewSliceSource(long, 16000)) }()
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -155,7 +157,7 @@ func TestTalkbackIdleClose(t *testing.T) {
 	c := newIdleTalkback(t, f, time.Hour)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := c.Play(ctx, tone(), 16000); err != nil {
+	if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 		t.Fatal(err)
 	}
 	_ = c.Close()

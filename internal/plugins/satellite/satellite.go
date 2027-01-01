@@ -361,11 +361,6 @@ func (p *Plugin) OnAudio(callback func(samples []float32)) {
 	p.audioMu.Unlock()
 }
 
-// Play implements audionode.AudioNode.
-func (p *Plugin) Play(ctx context.Context, pcm16 []int16, sampleRate int) error {
-	return p.PlayStream(ctx, audionode.NewSliceSource(pcm16, sampleRate))
-}
-
 // PlayStream implements audionode.AudioNode. It sends the audio a little ahead
 // of the device's speaker and returns once the device has played it.
 func (p *Plugin) PlayStream(ctx context.Context, src audionode.PCM16Source) error {

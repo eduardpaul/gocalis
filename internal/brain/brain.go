@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"gocalis/internal/ai"
-	"gocalis/internal/audio"
 	"gocalis/internal/audionode"
 	"gocalis/internal/config"
 	"gocalis/internal/diagnostics"
+	"gocalis/internal/hostmix"
 	"gocalis/internal/node"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
@@ -29,7 +29,10 @@ type NodeHandle struct {
 	Recorder *diagnostics.Recorder
 	Node     *node.PhysicalNode
 	Audio    audionode.AudioNode
-	Config   config.NodeConfig
+	// Output is the node's speaker. RegisterNode makes one that mixes here when
+	// it is not set.
+	Output audionode.Output
+	Config config.NodeConfig
 	// queue serializes turns (speak utterances and full ask flows) on this node
 	// so a lower-priority speak waits for an in-progress higher-priority ask
 	// instead of cutting into it. Assigned by RegisterNode.
@@ -144,6 +147,9 @@ func (b *Brain) FeedAudio(nodeID string, samples []float32) {
 // RegisterNode registers a physical node so the brain can route commands to
 // it. The node starts with what was set on its id (see Set).
 func (b *Brain) RegisterNode(nodeID string, handle *NodeHandle) {
+	if handle.Output == nil {
+		handle.Output = hostmix.New(handle.Audio, handle.Config.RTCStream.OutputGainDb)
+	}
 	if handle.queue == nil {
 		handle.queue = newNodeQueue()
 	}
@@ -243,7 +249,7 @@ func (b *Brain) Speak(ctx context.Context, nodeID string, text string, priority 
 	// being rejected when the node is busy. A node that enters an intercom call
 	// rejects the request (ErrIntercomActive), and a call starting mid-utterance
 	// cuts it off (ErrPreempted).
-	err = b.say(ctx, handle, priority, speechTurn, func(ctx context.Context, heard *meter) error {
+	err = b.say(ctx, handle, priority, speechTurn, func(ctx context.Context, heard *time.Duration) error {
 		return b.speakToHandle(ctx, handle, text, priority, heard)
 	})
 	if err != nil {
@@ -277,7 +283,7 @@ func (b *Brain) PlaySamples(ctx context.Context, nodeID string, samples []int16,
 		return err
 	}
 
-	err := b.say(ctx, handle, priority, ordinaryTurn, func(ctx context.Context, heard *meter) error {
+	err := b.say(ctx, handle, priority, ordinaryTurn, func(ctx context.Context, heard *time.Duration) error {
 		return playSamplesToHandle(ctx, handle, samples, sampleRate, heard)
 	})
 	if err != nil {
@@ -305,22 +311,17 @@ func (b *Brain) PlaySamplesAll(ctx context.Context, samples []int16, sampleRate 
 }
 
 // playSamplesToHandle plays pre-recorded samples on a single node with the same
-// state transitions and output-gain handling as speakToHandle. The caller must
-// already hold the node's turn slot (via the queue).
-func playSamplesToHandle(ctx context.Context, handle *NodeHandle, baseSamples []int16, sampleRate int, heard *meter) error {
-	if len(baseSamples) == 0 {
+// state transitions as speakToHandle, and tells in heard how much of it was. The
+// caller must already hold the node's turn slot (via the queue).
+func playSamplesToHandle(ctx context.Context, handle *NodeHandle, samples []int16, sampleRate int, heard *time.Duration) error {
+	if len(samples) == 0 {
 		return nil
 	}
 
 	handle.Node.SetState(node.StateProcessing)
-
-	samples := baseSamples
-	if handle.Config.RTCStream.OutputGainDb != 0 {
-		samples = audio.ApplyGainPCM16(baseSamples, handle.Config.RTCStream.OutputGainDb)
-	}
-
 	handle.Node.SetState(node.StateSpeaking)
-	err := handle.Audio.PlayStream(ctx, heard.of(audionode.NewSliceSource(samples, sampleRate)))
+	var err error
+	*heard, err = handle.voice(ctx, audionode.NewSliceSource(samples, sampleRate), audionode.PlayOptions{})
 	handle.Node.SetState(node.StateIdle)
 	if err != nil {
 		return fmt.Errorf("failed to play audio: %w", err)
@@ -468,7 +469,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 				errs[i] = err
 				return
 			}
-			err = b.say(ctx, handle, priority, kind, func(ctx context.Context, heard *meter) error {
+			err = b.say(ctx, handle, priority, kind, func(ctx context.Context, heard *time.Duration) error {
 				defer b.Saying(text)()
 				return playSamplesToHandle(ctx, handle, samples, rate, heard)
 			})
@@ -506,7 +507,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 
 // speakToHandle synthesizes audio for a single node and streams it as it is
 // generated, so playback can begin before synthesis completes.
-func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text string, priority int, heard *meter) error {
+func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text string, priority int, heard *time.Duration) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Empty text is a no-op: never spin up the TTS pipeline for nothing.
@@ -522,14 +523,9 @@ func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text stri
 		return fmt.Errorf("TTS synthesis failed: %w", err)
 	}
 
-	var src audionode.PCM16Source = audioStream
-	if handle.Config.RTCStream.OutputGainDb != 0 {
-		src = &gainSource{src: audioStream, gainDb: handle.Config.RTCStream.OutputGainDb}
-	}
-
 	handle.Node.SetState(node.StateSpeaking)
-	src, said := b.SayingFrom(src, text)
-	err = handle.Audio.PlayStream(ctx, heard.of(src))
+	src, said := b.SayingFrom(audioStream, text)
+	*heard, err = handle.voice(ctx, src, audionode.PlayOptions{})
 	said()
 	handle.Node.SetState(node.StateIdle)
 	if err != nil {
@@ -595,7 +591,7 @@ func (t *Turn) PlayClip(ctx context.Context, samples []int16, sampleRate int) er
 	if sampleRate <= 0 {
 		return fmt.Errorf("invalid sample rate")
 	}
-	return turnErr(t.ctx, playSamplesToHandle(ctx, t.Handle, samples, sampleRate, &meter{}))
+	return turnErr(t.ctx, playSamplesToHandle(ctx, t.Handle, samples, sampleRate, new(time.Duration)))
 }
 
 func (t *Turn) Play(ctx context.Context, samples []int16, sampleRate int) error {
@@ -605,10 +601,7 @@ func (t *Turn) Play(ctx context.Context, samples []int16, sampleRate int) error 
 	if sampleRate <= 0 {
 		return fmt.Errorf("invalid sample rate")
 	}
-	if t.Handle.Config.RTCStream.OutputGainDb != 0 {
-		samples = audio.ApplyGainPCM16(samples, t.Handle.Config.RTCStream.OutputGainDb)
-	}
-	return t.Handle.Audio.Play(ctx, samples, sampleRate)
+	return t.PlayStream(ctx, audionode.NewSliceSource(samples, sampleRate))
 }
 
 // broadcastHandles returns the nodes a broadcast reaches: every registered one
@@ -754,32 +747,17 @@ func readAllSamples(ctx context.Context, stream ai.AudioStream) ([]int16, int, e
 	return samples, stream.SampleRate(), nil
 }
 
-// gainSource wraps a PCM16 source, applying an output dB gain to each chunk as it
-// is pulled. It lets streamed playback apply per-node gain without buffering the
-// whole utterance first.
-type gainSource struct {
-	src    audionode.PCM16Source
-	gainDb float32
-}
-
-func (g *gainSource) SampleRate() int {
-	return g.src.SampleRate()
-}
-
-func (g *gainSource) ReadPCM16(ctx context.Context, chunkSize int) ([]int16, error) {
-	chunk, err := g.src.ReadPCM16(ctx, chunkSize)
-	if len(chunk) > 0 {
-		chunk = audio.ApplyGainPCM16(chunk, g.gainDb)
-	}
-	return chunk, err
-}
-
 // SynthesisStream begins synthesis without buffering the complete prompt.
 func (b *Brain) SynthesisStream(ctx context.Context, text string, priority int) (ai.AudioStream, error) {
 	return b.ttsEngine.SynthesizeToStream(ctx, text, ai.JobOptions{Priority: priority})
 }
 
-// PlayStream preserves turn ownership and output gain during incremental playback.
+// voice plays src on the node's voice track, until it has been heard or ctx ends.
+func (h *NodeHandle) voice(ctx context.Context, src audionode.PCM16Source, o audionode.PlayOptions) (heard time.Duration, err error) {
+	return audionode.PlayAndWait(ctx, h.Output, audionode.Voice, src, o)
+}
+
+// PlayStream plays src on the turn's node, pulled as it is played.
 func (t *Turn) PlayStream(ctx context.Context, src audionode.PCM16Source) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -787,8 +765,6 @@ func (t *Turn) PlayStream(ctx context.Context, src audionode.PCM16Source) error 
 	if src.SampleRate() <= 0 {
 		return fmt.Errorf("invalid sample rate")
 	}
-	if gain := t.Handle.Config.RTCStream.OutputGainDb; gain != 0 {
-		src = &gainSource{src: src, gainDb: gain}
-	}
-	return t.Handle.Audio.PlayStream(ctx, src)
+	_, err := t.Handle.voice(ctx, src, audionode.PlayOptions{})
+	return err
 }

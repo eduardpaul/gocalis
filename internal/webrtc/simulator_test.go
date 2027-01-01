@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"gocalis/internal/audionode"
 	"gocalis/internal/config"
 	"io"
 	"math"
@@ -117,7 +118,7 @@ func TestSimulatorTransport(t *testing.T) {
 					for j := range pcm {
 						pcm[j] = int16(10000 * math.Sin(2*math.Pi*speakerHz*float64(j)/16000))
 					}
-					if e = c.Play(ctx, pcm, 16000); e != nil {
+					if e = c.PlayStream(ctx, audionode.NewSliceSource(pcm, 16000)); e != nil {
 						c.Close()
 						t.Fatal(e)
 					}

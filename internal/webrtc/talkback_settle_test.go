@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"gocalis/internal/audionode"
 )
 
 // tone is 200 ms of PCM16 at 16 kHz.
@@ -45,7 +47,7 @@ func TestTalkbackSetUpPostsTheRouteOnce(t *testing.T) {
 		t.Fatalf("%d route POSTs after the set-up, want 1", got)
 	}
 	// Speech right after the set-up trusts the route that was just posted.
-	if err := c.Play(ctx, tone(), 16000); err != nil {
+	if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the backchannel to attach", 5*time.Second, func() bool { return f.counts().attached })

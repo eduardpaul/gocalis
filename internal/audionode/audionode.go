@@ -29,13 +29,10 @@ type AudioNode interface {
 	// endpoint is ready or the context is cancelled.
 	Connect(ctx context.Context) error
 
-	// Play sends PCM16 samples (at sampleRate) to the device output, blocking
-	// until the audio has been streamed or ctx is cancelled.
-	Play(ctx context.Context, pcm16 []int16, sampleRate int) error
-
-	// PlayStream plays PCM16 audio pulled incrementally from src until io.EOF,
-	// letting playback begin before synthesis completes. It blocks until all
-	// audio has been streamed or ctx is cancelled.
+	// PlayStream plays one stream of audio pulled from src, at the pace the
+	// device plays it, until io.EOF or until ctx ends, which cuts it at once. It
+	// returns once the last of it has been heard. One stream at a time: what
+	// plays on the node goes through its Output, which mixes.
 	PlayStream(ctx context.Context, src PCM16Source) error
 
 	// OnAudio registers the callback invoked for each chunk of captured

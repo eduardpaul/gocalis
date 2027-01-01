@@ -618,11 +618,6 @@ func (c *Client) connect(ctx context.Context, l *link, pc *webrtc.PeerConnection
 	return nil
 }
 
-// Play plays out PCM16 samples over the WebRTC backchannel, executing a warmup silence pre-roll.
-func (c *Client) Play(ctx context.Context, pcm16 []int16, sourceSampleRate int) error {
-	return c.PlayStream(ctx, audionode.NewSliceSource(pcm16, sourceSampleRate))
-}
-
 // PlayStream plays PCM16 audio pulled incrementally from src, encoding and pacing
 // each 20ms frame as audio becomes available. This lets playback begin before the
 // whole utterance has been synthesized.

@@ -440,11 +440,6 @@ func (p *Plugin) OnAudio(callback func(samples []float32)) {
 	p.audioMu.Unlock()
 }
 
-// Play implements audionode.AudioNode.
-func (p *Plugin) Play(ctx context.Context, pcm16 []int16, sampleRate int) error {
-	return p.PlayStream(ctx, audionode.NewSliceSource(pcm16, sampleRate))
-}
-
 // PlayStream implements audionode.AudioNode: it sends the audio at the pace it
 // plays and returns once the last of it is sent. With nobody on the line it
 // fails with audionode.ErrHungUp.

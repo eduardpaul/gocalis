@@ -56,7 +56,7 @@ type interruptedAudio struct {
 	prompt bool
 }
 
-func (a *interruptedAudio) Play(ctx context.Context, _ []int16, _ int) error {
+func (a *interruptedAudio) play(ctx context.Context, _ []int16, _ int) error {
 	if !a.prompt { // Feed speech during the prompt, then await playback-only cancellation.
 		a.prompt = true
 		a.feed([]float32{0.1, 0.2, 0.3})
@@ -137,7 +137,7 @@ func (a *interruptedAudio) PlayStream(ctx context.Context, src audionode.PCM16So
 	if err != nil {
 		return err
 	}
-	return a.Play(ctx, pcm, src.SampleRate())
+	return a.play(ctx, pcm, src.SampleRate())
 }
 
 func TestLiveSpeechOutlastsOnsetTimeout(t *testing.T) {

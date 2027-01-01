@@ -130,41 +130,11 @@ func (b *Brain) playInCall(ctx context.Context, nodeID string, mode CallMode, cl
 // far-end reference for that node's acoustic echo canceller.
 func (t *Turn) StreamOut(ctx context.Context, src audionode.PCM16Source, onPlayed func(pcm []int16)) error {
 	handle := t.Handle
-	var effective audionode.PCM16Source = src
-	if handle.Config.RTCStream.OutputGainDb != 0 {
-		effective = &gainSource{src: effective, gainDb: handle.Config.RTCStream.OutputGainDb}
-	}
-	if onPlayed != nil {
-		effective = &teeSource{src: effective, onRead: onPlayed}
-	}
-
 	handle.Node.SetState(node.StateIntercom)
-	err := handle.Audio.PlayStream(ctx, effective)
+	_, err := handle.voice(ctx, src, audionode.PlayOptions{Tap: onPlayed})
 	handle.Node.SetState(node.StateIdle)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		return fmt.Errorf("intercom stream on node '%s' failed: %w", handle.Node.NodeID, err)
 	}
 	return nil
-}
-
-// teeSource wraps a PCM16Source and invokes onRead with a copy of each chunk it
-// yields, letting the caller observe exactly what is played (e.g. to feed an
-// echo canceller's far-end reference) without altering the audio.
-type teeSource struct {
-	src    audionode.PCM16Source
-	onRead func(pcm []int16)
-}
-
-var _ audionode.PCM16Source = (*teeSource)(nil)
-
-func (t *teeSource) SampleRate() int { return t.src.SampleRate() }
-
-func (t *teeSource) ReadPCM16(ctx context.Context, chunkSize int) ([]int16, error) {
-	chunk, err := t.src.ReadPCM16(ctx, chunkSize)
-	if len(chunk) > 0 && t.onRead != nil {
-		cp := make([]int16, len(chunk))
-		copy(cp, chunk)
-		t.onRead(cp)
-	}
-	return chunk, err
 }

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"gocalis/internal/audionode"
 )
 
 func newOnDemand(t *testing.T, f *fakeGo2rtc, idle time.Duration) *Client {
@@ -97,7 +99,7 @@ func TestOnDemandSayConnectsAndIdleTimeoutTearsDown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	asked := time.Now()
-	if err := c.Play(ctx, tone(), 16000); err != nil {
+	if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 		t.Fatal(err)
 	}
 	ended := time.Now()
@@ -271,7 +273,7 @@ func TestOnDemandConnectFailureReturnsAnError(t *testing.T) {
 		t.Fatalf("failure took %v with a 1 s ready timeout", took)
 	}
 	// Play fails the same way.
-	if err := c.Play(context.Background(), tone(), 16000); err == nil {
+	if err := c.PlayStream(context.Background(), audionode.NewSliceSource(tone(), 16000)); err == nil {
 		t.Fatal("Play succeeded on a node that cannot connect")
 	}
 	assertIdle(t, c, f)
@@ -380,7 +382,7 @@ func TestAlwaysConnectedNodeIsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	if err := c.Play(ctx, tone(), 16000); err != nil {
+	if err := c.PlayStream(ctx, audionode.NewSliceSource(tone(), 16000)); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)

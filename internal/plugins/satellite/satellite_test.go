@@ -248,7 +248,7 @@ func TestTheNodeIsThereWhileTheDeviceIs(t *testing.T) {
 	d.conn.Close()
 	eventually(t, "the node goes with the device", func() bool { _, removed := r.counts(); return removed == 1 })
 	eventually(t, "the plugin waits again", func() bool { return !r.Status().Ready })
-	if err := r.Play(context.Background(), tone(wireRate, time.Second), wireRate); !errors.Is(err, errGone) {
+	if err := r.PlayStream(context.Background(), audionode.NewSliceSource(tone(wireRate, time.Second), wireRate)); !errors.Is(err, errGone) {
 		t.Errorf("Play without a device: %v", err)
 	}
 }
@@ -279,7 +279,7 @@ func TestPlaysAtThePaceOfTheSpeaker(t *testing.T) {
 	}()
 	const length = 600 * time.Millisecond
 	began := time.Now()
-	if err := r.Play(context.Background(), tone(24000, length), 24000); err != nil {
+	if err := r.PlayStream(context.Background(), audionode.NewSliceSource(tone(24000, length), 24000)); err != nil {
 		t.Fatal(err)
 	}
 	took := time.Since(began)
@@ -306,14 +306,14 @@ func TestPlaybackEndsWithItsTurnOrTheDevice(t *testing.T) {
 	eventually(t, "connected", func() bool { return r.Status().Ready })
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := r.Play(ctx, tone(wireRate, 3*time.Second), wireRate); !errors.Is(err, context.DeadlineExceeded) {
+	if err := r.PlayStream(ctx, audionode.NewSliceSource(tone(wireRate, 3*time.Second), wireRate)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a turn cut short: %v", err)
 	}
 	if got := time.Duration(len(d.played())) * time.Second / wireRate; got > 100*time.Millisecond+lead+40*time.Millisecond {
 		t.Errorf("%v of audio went out in 100 ms", got)
 	}
 	time.AfterFunc(100*time.Millisecond, func() { d.conn.Close() })
-	if err := r.Play(context.Background(), tone(wireRate, 3*time.Second), wireRate); !errors.Is(err, errGone) {
+	if err := r.PlayStream(context.Background(), audionode.NewSliceSource(tone(wireRate, 3*time.Second), wireRate)); !errors.Is(err, errGone) {
 		t.Errorf("a device that went: %v", err)
 	}
 }
@@ -493,7 +493,7 @@ func TestPlaybackWaitsOutAStall(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := r.Play(context.Background(), make([]int16, 3*wireRate), wireRate); err != nil {
+	if err := r.PlayStream(context.Background(), audionode.NewSliceSource(make([]int16, 3*wireRate), wireRate)); err != nil {
 		t.Fatal(err)
 	}
 	returned := time.Now()

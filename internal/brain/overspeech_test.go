@@ -14,7 +14,7 @@ func TestAcquireOverSpeech(t *testing.T) {
 	s, h := registerSpeaker(t, b, "kitchen")
 	first := make(chan error, 1)
 	go func() {
-		first <- b.say(context.Background(), h, 10, speechTurn, func(ctx context.Context, heard *meter) error {
+		first <- b.say(context.Background(), h, 10, speechTurn, func(ctx context.Context, heard *time.Duration) error {
 			return playSamplesToHandle(ctx, h, clip(1, 10), 16000, heard)
 		})
 	}()

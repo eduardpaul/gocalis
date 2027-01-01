@@ -79,10 +79,6 @@ func (n *houseNode) PlayStream(ctx context.Context, src audionode.PCM16Source) e
 	}
 }
 
-func (n *houseNode) Play(ctx context.Context, pcm []int16, rate int) error {
-	return n.PlayStream(ctx, audionode.NewSliceSource(pcm, rate))
-}
-
 // houseTTS says everything in 4 s.
 type houseTTS struct{ ai.Synthesizer }
 

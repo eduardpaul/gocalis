@@ -48,10 +48,6 @@ func (d *demandNode) PlayStream(ctx context.Context, src audionode.PCM16Source) 
 	return d.Stub.PlayStream(ctx, src)
 }
 
-func (d *demandNode) Play(ctx context.Context, pcm []int16, rate int) error {
-	return d.PlayStream(ctx, audionode.NewSliceSource(pcm, rate))
-}
-
 func (d *demandNode) counts() (ensures, holds int, unheld bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

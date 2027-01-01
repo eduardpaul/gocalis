@@ -30,16 +30,6 @@ func (s *Stub) Connect(context.Context) error {
 	return nil
 }
 
-// Play records a copy of the played samples.
-func (s *Stub) Play(_ context.Context, pcm16 []int16, _ int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	buf := make([]int16, len(pcm16))
-	copy(buf, pcm16)
-	s.Played = append(s.Played, buf)
-	return nil
-}
-
 // PlayStream drains src and records the concatenated samples as one entry.
 func (s *Stub) PlayStream(ctx context.Context, src PCM16Source) error {
 	var buf []int16

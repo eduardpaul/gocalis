@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"time"
-
-	"gocalis/internal/audionode"
 )
 
 // StoppedError is what a speak or play request that was stopped fails with. It
@@ -60,50 +58,16 @@ func (h *NodeHandle) StopSpeech() bool { return h.queue.stop(true, false) }
 func (h *NodeHandle) Speaking() bool { return h.queue.speaking() }
 
 // say takes the node for a tts (speechTurn) or play (ordinaryTurn) and runs play
-// on it. Stopped, at whatever point, it fails with a StoppedError.
-func (b *Brain) say(ctx context.Context, handle *NodeHandle, priority int, kind turnKind, play func(ctx context.Context, heard *meter) error) error {
-	var heard meter
+// on it, which tells in heard how much of it was. Stopped, at whatever point, it fails with a StoppedError.
+func (b *Brain) say(ctx context.Context, handle *NodeHandle, priority int, kind turnKind, play func(ctx context.Context, heard *time.Duration) error) error {
+	var heard time.Duration
 	turnCtx, release, err := b.take(ctx, handle, priority, kind)
 	if err == nil {
 		defer release()
 		err = turnErr(turnCtx, play(turnCtx, &heard))
 	}
 	if errors.Is(err, ErrStopped) {
-		return &StoppedError{Played: heard.played()}
+		return &StoppedError{Played: heard}
 	}
 	return err
-}
-
-// meter measures how much of a playback was heard, for one that is cut short.
-type meter struct {
-	src     audionode.PCM16Source
-	samples int
-	began   time.Time
-}
-
-// of is src with what is read from it measured.
-func (m *meter) of(src audionode.PCM16Source) audionode.PCM16Source {
-	m.src = src
-	return m
-}
-
-func (m *meter) SampleRate() int { return m.src.SampleRate() }
-
-func (m *meter) ReadPCM16(ctx context.Context, chunkSize int) ([]int16, error) {
-	chunk, err := m.src.ReadPCM16(ctx, chunkSize)
-	if len(chunk) > 0 && m.began.IsZero() {
-		m.began = time.Now()
-	}
-	m.samples += len(chunk)
-	return chunk, err
-}
-
-// played is what the transport took, or the time it has had to play it when
-// that is less: most take audio ahead of the speaker.
-func (m *meter) played() time.Duration {
-	if m.samples == 0 {
-		return 0
-	}
-	taken := time.Duration(m.samples) * time.Second / time.Duration(m.src.SampleRate())
-	return min(taken, time.Since(m.began))
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"gocalis/internal/audionode"
 	"gocalis/internal/config"
 )
 
@@ -91,4 +92,49 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 		}
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// counted tells how much of it was read.
+type counted struct {
+	audionode.PCM16Source
+	n atomic.Int64
+}
+
+func (c *counted) ReadPCM16(ctx context.Context, size int) ([]int16, error) {
+	chunk, err := c.PCM16Source.ReadPCM16(ctx, size)
+	c.n.Add(int64(len(chunk)))
+	return chunk, err
+}
+
+// A player that takes nothing gets little, so that what plays can still change,
+// and one that takes all gets all.
+func TestLittleIsHandedOverAhead(t *testing.T) {
+	dir := t.TempDir()
+	played := filepath.Join(dir, "played")
+	script := filepath.Join(dir, "aplay")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\nexec cat > "+played+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer func(c string) { playCommand = c }(playCommand)
+	playCommand = script
+
+	pcm := make([]int16, 24000)
+	for i := range pcm {
+		pcm[i] = int16(i)
+	}
+	src := &counted{PCM16Source: audionode.NewSliceSource(pcm, 24000)}
+	l := New(config.NodeConfig{NodeID: "room"})
+	done := make(chan error, 1)
+	go func() { done <- l.PlayStream(context.Background(), src) }()
+	time.Sleep(200 * time.Millisecond)
+	if n := src.n.Load(); n == 0 || n > 2400*2 {
+		t.Fatalf("%d samples were taken from the source, want less than 0.2 s", n)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(played)
+	if err != nil || len(data) != 2*len(pcm) || data[2*300] != byte(300&0xff) {
+		t.Fatalf("%d bytes played of %d, %v", len(data), 2*len(pcm), err)
+	}
 }
