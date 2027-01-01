@@ -468,7 +468,7 @@ tries a node's engine on a recording.
 
 ### Wake word: second opinion, one breath, VAD gain, the recognizer as a spotter
 
-Six per-node options under `kws:`, after Home Assistant's Voice Support app
+Five per-node options under `kws:`, after Home Assistant's Voice Support app
 ([details and measurements](docs/wake-word.md)):
 
 - `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
@@ -493,12 +493,6 @@ Six per-node options under `kws:`, after Home Assistant's Voice Support app
   at the microphone as the speaker still keeps the turn open, and a small value
   ends it on a speaker who lowers their voice.
 
-- `room: salon` — for two devices in one room: of the nodes with the same
-  `room`, only the first whose wake word stands answers, and the others leave it
-  the turn (no chime, no event; the log says so). Until that turn is over the
-  others do not answer a wake word at all. A node in an intercom call answers in
-  any case, and does not keep the others from it.
-
 - `asr_fallback: {enabled: true}` — for a microphone the keyword spotter
   hears badly (a narrowband camera): every utterance the spotter did not fire
   on while the node is idle is transcribed, and a wake phrase in it
@@ -513,6 +507,10 @@ Six per-node options under `kws:`, after Home Assistant's Voice Support app
   the call (and, on a node that hears its own speaker, to what the others
   say): a command in the same utterance is taken at once, the node hearing
   the stop chime alone.
+
+When several nodes hear the same wake word, only the one that heard it loudest
+answers; there is nothing to configure
+([how](docs/wake-word.md#several-devices-hear-the-same-wake-word)).
 
 `tools/wakeeval` measures the first three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.

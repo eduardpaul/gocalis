@@ -153,19 +153,30 @@ Silero wrapper starts speech at a probability of 0.5 and ends it below 0.35
 (hysteresis), and needs 0.25 s of speech to start, so a cough does not restart
 the silence count.
 
-### Two devices in one room (`kws.room`)
+### Several devices hear the same wake word
 
-Two devices that hear the same "Ambrosio" each started a turn: two chimes, and
-the command carried out twice, once as the worse microphone heard it
-(2026-12-31 and 2027-01-01, a speakerphone and a ReSpeaker Lite, 0.1 to 0.3 s
-apart). With the same `room` on both, the first whose wake word passes the
-second opinion takes the turn, and the other drops its own in silence. A device
-the check refused takes nothing, so the other still answers. The room is free
-again when the turn is over, and 2 s after the wake word at the earliest: a
-device on Wi-Fi may hear it late.
+A speakerphone in another room than the speaker still heard "Ambrosio" well enough to
+pass the check (2027-01-01), and both it and the device the speaker was talking
+to carried out the command, the far one as it misheard it. So nodes that hear
+the wake word within 1.5 s of each other count as having heard the same one, and
+the node that heard it loudest answers. The others drop their turn without a
+chime or an event; the log says which node has it and both levels:
 
-First come is not best heard: levels of different microphones do not compare.
-In an intercom call the setting does not apply.
+```
+[Node:living_room] Wake word left to 'room_1', which heard it at -8 dBFS (here -34)
+```
+
+- A node the second opinion refused does not compete: if the nearest misheard
+  the wake word, the next one answers.
+- It adds no wait with `one_breath`, as the nodes decide 1.0 s after the
+  detection, when the other's check is over; for a louder one still being
+  checked a node waits 0.7 s at most. Without `one_breath` a node may decide
+  before the other has heard the wake word, and the first to decide answers.
+- The level is that of the loudest 128 ms, as the device delivers it. From the
+  same place two devices were measured about 25 dB apart when one was in another
+  room, and about 6 dB when the speaker was next to each: gains that differ by
+  more than that (a camera's faint microphone) could pick the wrong one.
+- Two people who say it in two rooms within 1.5 s get one answer.
 
 ### The recognizer as a second spotter (`kws.asr_fallback`)
 

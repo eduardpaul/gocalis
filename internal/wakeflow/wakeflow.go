@@ -216,6 +216,9 @@ type levelMeter struct {
 	sum     float64
 }
 
+// Level is the level of the loudest voice in x, in dBFS.
+func Level(x []float32) float64 { return 10 * math.Log10(loudest(x)+1e-10) }
+
 // loudest is the mean square of the loudest LevelWindow in x.
 func loudest(x []float32) float64 {
 	var m levelMeter

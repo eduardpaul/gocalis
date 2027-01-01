@@ -153,7 +153,7 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		postroll:  wakeflow.SecondsToSamples(nodeCfg.KWS.Verify.PostRollSeconds),
 		oneBreath: setup.oneBreath,
 		detected:  time.Now(),
-		rooms:     &brain.Rooms{},
+		wakes:     &brain.Wakes{},
 		ask:       asker,
 		sessions:  sessions,
 		events:    events,
@@ -386,37 +386,49 @@ func TestWakeTurnQuietCommandIsNotCut(t *testing.T) {
 	}
 }
 
-// Two devices in one room hear the same wake word: the first whose check
-// accepts it answers, and the other drops its turn without an event.
-func TestWakeTurnOneAnswerARoom(t *testing.T) {
+// Two devices hear the same wake word, one of them from another room: the one
+// that heard it loudest answers, and the other drops its turn without an event.
+func TestWakeTurnTheNearestDeviceAnswers(t *testing.T) {
 	setup := turnSetup{verify: true, heard: "ambrosio", oneBreath: true, speech: commandAt,
 		results: []ask.Result{{Status: "success", Transcription: "Ambrosio, enciende la luz."}}}
-	first, firstAsk, firstEvents, _ := newTurn(t, setup)
-	second, secondAsk, secondEvents, sessions := newTurn(t, setup)
-	refused, _, _, _ := newTurn(t, turnSetup{verify: true, heard: "la alfombra", oneBreath: true, speech: commandAt})
-	for i, turn := range []*wakeTurn{refused, first, second} {
-		turn.node.NodeID = []string{"refused", "first", "second"}[i]
-		turn.node.KWS.Room, turn.rooms = "salon", first.rooms
+	far, farAsk, farEvents, farSessions := newTurn(t, setup)
+	near, nearAsk, nearEvents, _ := newTurn(t, setup)
+	misheard, misheardAsk, _, _ := newTurn(t, turnSetup{verify: true, heard: "la alfombra", oneBreath: true, speech: commandAt})
+	for _, d := range []struct {
+		turn  *wakeTurn
+		id    string
+		level float32
+	}{{far, "far", 0.02}, {near, "near", 0.3}, {misheard, "misheard", 0.9}} {
+		d.turn.node.NodeID, d.turn.wakes = d.id, near.wakes
+		for i := range d.turn.pre {
+			d.turn.pre[i] = d.level
+		}
+		// What follows the detection arrives as it is said: all have heard the
+		// wake word by the time the first of them decides.
+		d.turn.sessions.Remove(d.turn.follow)
+		d.turn.follow = session.New("wake-live", testNode)
+		d.turn.follow.StartContinuation()
+		d.turn.sessions.Add(d.turn.follow)
+		follow := d.turn.follow
+		time.AfterFunc(100*time.Millisecond, func() {
+			follow.FeedPCM(make([]float32, wakeflow.Samples(wakeflow.FollowWindow)), false)
+		})
 	}
 
-	refused.run(context.Background()) // takes nothing
-	first.run(context.Background())
-	second.run(context.Background())
-	if len(firstAsk.calls) != 1 || !slices.Equal(firstEvents.names(), []string{"wake"}) {
-		t.Fatalf("the first device: %d turns, events %v", len(firstAsk.calls), firstEvents.names())
+	var wg sync.WaitGroup
+	for _, turn := range []*wakeTurn{far, near, misheard} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			turn.run(context.Background())
+		}()
+		time.Sleep(time.Millisecond) // the far one is heard first
 	}
-	if len(secondAsk.calls) != 0 || len(secondEvents.names()) != 0 {
-		t.Fatalf("the second device answered too: %d turns, events %v", len(secondAsk.calls), secondEvents.names())
+	wg.Wait()
+	if len(nearAsk.calls) != 1 || !slices.Equal(nearEvents.names(), []string{"wake"}) || len(misheardAsk.calls) != 0 {
+		t.Fatalf("the nearest device: %d turns, events %v", len(nearAsk.calls), nearEvents.names())
 	}
-	if n := sessions.ActiveCount(testNode); n != 0 {
-		t.Fatalf("the second device's capture is still registered (%d sessions)", n)
-	}
-
-	// In a call the node that heard it is meant.
-	inCall, inCallAsk, _, _ := newTurn(t, setup)
-	inCall.node.NodeID, inCall.node.KWS.Room, inCall.rooms, inCall.inCall = "third", "salon", first.rooms, true
-	inCall.run(context.Background())
-	if len(inCallAsk.calls) != 1 {
-		t.Fatal("a node in a call left its wake word to another device")
+	if len(farAsk.calls) != 0 || len(farEvents.names()) != 0 || farSessions.ActiveCount(testNode) != 0 {
+		t.Fatalf("the far device: %d turns, events %v, %d sessions left", len(farAsk.calls), farEvents.names(), farSessions.ActiveCount(testNode))
 	}
 }

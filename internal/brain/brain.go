@@ -99,7 +99,7 @@ type Brain struct {
 	nodes      map[string]*NodeHandle
 	nodesMutex sync.RWMutex
 	sessions   *session.Registry
-	rooms      Rooms
+	wakes      Wakes
 
 	// calls holds what the intercom engine registered for each node that is in
 	// a call: the sink for its microphone and its line into the call. No entry
@@ -129,8 +129,8 @@ func (b *Brain) Sessions() *session.Registry {
 	return b.sessions
 }
 
-// Rooms is which device in each room answers the wake word.
-func (b *Brain) Rooms() *Rooms { return &b.rooms }
+// Wakes is which node answers a wake word that several of them hear.
+func (b *Brain) Wakes() *Wakes { return &b.wakes }
 
 // FeedAudio delivers a detected-speech segment for a node to every active
 // session on that node.
