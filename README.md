@@ -508,6 +508,10 @@ Five per-node options under `kws:`, after Home Assistant's Voice Support app
   say): a command in the same utterance is taken at once, the node hearing
   the stop chime alone.
 
+When several nodes hear the same wake word, only the one that heard it loudest
+answers; there is nothing to configure
+([how](docs/wake-word.md#several-devices-hear-the-same-wake-word)).
+
 `tools/wakeeval` measures the first three on synthesized Spanish speech, and
 [docs/roadmap.md](docs/roadmap.md) lists what comes next.
 

@@ -10,6 +10,7 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
 	"gocalis/internal/audio"
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/logx"
 	"gocalis/internal/protocol"
@@ -50,6 +51,11 @@ type wakeTurn struct {
 	// said after the phrase, "" when the wake phrase came alone.
 	heard   string
 	command string
+
+	// detected is when the node heard the wake word, and wakes tells whether
+	// another node answers it.
+	detected time.Time
+	wakes    *brain.Wakes
 
 	ask      asker
 	sessions *session.Registry
@@ -101,6 +107,13 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	log.Printf("[Node:%s] [WAKE WORD DETECTED] Match found: '%s' by the %s\n", t.node.NodeID, t.keyword, detector)
 
+	// Other nodes may hear the same wake word: the loudest answers.
+	from := t.detected
+	if t.heard != "" { // somewhere in the utterance
+		from = from.Add(-time.Duration(float64(len(t.pre)) / captureRate * float64(time.Second)))
+	}
+	claim := t.wakes.Hear(t.node.NodeID, from, t.detected, wakeflow.Level(t.wakeAudio()))
+
 	// The turn's VAD hears the node at the wake word's level.
 	if t.node.KWS.VADGain {
 		gain := wakeflow.WakeGain(t.pre)
@@ -135,6 +148,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		// What was said near the node is not for the log, unless asked for.
 		logx.Debugf("[Node:%s] Wake check heard %q\n", t.node.NodeID, verdict.Transcript)
 		if !verdict.Accepted {
+			claim.Refuse()
 			t.signs.refuse()
 			t.events.Publish(protocol.Response{
 				Event:     "wake_rejected",
@@ -155,6 +169,8 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		}
 	}
 
+	claim.Stand()
+
 	// The recognizer found the wake phrase with a command after it, in the
 	// utterance it has already transcribed: the command is in hand, so there
 	// is nothing to reply to or listen for.
@@ -166,6 +182,10 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	if t.oneBreath && t.follow != nil {
 		wakeflow.WaitFed(wakeCtx, t.follow, wakeflow.Samples(wakeflow.FollowWindow))
 		followed = wakeflow.SpeechFollows(t.wakeAudio(), t.follow, spotted != "")
+	}
+	if by, ok := claim.Answer(wakeCtx); !ok {
+		log.Printf("[Node:%s] Wake word left to '%s', which heard it at %.0f dBFS (here %.0f)\n", t.node.NodeID, by.Node(), by.Level(), claim.Level())
+		return
 	}
 	if !followed {
 		dropFollow()
