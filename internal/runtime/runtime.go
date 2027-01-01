@@ -336,8 +336,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	// wake phrase. Echo cancellation takes out only what the node itself says.
 	ownVoice := func(keyword string, from, to time.Time) bool {
 		return slices.ContainsFunc(r.brain.SaidBetween(from, to), func(text string) bool {
-			_, found := ai.StripWake(nodeCfg.KWS.Verify, keyword, text, r.global.Models.ASR.Language)
-			return found
+			return ai.SaysWake(nodeCfg.KWS.Verify, keyword, text, r.global.Models.ASR.Language)
 		})
 	}
 	// nodeState is the node's state and whether, calls aside, the wake word may
@@ -366,10 +365,8 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 	}
 
 	// wakeHeard enters a detection among those of the other rooms.
-	wakeHeard := func(from, to time.Time, wake []float32, inCall bool) *wakeflow.Claim {
-		// In a call, a node that hears itself hears the others' wake words on
-		// its speaker, maybe louder than they do: it answers if nobody else does.
-		return r.brain.WakeHeard(nodeCfg.NodeID, from, to, wakeflow.WakeLevel(wake), inCall && halfDuplex)
+	wakeHeard := func(from, to time.Time, wake []float32) *wakeflow.Claim {
+		return r.brain.WakeHeard(nodeCfg.NodeID, from, to, wakeflow.WakeLevel(wake), halfDuplex)
 	}
 
 	// Create wake word audio stream
@@ -416,7 +413,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 		now := time.Now()
 		began := now.Add(-wakeflow.RoomsWindow)
 		turn := &wakeTurn{
-			claim:      wakeHeard(began, now, wakeflow.WakeAudio(pre), inCall),
+			claim:      wakeHeard(began, now, wakeflow.WakeAudio(pre)),
 			ownVoice:   func() bool { return ownVoice(keyword, began, now) },
 			overSpeech: !inCall && state != node.StateIdle,
 			node:       nodeCfg,
@@ -540,11 +537,12 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 			}
 			log.Printf("[Node:%s] ASR wake: matched %q %.2f in %.1f s (%s)\n", nodeCfg.NodeID, verdict.Phrase, verdict.Similarity, samplesToSeconds(len(utt)), elapsed)
 			logx.Debugf("[Node:%s] ASR wake heard %q\n", nodeCfg.NodeID, text)
-			began := ended.Add(-time.Duration(len(utt)) * time.Second / captureRate)
+			// It may have come as late as another room's detection, or as what
+			// gocalis was saying.
+			began := ended.Add(-time.Duration(len(utt))*time.Second/captureRate - wakeflow.RoomsWindow)
 			turn := &wakeTurn{
-				claim: wakeHeard(began, ended, utt, inCall),
-				// It may have come as late as another room's detection.
-				ownVoice:   func() bool { return ownVoice(keyword, began.Add(-wakeflow.RoomsWindow), ended) },
+				claim:      wakeHeard(began, ended, utt),
+				ownVoice:   func() bool { return ownVoice(keyword, began, ended) },
 				overSpeech: !inCall && state != node.StateIdle,
 				node:       nodeCfg,
 				lang:       lang,

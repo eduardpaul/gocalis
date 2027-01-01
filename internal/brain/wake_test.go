@@ -33,20 +33,67 @@ func TestTheOnlyNodeWithAWakeWordDoesNotWait(t *testing.T) {
 }
 
 // In a call a node that hears itself has the other room's wake word on its
-// speaker, louder than that room has it.
-func TestANodeThatHearsTheCallAnswersLast(t *testing.T) {
-	b := New(nil)
-	wakeNode(b, "kitchen")
-	wakeNode(b, "living")
-	now := time.Now()
-	speaker := b.WakeHeard("living", now, now, -10, true)
-	said := b.WakeHeard("kitchen", now, now, -35, false)
-	if ok, _ := said.First(context.Background()); !ok {
-		t.Fatal("the room it was said in does not answer")
+// speaker, louder than that room has it. Next to a room that is not in its call it
+// counts for what it heard.
+func TestANodeThatHearsTheCallLeavesItToTheRoomItCameFrom(t *testing.T) {
+	type heard struct {
+		node        string
+		level       float64
+		call        any
+		hearsItself bool
 	}
-	said.Answer(context.Background())
-	if ok, other := speaker.First(context.Background()); ok || other != "kitchen" {
-		t.Fatalf("the other room: %v, %q", ok, other)
+	living := heard{"living", -10, "call", true}
+	for _, c := range []struct {
+		name  string
+		heard []heard
+		want  string
+	}{
+		{"said in the other room of the call", []heard{living, {"kitchen", -35, "call", false}}, "kitchen"},
+		{"said next to it, and heard in a room that is in no call", []heard{living, {"patio", -40, nil, false}}, "living"},
+		{"a room in no call that hears itself too", []heard{living, {"patio", -40, nil, true}}, "living"},
+		{"and heard in another call", []heard{living, {"patio", -40, "other", false}}, "living"},
+		{"said in the other room, and heard in one outside", []heard{living, {"kitchen", -25, "call", false}, {"patio", -40, nil, false}}, "kitchen"},
+		{"said outside, and heard in the call", []heard{living, {"kitchen", -35, "call", false}, {"patio", -20, nil, false}}, "patio"},
+		{"both ends hear themselves", []heard{living, {"kitchen", -35, "call", true}}, "living"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := New(nil)
+			for _, h := range c.heard {
+				wakeNode(b, h.node)
+				if h.call != nil {
+					b.EnterCall(h.node, h.call, nil, nil)
+				}
+			}
+			now := time.Now()
+			answered := make(chan string, len(c.heard))
+			claims := make([]*wakeflow.Claim, len(c.heard))
+			for i, h := range c.heard {
+				claims[i] = b.WakeHeard(h.node, now, now, h.level, h.hearsItself)
+			}
+			for i, h := range c.heard {
+				go func() {
+					defer claims[i].Done()
+					ok, other := claims[i].First(context.Background())
+					if ok {
+						ok, other = claims[i].Answer(context.Background())
+					}
+					if ok {
+						other = h.node
+					}
+					answered <- other
+				}()
+			}
+			for range c.heard {
+				select {
+				case got := <-answered:
+					if got != c.want {
+						t.Errorf("%q answers; want %q", got, c.want)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("still waiting")
+				}
+			}
+		})
 	}
 }
 
@@ -95,7 +142,7 @@ func TestSayingInACallStartsWithItsAudio(t *testing.T) {
 	b := New(tts)
 	registerSpeaker(t, b, "kitchen")
 	line := &callLine{playing: make(chan struct{}), end: make(chan struct{})}
-	b.EnterCall("kitchen", nil, line)
+	b.EnterCall("kitchen", "call", nil, line)
 	defer b.LeaveCall("kitchen")
 	began := time.Now()
 	done := make(chan error, 1)

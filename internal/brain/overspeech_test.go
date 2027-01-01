@@ -52,3 +52,38 @@ func TestAcquireOverSpeech(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A tts that waits does not start over the command, however urgent it is. A turn
+// that is not one keeps its place by priority.
+func TestOverSpeechGoesBeforeAnyWaitingSpeech(t *testing.T) {
+	q := newNodeQueue()
+	h := &NodeHandle{queue: q}
+	_, release, err := q.acquire(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := make(chan string, 4)
+	wait := func(name string, priority int, kind turnKind) {
+		before := waiting(h)
+		go func() {
+			_, release, err := q.acquireMode(context.Background(), priority, kind)
+			if err != nil {
+				name = err.Error()
+			} else {
+				defer release()
+			}
+			order <- name
+		}()
+		eventually(t, name+" waits", func() bool { return waiting(h) == before+1 })
+	}
+	wait("urgent tts", 20, speechTurn)
+	wait("the wake word's turn", 5, overSpeechTurn)
+	wait("more urgent tts", 30, speechTurn)
+	wait("urgent ask", 10, ordinaryTurn)
+	release()
+	for _, want := range []string{"urgent ask", "the wake word's turn", "more urgent tts", "urgent tts"} {
+		if got := <-order; got != want {
+			t.Errorf("%s had the node; want %s", got, want)
+		}
+	}
+}

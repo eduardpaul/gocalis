@@ -29,6 +29,15 @@ type Rooms struct {
 	changed chan struct{} // closed, and replaced, when a claim ends or steps back
 }
 
+// Seat is the place in an intercom call of a node that heard the wake word. The
+// zero value is a node that is in none.
+type Seat struct {
+	Call any // which call, nil: none
+	// HearsCall tells that the node's microphone has what its speaker plays: the
+	// others' wake words too, maybe louder than where they were said.
+	HearsCall bool
+}
+
 // Claim is one node's detection of the wake word. A nil one always answers.
 type Claim struct {
 	rooms    *Rooms
@@ -36,6 +45,7 @@ type Claim struct {
 	from, to time.Time // the wake word was said somewhere in between
 	decide   time.Time // not before
 	level    float64
+	seat     Seat
 	first    bool // it is its turn to answer: the others wait for what it does
 	answered bool
 }
@@ -43,12 +53,12 @@ type Claim struct {
 // Heard enters a detection of node's, in audio that lasted from from to to.
 // level is how loud the wake word was there (WakeLevel), and hold how long the
 // other rooms are waited for. Done must be called on the claim.
-func (r *Rooms) Heard(node string, from, to time.Time, level float64, hold time.Duration) *Claim {
+func (r *Rooms) Heard(node string, from, to time.Time, level float64, seat Seat, hold time.Duration) *Claim {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
 	r.claims = slices.DeleteFunc(r.claims, func(c *Claim) bool { return c.answered && now.Sub(c.to) > roomsKept })
-	c := &Claim{rooms: r, node: node, from: from, to: to, decide: now.Add(hold), level: level}
+	c := &Claim{rooms: r, node: node, from: from, to: to, decide: now.Add(hold), level: level, seat: seat}
 	r.claims = append(r.claims, c)
 	return c
 }
@@ -90,7 +100,7 @@ func (c *Claim) look() (changed <-chan struct{}, ok bool, other string) {
 		if o.answered {
 			return nil, false, o.node
 		}
-		if o.first || (!best.first && o.level > best.level) {
+		if o.first || (!best.first && o.loudness() > best.loudness()) {
 			best = o
 		}
 	}
@@ -124,10 +134,22 @@ func (c *Claim) take() bool {
 	if c.answered {
 		return true
 	}
-	c.answered = !slices.ContainsFunc(r.claims, func(o *Claim) bool { return c.rivals(o) && o.level > c.level })
+	c.answered = !slices.ContainsFunc(r.claims, func(o *Claim) bool { return c.rivals(o) && o.loudness() > c.loudness() })
 	c.first = c.answered
 	r.notify()
 	return c.answered
+}
+
+// loudness is the level c is compared by. What a node heard of its own call's
+// speaker counts below everything as long as the room it was said in claims it
+// too. That room is then compared with those outside the call. r.mu is held.
+func (c *Claim) loudness() float64 {
+	if c.seat.Call != nil && c.seat.HearsCall && slices.ContainsFunc(c.rooms.claims, func(o *Claim) bool {
+		return c.rivals(o) && o.seat.Call == c.seat.Call && !o.seat.HearsCall
+	}) {
+		return c.level - 200
+	}
+	return c.level
 }
 
 // rivals tells whether o is another node's detection of the same wake word.

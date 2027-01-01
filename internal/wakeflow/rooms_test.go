@@ -44,7 +44,7 @@ func waiting(t *testing.T, what string, got chan string) {
 
 func heardNow(r *Rooms, node string, level float64) *Claim {
 	now := time.Now()
-	return r.Heard(node, now.Add(-RoomsWindow), now, level, testHold)
+	return r.Heard(node, now.Add(-RoomsWindow), now, level, Seat{}, testHold)
 }
 
 func TestTheLoudestRoomAnswers(t *testing.T) {
@@ -134,7 +134,7 @@ func TestEquallyLoudRoomsAreNotBothFirst(t *testing.T) {
 func TestAnotherWakeWordIsNotTheSame(t *testing.T) {
 	var r Rooms
 	now := time.Now()
-	old := r.Heard("a", now.Add(-5*time.Second-RoomsWindow), now.Add(-5*time.Second), -20, 0)
+	old := r.Heard("a", now.Add(-5*time.Second-RoomsWindow), now.Add(-5*time.Second), -20, Seat{}, 0)
 	old.Answer(context.Background())
 	b := heardNow(&r, "b", -50)
 	expect(t, "b, 5 s later", first(context.Background(), b), "me")
@@ -142,12 +142,12 @@ func TestAnotherWakeWordIsNotTheSame(t *testing.T) {
 
 	// The recognizer hears it at the end of a long utterance, which began
 	// before the other room answered.
-	utterance := r.Heard("c", now.Add(-6*time.Second), now, -10, 0)
+	utterance := r.Heard("c", now.Add(-6*time.Second), now, -10, Seat{}, 0)
 	expect(t, "c", first(context.Background(), utterance), "a")
 	utterance.Done()
 
 	// A node's own earlier wake word does not keep it from answering again.
-	again := r.Heard("a", now.Add(-5*time.Second), now.Add(-4*time.Second), -20, 0)
+	again := r.Heard("a", now.Add(-5*time.Second), now.Add(-4*time.Second), -20, Seat{}, 0)
 	expect(t, "a again", first(context.Background(), again), "me")
 }
 
@@ -171,7 +171,7 @@ func TestAClaimEndsWithItsContext(t *testing.T) {
 func TestClaimsAreForgotten(t *testing.T) {
 	var r Rooms
 	past := time.Now().Add(-2 * roomsKept)
-	r.Heard("a", past.Add(-RoomsWindow), past, -20, 0).Answer(context.Background())
+	r.Heard("a", past.Add(-RoomsWindow), past, -20, Seat{}, 0).Answer(context.Background())
 	heardNow(&r, "b", -20).Done()
 	if c := heardNow(&r, "c", -20); len(r.claims) != 1 || r.claims[0] != c {
 		t.Errorf("%d claims kept", len(r.claims))
@@ -191,5 +191,36 @@ func TestWakeLevelIsTheVoiceNotAClick(t *testing.T) {
 	}
 	if WakeLevel(nil) > -90 {
 		t.Error("nothing has a level")
+	}
+}
+
+// The room of the call it was said in may be the last to claim it, or be refused.
+func TestACallsSpeakerYieldsToTheRoomItPlays(t *testing.T) {
+	var r Rooms
+	ctx := context.Background()
+	now := time.Now()
+	in := func(node string, level float64, seat Seat) *Claim {
+		return r.Heard(node, now.Add(-RoomsWindow), now, level, seat, 0)
+	}
+	speaker := in("speaker", -10, Seat{Call: 1, HearsCall: true})
+	outside := in("outside", -20, Seat{})
+	expect(t, "the speaker", first(ctx, speaker), "me")
+	outsideGot := first(ctx, outside)
+	said := in("said", -35, Seat{Call: 1})
+	saidGot := first(ctx, said)
+	waiting(t, "the room it was said in, while the speaker is checked", saidGot)
+	speakerGot := make(chan bool, 1)
+	go func() { ok, _ := speaker.Answer(ctx); speakerGot <- ok }()
+	expect(t, "outside", outsideGot, "me")
+	outside.Done() // refused
+	expect(t, "the room it was said in", saidGot, "me")
+	said.Done() // refused too: what the speaker's node heard counts again
+	select {
+	case ok := <-speakerGot:
+		if !ok {
+			t.Error("nobody answered")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting")
 	}
 }

@@ -62,6 +62,7 @@ func TestOneWakeWordOneRoom(t *testing.T) {
 		{name: "the far one is a camera, 1 s late", near: room{level: 0.5}, far: room{level: 0.12, late: time.Second}, oneBreath: true, want: "near"},
 		{name: "refused in the near one", near: room{level: 0.5}, far: room{level: 0.12}, oneBreath: true, refuseNear: true, want: "far"},
 		{name: "the far one's recognizer hears it", near: room{level: 0.5}, far: room{level: 0.12, deaf: true}, oneBreath: true, want: "near"},
+		{name: "the far one's recognizer hears it, 2 s late", near: room{level: 0.5}, far: room{level: 0.12, deaf: true, late: 2 * time.Second}, oneBreath: true, want: "near"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,7 +103,7 @@ func TestOneWakeWordOneRoom(t *testing.T) {
 			// 1.8 s of speech, 20 ms at a time in real time, and the silence after it.
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
-			for at := time.Duration(0); at < 5*time.Second; at += 20 * time.Millisecond {
+			for at := time.Duration(0); at < 6*time.Second; at += 20 * time.Millisecond {
 				for id, r := range rooms {
 					level := float32(0.0005)
 					if at >= r.late && at < r.late+1800*time.Millisecond {

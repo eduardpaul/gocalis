@@ -397,8 +397,8 @@ func TestWakeTurnChecksNoMoreForHavingWaited(t *testing.T) {
 	turn.verifier = ai.NewWakeVerifier(asr, turn.node.KWS.Verify, "es", 10)
 	var rooms wakeflow.Rooms
 	now := time.Now()
-	louder := rooms.Heard("kitchen", now.Add(-time.Second), now, -10, 0)
-	turn.claim = rooms.Heard(testNode, now.Add(-time.Second), now, -30, 0)
+	louder := rooms.Heard("kitchen", now.Add(-time.Second), now, -10, wakeflow.Seat{}, 0)
+	turn.claim = rooms.Heard(testNode, now.Add(-time.Second), now, -30, wakeflow.Seat{}, 0)
 	time.AfterFunc(50*time.Millisecond, louder.Done)
 	turn.run(context.Background())
 	if want := len(turn.pre) + turn.postroll; asr.samples != want {
@@ -450,7 +450,7 @@ func TestWakeTurnTheNearestDeviceAnswers(t *testing.T) {
 			d.turn.pre[i] = d.level
 		}
 		now := time.Now()
-		d.turn.claim = rooms.Heard(d.id, now.Add(-wakeflow.RoomsWindow), now, wakeflow.WakeLevel(d.turn.pre), wakeflow.RoomsHold)
+		d.turn.claim = rooms.Heard(d.id, now.Add(-wakeflow.RoomsWindow), now, wakeflow.WakeLevel(d.turn.pre), wakeflow.Seat{}, wakeflow.RoomsHold)
 		// What follows the detection arrives as it is said.
 		d.turn.sessions.Remove(d.turn.follow)
 		d.turn.follow = session.New("wake-live", testNode)

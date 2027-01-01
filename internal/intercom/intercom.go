@@ -1110,7 +1110,7 @@ func (c *call) attachNode(m *nodeMember) {
 	c.mix.addListener(m.id, m.out, "")
 
 	aec := m.aec
-	c.e.brain.EnterCall(m.id, func(samples []float32) {
+	c.e.brain.EnterCall(m.id, c, func(samples []float32) {
 		pcm := audio.FloatToPCM16(samples)
 		if aec != nil {
 			pcm = aec.Capture(pcm)

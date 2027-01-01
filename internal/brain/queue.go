@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 
 	"gocalis/internal/audionode"
@@ -51,9 +52,9 @@ const (
 	// speechTurn is an ordinary turn that only says a text (tts).
 	speechTurn
 	// overSpeechTurn is an ordinary turn that does not wait for what the node
-	// is saying: a speechTurn that holds the node is stopped (ErrStopped), and
-	// the turn goes ahead of those waiting with its own priority. Any other
-	// holder is waited for.
+	// is saying: a speechTurn that holds the node is stopped (ErrStopped), those
+	// waiting go after it whatever their priority, and the turn goes ahead of the
+	// others with its own priority. Any other holder is waited for.
 	overSpeechTurn
 )
 
@@ -191,8 +192,8 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 			q.mu.Unlock()
 			return nil, nil, err
 		}
-		if !q.busy && q.pq.Len() > 0 && q.pq[0] == w {
-			heap.Pop(&q.pq)
+		if !q.busy && q.next() == w {
+			heap.Remove(&q.pq, w.index)
 			q.busy = true
 			turnCtx, cancel := context.WithCancelCause(ctx)
 			q.holder, q.turn, q.preempt = kind, turnCtx, cancel
@@ -215,6 +216,22 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 		}
 		q.cond.Wait()
 	}
+}
+
+// next is the waiter that gets the node once it is free, nil without one: the
+// first in order, but no speechTurn while an overSpeechTurn waits. q.mu is held.
+func (q *nodeQueue) next() *waiter {
+	over := slices.ContainsFunc(q.pq, func(w *waiter) bool { return w.kind == overSpeechTurn })
+	var first *waiter
+	for i, w := range q.pq {
+		if over && w.kind == speechTurn {
+			continue
+		}
+		if first == nil || q.pq.Less(i, first.index) {
+			first = w
+		}
+	}
+	return first
 }
 
 // stop ends the ordinary turn that holds the node (cause ErrStopped), only a

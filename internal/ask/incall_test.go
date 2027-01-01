@@ -78,7 +78,7 @@ func inCallRig(t *testing.T) (*Engine, *brain.Brain, *testASR, *audionode.Stub, 
 	p.SetState(node.StateIntercom)
 	seat, unseat := context.WithCancelCause(context.Background())
 	line := &fakeLine{seat: seat, played: make(chan struct{}, 8)}
-	b.EnterCall("test", func([]float32) {}, line)
+	b.EnterCall("test", "call", func([]float32) {}, line)
 	return NewEngine(b, asr, nil, config.SpeakerIDConfig{}), b, asr, stub, p, line, unseat
 }
 

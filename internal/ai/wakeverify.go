@@ -142,13 +142,11 @@ func (v *WakeVerifier) Judge(keyword, transcript string) WakeVerdict {
 	}
 	wake := wakematch.Best(transcript, v.Phrases(keyword), v.lang)
 	verdict.Phrase, verdict.Similarity = wake.Phrase, wake.Similarity
-	if len(v.cfg.Confusables) > 0 {
-		rival := wakematch.Best(transcript, v.cfg.Confusables, v.lang)
-		verdict.Rival, verdict.RivalSimilarity = rival.Phrase, rival.Similarity
-		if rival.Similarity > wake.Similarity+v.cfg.Margin() {
-			verdict.Reason = WakeConfusable
-			return verdict
-		}
+	rival, beaten := confusable(v.cfg, transcript, wake, v.lang)
+	verdict.Rival, verdict.RivalSimilarity = rival.Phrase, rival.Similarity
+	if beaten {
+		verdict.Reason = WakeConfusable
+		return verdict
 	}
 	if wake.Similarity < v.cfg.MinSimilarity {
 		verdict.Reason = WakeNoMatch
@@ -156,6 +154,28 @@ func (v *WakeVerifier) Judge(keyword, transcript string) WakeVerdict {
 	}
 	verdict.Accepted, verdict.Reason = true, WakeMatch
 	return verdict
+}
+
+// confusable is the best match of cfg's confusables in text, and whether it
+// beats wake, the best one of the wake phrases.
+func confusable(cfg config.WakeVerifyConfig, text string, wake wakematch.Match, lang string) (rival wakematch.Match, beaten bool) {
+	if len(cfg.Confusables) == 0 {
+		return wakematch.Match{}, false
+	}
+	rival = wakematch.Best(text, cfg.Confusables, lang)
+	return rival, rival.Similarity > wake.Similarity+cfg.Margin()
+}
+
+// SaysWake tells whether text, something gocalis says, holds keyword's wake
+// phrase: as StripWake finds it, and not as one of cfg's confusables ("la
+// ambrosía"), which the check refuses when a microphone hears it. Where there is
+// no check, a confusable counts.
+func SaysWake(cfg config.WakeVerifyConfig, keyword, text, lang string) bool {
+	if _, found := StripWake(cfg, keyword, text, lang); !found {
+		return false
+	}
+	_, beaten := confusable(cfg, text, wakematch.Best(text, WakePhrases(cfg, keyword), lang), lang)
+	return !cfg.Enabled || !beaten
 }
 
 // StripWake returns what transcript says after keyword's wake phrase (the

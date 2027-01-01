@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gocalis/internal/audio"
 	"gocalis/internal/audionode"
@@ -335,6 +337,7 @@ type vitsSynthesizer struct {
 	voice      voice
 	configCopy config.TTSConfig
 	pq         *workqueue.Queue[*ttsJob]
+	pace       pace
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -465,7 +468,12 @@ var errNoSpeech = errors.New("failed to generate speech audio")
 // one queued. It never waits for the stream's reader.
 func (s *vitsSynthesizer) speak(stream *streamingAudioStream, text string) {
 	pause := s.pauseSamples()
-	if samples := s.voice.Generate(text, stream.push); len(samples) == 0 {
+	stream.begin()
+	began := time.Now()
+	samples := s.voice.Generate(text, stream.push)
+	if len(samples) > 0 {
+		s.pace.add(text, time.Since(began), float64(len(samples))/float64(s.voice.SampleRate()))
+	} else {
 		if pronounceable([]rune(text)) {
 			stream.finish(errNoSpeech)
 			return
@@ -659,7 +667,8 @@ func (s *vitsSynthesizer) SynthesizeToStream(ctx context.Context, text string, o
 		sentences = []string{text} // for the voice to refuse
 	}
 	stream := newStreamingAudioStream(s.voice.SampleRate())
-	stream.pending = sentences[1:]
+	stream.pace = &s.pace
+	stream.current, stream.pending = sentences[0], sentences[1:]
 	stream.submit = func(sentence string) error {
 		return queue.PushMore(ctx, &ttsJob{ctx: ctx, text: sentence, stream: stream}, opts.Priority)
 	}
@@ -755,25 +764,65 @@ func (as *vitsAudioStream) ReadPCM16(ctx context.Context, chunkSize int) ([]int1
 
 // --- Streaming Audio Stream Implementation ---
 
+// pace is how fast the voice has been lately, by the letter: what it took to
+// make the audio, and how long the audio lasts.
+type pace struct {
+	mu                 sync.Mutex
+	runes, took, lasts float64 // sums, in which older sentences count for less
+}
+
+func (p *pace) add(text string, took time.Duration, lasts float64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	const keep = 0.7
+	p.runes = p.runes*keep + float64(utf8.RuneCountInString(text))
+	p.took = p.took*keep + took.Seconds()
+	p.lasts = p.lasts*keep + lasts
+}
+
+// of is how many seconds text will take to make, with a quarter to spare, and
+// how many it will last. Before the first sentence nothing is known.
+func (p *pace) of(text string) (took, lasts float64, known bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.runes == 0 {
+		return 0, 0, false
+	}
+	n := float64(utf8.RuneCountInString(text))
+	return 1.25 * n * p.took / p.runes, n * p.lasts / p.runes, true
+}
+
 // aheadSeconds is how much audio a stream has ready before its next sentence is
-// left for later. What it holds is bounded by that and one sentence.
+// left for later, unless the voice is so slow that it needs more (behind).
 const aheadSeconds = 8
+
+// heldTick is how often a reader that is held back looks again.
+const heldTick = 100 * time.Millisecond
 
 // streamingAudioStream is an AudioStream made one sentence at a time: the
 // worker appends each as it is generated, and the reader (playback) takes the
 // audio at its own pace. Neither waits for the other. A sentence is queued for
 // the worker once the one before it is done and the reader has little left, so
 // between two of them the worker takes whatever is more urgent, and a reply
-// nobody reads costs no more than aheadSeconds.
+// nobody reads costs little.
+//
+// Where the voice makes audio slower than it plays, the first audio is held back
+// until the rest can be made while it plays: a later start, and no silence in the
+// middle of the reply.
 type streamingAudioStream struct {
 	sampleRate int
 	submit     func(sentence string) error // queues a sentence for the worker
+	pace       *pace
 
 	mu      sync.Mutex
 	cond    *sync.Cond
 	buf     []int16
-	pending []string // the sentences not queued yet
-	working bool     // one is queued or being generated
+	pending []string  // the sentences not queued yet
+	working bool      // one is queued or being generated
+	current string    // that one
+	begun   time.Time // when the voice began with it, zero while it is queued
+	heard   bool      // some of its audio is here
+	playing bool      // the reader was given audio
 	done    bool
 	err     error
 	total   int
@@ -781,7 +830,7 @@ type streamingAudioStream struct {
 }
 
 func newStreamingAudioStream(sampleRate int) *streamingAudioStream {
-	s := &streamingAudioStream{sampleRate: sampleRate, working: true}
+	s := &streamingAudioStream{sampleRate: sampleRate, working: true, pace: &pace{}}
 	s.cond = sync.NewCond(&s.mu)
 	return s
 }
@@ -817,9 +866,58 @@ func (as *streamingAudioStream) push(samples []float32) bool {
 		return false
 	}
 	as.total += len(samples)
+	as.heard = as.heard || len(samples) > 0
 	as.buf = append(as.buf, audio.FloatToPCM16(samples)...)
 	as.cond.Broadcast()
 	return true
+}
+
+// begin tells that the voice begins with the sentence that was queued.
+func (as *streamingAudioStream) begin() {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.begun = time.Now()
+}
+
+// behind is how many seconds of audio have to be ready now for every sentence
+// still to be made to be there when the ones before it have played. It is
+// infinite while the voice's pace is not known, unless no other sentence is to
+// come. mu is held.
+func (as *streamingAudioStream) behind() float64 {
+	need, made, plays := 0.0, 0.0, 0.0
+	if as.working {
+		took, lasts, known := as.pace.of(as.current)
+		if !known {
+			if len(as.pending) == 0 {
+				return 0
+			}
+			return math.Inf(1)
+		}
+		if !as.begun.IsZero() {
+			// One that takes longer than thought takes a while more.
+			since := time.Since(as.begun).Seconds()
+			took = max(took-since, since/4)
+		}
+		if as.heard {
+			lasts = 0 // what there is of it counts as ready
+		}
+		need, made, plays = took, took, lasts
+	}
+	for _, sentence := range as.pending {
+		took, lasts, known := as.pace.of(sentence)
+		if !known {
+			return math.Inf(1)
+		}
+		made += took
+		need = max(need, made-plays)
+		plays += lasts
+	}
+	return need
+}
+
+// ready is how many seconds of audio wait to be read. mu is held.
+func (as *streamingAudioStream) ready() float64 {
+	return float64(len(as.buf)) / float64(as.sampleRate)
 }
 
 // spoken tells that the sentence under way is complete: pause samples of
@@ -846,12 +944,12 @@ func (as *streamingAudioStream) spoken(pause int) {
 func (as *streamingAudioStream) more() {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	if as.done || as.working || len(as.pending) == 0 || len(as.buf) >= as.sampleRate*aheadSeconds {
+	if as.done || as.working || len(as.pending) == 0 || as.ready() >= max(aheadSeconds, as.behind()) {
 		return
 	}
 	sentence := as.pending[0]
 	as.pending = as.pending[1:]
-	as.working = true
+	as.working, as.current, as.begun, as.heard = true, sentence, time.Time{}, false
 	if err := as.submit(sentence); err != nil {
 		as.finishLocked(err)
 	}
@@ -888,8 +986,11 @@ func (as *streamingAudioStream) ReadPCM16(ctx context.Context, chunkSize int) ([
 	defer as.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() { as.mu.Lock(); as.cond.Broadcast(); as.mu.Unlock() })
 	defer stop()
-	for len(as.buf) == 0 && !as.done && ctx.Err() == nil {
+	for !as.done && ctx.Err() == nil && (len(as.buf) == 0 || !as.playing && as.ready() < as.behind()) {
+		// What the sentence under way still needs runs down with the time.
+		tick := time.AfterFunc(heldTick, func() { as.mu.Lock(); as.cond.Broadcast(); as.mu.Unlock() })
 		as.cond.Wait()
+		tick.Stop()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -903,6 +1004,7 @@ func (as *streamingAudioStream) ReadPCM16(ctx context.Context, chunkSize int) ([
 	n := min(chunkSize, len(as.buf))
 	out := append([]int16(nil), as.buf[:n]...)
 	as.buf = as.buf[n:]
+	as.playing = true
 	as.cond.Broadcast()
 	return out, nil
 }

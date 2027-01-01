@@ -191,3 +191,27 @@ func TestWakeVerifierFindsPhrasesHoweverTheKeywordIsNamed(t *testing.T) {
 		t.Errorf("StripWake = %q, %v", got, ok)
 	}
 }
+
+func TestAConfusableIsNotGocalisSayingTheWakeWord(t *testing.T) {
+	cfg := config.WakeVerifyConfig{Enabled: true, Phrases: map[string][]string{"AMBROSIO": {"ambrosio"}}, Confusables: []string{"ambrosía"}}
+	if err := cfg.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]bool{
+		"La ambrosía es un postre de huevo y leche.": false,
+		"Soy Ambrosio.": true,
+		"Soy Ambrosio, y la ambrosía es un postre.": true,
+		"Enciendo la luz.":                          false,
+		"...":                                       false,
+		"":                                          false,
+	} {
+		if got := SaysWake(cfg, "AMBROSIO", text, "es"); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+	// Nothing would refuse it there.
+	cfg.Enabled = false
+	if !SaysWake(cfg, "AMBROSIO", "La ambrosía es un postre.", "es") {
+		t.Error("without the check a confusable has to count")
+	}
+}

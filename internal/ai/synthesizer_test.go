@@ -366,3 +366,99 @@ func TestAPieceWithNothingToPronounceDoesNotEndTheReply(t *testing.T) {
 		}
 	}
 }
+
+// slowVoice takes longer to make its audio than the audio lasts: a word lasts
+// 10 ms and takes perWord.
+type slowVoice struct {
+	mu      sync.Mutex
+	said    int
+	perWord time.Duration
+}
+
+func (v *slowVoice) SampleRate() int { return 16000 }
+func (v *slowVoice) Close()          {}
+func (v *slowVoice) Generate(text string, emit func([]float32) bool) []float32 {
+	words := len(strings.Fields(text))
+	time.Sleep(time.Duration(words) * v.perWord)
+	v.mu.Lock()
+	v.said++
+	v.mu.Unlock()
+	samples := make([]float32, words*160)
+	emit(samples)
+	return samples
+}
+
+// A voice slower than its own audio starts later, and is not silent between
+// two sentences.
+func TestASlowVoiceLeavesNoGaps(t *testing.T) {
+	const words = 20 // 200 ms a sentence
+	text := strings.TrimSpace(strings.Repeat("Otra"+strings.Repeat(" palabra", words-1)+". ", 4))
+	for _, c := range []struct {
+		name    string
+		perWord time.Duration
+	}{{"slower than it plays", 15 * time.Millisecond}, {"faster", 2 * time.Millisecond}} {
+		t.Run(c.name, func(t *testing.T) {
+			voice := &slowVoice{perWord: c.perWord}
+			syn := newSynthesizer(config.TTSConfig{Engine: "vits"}, voice)
+			defer syn.Close()
+			ctx := testContext(t)
+			whole := 4 * words * c.perWord
+			began := time.Now()
+			s := stream(t, syn, ctx, text, 0)
+			var played time.Time // when what was read so far is over
+			for {
+				chunk, err := s.ReadPCM16(ctx, 320)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now()
+				if played.IsZero() {
+					played = now
+					if d := now.Sub(began); d > whole*9/10 {
+						t.Errorf("the first audio came after %s, and all of it takes %s", d, whole)
+					}
+					voice.mu.Lock()
+					if c.perWord < 10*time.Millisecond && voice.said > 2 {
+						t.Errorf("a fast voice was held back for %d sentences", voice.said)
+					}
+					voice.mu.Unlock()
+				}
+				if gap := now.Sub(played); gap > 20*time.Millisecond {
+					t.Errorf("silent for %s", gap)
+				}
+				played = played.Add(time.Duration(len(chunk)) * time.Second / 16000)
+				time.Sleep(time.Until(played) - 5*time.Millisecond)
+			}
+		})
+	}
+}
+
+// What a slow voice needs ahead may be more than a fast one ever has: the reply
+// must start all the same, and one that nobody reads must end.
+func TestASlowVoiceGoesPastWhatAFastOneHasAhead(t *testing.T) {
+	as := newStreamingAudioStream(fakeRate)
+	as.pace.add("0123456789", 20*time.Second, 10) // two seconds for each of audio
+	as.current, as.pending = "0123456789", []string{"0123456789", "0123456789"}
+	asked := 0
+	as.submit = func(string) error { asked++; return nil }
+	// 10 s are ready, then 20 s, and a sentence takes 25 s, the spare included.
+	for i := 1; i <= 2; i++ {
+		as.begin()
+		as.push(make([]float32, 10*fakeRate))
+		as.spoken(0)
+		as.more()
+		as.mu.Lock()
+		if as.ready() >= as.behind() || asked != i {
+			t.Errorf("after sentence %d: %.0f s ready of %.0f, %d more asked for", i, as.ready(), as.behind(), asked)
+		}
+		as.mu.Unlock()
+	}
+	as.push(make([]float32, 10*fakeRate))
+	as.spoken(0)
+	if speech, silence, err := readAll(testContext(t), as); err != nil || speech+silence != 30*fakeRate {
+		t.Errorf("read %d, %v", speech+silence, err)
+	}
+}

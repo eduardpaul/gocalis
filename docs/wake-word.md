@@ -109,8 +109,12 @@ that comes until then, from a device that lags (0.3 s was measured between two
 rooms, and Wi-Fi may stall), still goes first. One that comes later is too late,
 however loud: a camera whose audio lags by more loses to a room farther away. So does what
 `asr_fallback` finds in an utterance that was being said when another node
-answered. In an intercom call a node that hears its own speaker answers only if
-no other does: it has the other room's voice on it.
+answered, or that began less than 1.5 s later.
+
+In an intercom call a node that hears its own speaker has the other rooms' voices
+on it. When one of those rooms claims the wake word too, it goes before that node
+whatever the levels. Compared with a room outside the call, the node counts for
+what it heard.
 
 Loudness is the level of the loudest tenth of the last 1.2 s, not the distance to
 the background (what Home Assistant compares). In a simulation of two rooms 12 dB
@@ -139,12 +143,14 @@ does. A reply with the name in it ("Soy Ambrosio") is a wake word to every other
 microphone that hears it, said by a clear voice, and passes the check. So the brain
 keeps what is being said, in every room, and a detection during it or up to 1.5 s
 after is refused (`own_voice`) when the text holds the wake phrase, by the same
-comparison and `verify.phrases` the check uses. It counts for the whole text, not
+comparison, `verify.phrases` and `verify.confusables` the check uses: "la ambrosía"
+in a reply does not count, since the check refuses it. It counts for the whole text, not
 only for the moment of the name: a long reply that holds it cannot be interrupted
 by voice, and a wake word said meanwhile in any room has to be repeated.
 
 What does not hold the phrase needs nothing more: the recognizer hears something
-else and the check refuses it. A node without `verify` has only its spotter.
+else and the check refuses it. A node without `verify` has only its spotter, so
+there a confusable does count.
 
 ### While the node speaks (`kws.wake_while_speaking`)
 
@@ -154,8 +160,8 @@ happens on a detection this is different:
 1. The speech goes on while the rooms are compared and the recognizer checks.
 2. It is cut only if the recognizer wrote the wake phrase. `fail_open` and
    `empty` do not count here: they refuse (`unverified`, `empty`).
-3. The node is taken for the turn in the same step, so that nothing that waits for
-   it is said over the command.
+3. The node is taken for the turn in the same step, so that no `tts` that waits for
+   it is said over the command, whatever its `priority`.
 
 Rooms that hear each other were tested with two simulated ones, each with the
 other's speaker in its microphone and a spotter that fires on any voice: one
