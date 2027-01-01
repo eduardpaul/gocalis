@@ -1,6 +1,7 @@
 # Music, and who has the speaker
 
-Status: proposal, 2027-01-01. Nothing here is built. The code described as "today" is `main` at 0a9acbb.
+Status: agreed on 2027-01-01; steps 2 to 4 are being built on `feature/audio-focus`. The code described as "today"
+is `main` at 0a9acbb.
 
 gocalis should play music the way a smart speaker does: it plays on while other things happen, gets out of the
 way when somebody speaks, and comes back. That cannot be added as one more command, because today whatever
@@ -24,7 +25,7 @@ room. So music, an alarm and a doorbell tone are the same request with a differe
 - [Order of work](#order-of-work)
 - [Risks and what is not known](#risks-and-what-is-not-known)
 - [Alternatives turned down](#alternatives-turned-down)
-- [Decisions to confirm](#decisions-to-confirm)
+- [Decisions](#decisions)
 
 ## What a person experiences
 
@@ -39,6 +40,7 @@ room. So music, an alarm and a doorbell tone are the same request with a differe
 | "Stop" | stops what was on top when it was said: an alarm, else an announcement, else the music |
 | "Quieter" | changes that room's volume; the voice never falls below a floor |
 | Another station is asked for | is replaced |
+| The room is chosen as the speaker in the Spotify app | starts there, and the app's buttons keep working |
 
 Targets. They are goals to test against, not measurements:
 
@@ -368,7 +370,25 @@ none. Commands come from outside, so:
 - the URL is an argument, never part of a shell line;
 - a limit of 4 streams, and the process ends with its playback.
 
-Spotify (through librespot) is later one more source with the same interface.
+### Spotify
+
+Spotify is a requirement. It is not a URL to decode: each room is a speaker in the Spotify app (Spotify Connect), and the
+app starts, skips and pauses the music. [go-librespot](https://github.com/devgianlu/go-librespot) is such a receiver:
+it writes the sound to a named pipe and has an HTTP interface with events. One process runs per room that plays music.
+It asks three things of the base:
+
+- **A playback can begin without a command.** When the receiver says that it plays, gocalis opens a playback of the role
+  `media` in its room. To focus it is the same as a radio, and it replaces one.
+- **The source owns pause and position.** An effect that pauses is passed on to the receiver, so the app shows the truth
+  and the song goes on where it was. Ducking stays in the mixer. A pause made in the app is the person's: the end of a
+  conversation does not undo it.
+- **Volume has one owner.** The receiver runs with external volume: the slider in the app moves the room's `volume`.
+
+"Play some jazz on Spotify" is found by the client, as everything that has a meaning: it sends `play` with a
+`spotify:` address as an item, and gocalis hands it to the room's receiver.
+
+It needs a Spotify Premium account. The receiver is not made or supported by Spotify, so a change on their side can
+break it until it is updated: the radio and files must not depend on it.
 
 ## Using gocalis from another program
 
@@ -572,10 +592,11 @@ and 3 change nothing a person notices; step 4 brings real alarms and timers.
 5. **Music on the local speaker.** The role `media`, `ffmpeg`, `url` and `file`, volume by voice. The node has to declare
    `echo_cancellation`, which also opens its microphone during its own speech: barge-in and calls are tried again
    with it.
-6. **Music on the satellite.** Two tracks and the buffer in the firmware. Its wake word over music is tested first,
-   as in step 1.
-7. **Messages in sync,** with the offsets measured by recording two rooms with one microphone.
-8. **Music in sync,** then **Spotify.**
+6. **Spotify on the local speaker,** as a speaker in the Spotify app and by voice.
+7. **Music on the satellite,** Spotify included. Two tracks and the buffer in the firmware. Its wake word over music is
+   tested first, as in step 1.
+8. **Messages in sync,** with the offsets measured by recording two rooms with one microphone.
+9. **Music in sync.**
 
 ### Tests
 
@@ -622,13 +643,13 @@ a simulated room in which the microphone hears the music and a voice.
 - **Snapcast or Sendspin as the base of everything.** They solve sync, which comes last, and know nothing of wake
   words, calls and answers. They fit below this design as sources.
 
-## Decisions to confirm
+## Decisions
 
-The document assumes the first option of each.
+Confirmed on 2027-01-01: the first option of each.
 
 1. **During a conversation the music pauses** (or: only gets quieter).
 2. **After a call the music returns if the call was shorter than 10 minutes** (or: always, or never).
 3. **One volume per room, with a floor for the voice** (or: separate volumes for music and voice).
-4. **Internet radio and files first** (or: Spotify first, which adds another program and an account).
+4. **Internet radio and files first, Spotify right after** (or: Spotify first). Spotify is a requirement.
 5. **The automation changes together with step 4:** `conversation_id`, `request_id`, and alarms as alerts.
 6. **Three fixed roles** for every program (or: roles that the configuration can add).
