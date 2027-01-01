@@ -8,7 +8,9 @@
             nodeId: { value: "default" },
             nodeIdType: { value: "str" },
             priority: { value: 0, validate: RED.validators.number() },
-            callMode: { value: "" }
+            callMode: { value: "" },
+            role: { value: "announcement" },
+            loop: { value: false }
         },
         inputs: 1,
         outputs: 1,
@@ -42,6 +44,18 @@
         <input type="hidden" id="node-input-nodeIdType">
     </div>
     <div class="form-row">
+        <label for="node-input-role"><i class="fa fa-bell"></i> Role</label>
+        <select id="node-input-role" style="width: 70%;">
+            <option value="announcement">Announcement: in its turn</option>
+            <option value="alert">Alert: at once, under what is said</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-loop"><i class="fa fa-repeat"></i> Repeat</label>
+        <input type="checkbox" id="node-input-loop" style="display: inline-block; width: auto; vertical-align: top;">
+        <span>Until it is stopped (an alert only)</span>
+    </div>
+    <div class="form-row">
         <label for="node-input-priority"><i class="fa fa-sort-amount-desc"></i> Priority</label>
         <input type="number" id="node-input-priority" placeholder="0" min="0" step="1">
     </div>
@@ -56,17 +70,35 @@
 </script>
 
 <script type="text/html" data-help-name="gocalis-play">
-    <p>Plays a pre-recorded audio clip on one node (or all nodes) through the
-    Gocalis engine. Unlike <b>gocalis say</b> (which synthesizes text), this node
-    plays back raw recorded audio such as the WAV captured by <b>gocalis ask</b>
-    or the wake-trigger AutoAsk output.</p>
+    <p>Plays recordings and texts on one node, or on all. Each play is a
+    playback of its own: it is heard in its turn, can be stopped with
+    <b>gocalis stop</b>, and the message goes on when it is over.</p>
 
     <h3>Inputs</h3>
     <dl class="message-properties">
-        <dt>audio_wav_base64 <span class="property-type">string</span></dt>
-        <dd>Base64-encoded mono PCM16 WAV recording to play. Also read from
-        <code>msg.audio_base64</code>, <code>msg.recording</code>, or a
+        <dt class="optional">items <span class="property-type">array</span></dt>
+        <dd>What is heard, one after the other: recordings
+        (<code>{"audio_base64": "..."}</code>, a WAV (PCM16) or Ogg Opus file) and
+        texts (<code>{"text": "..."}</code>).</dd>
+        <dt class="optional">audio_base64 <span class="property-type">string</span></dt>
+        <dd>A single recording, instead of <code>items</code>. Also read from
+        <code>msg.audio_wav_base64</code>, <code>msg.recording</code>, or a
         recording nested in <code>msg.payload</code>.</dd>
+        <dt class="optional">request_id <span class="property-type">string</span></dt>
+        <dd>A name for the playback, to stop it by.</dd>
+        <dt class="optional">role <span class="property-type">string</span></dt>
+        <dd><code>"announcement"</code> or <code>"alert"</code>, instead of the
+        configured one.</dd>
+        <dt class="optional">loop <span class="property-type">object</span></dt>
+        <dd>Repeats an alert, with a pause:
+        <code>{"pause_seconds": 2}</code>.</dd>
+        <dt class="optional">max_seconds <span class="property-type">number</span></dt>
+        <dd>Ends the playback so long after its first sound. A repeated one ends
+        after 600 if nothing is said.</dd>
+        <dt class="optional">volume <span class="property-type">number</span></dt>
+        <dd>In percent of full, which is the default.</dd>
+        <dt class="optional">fade_in_seconds <span class="property-type">number</span></dt>
+        <dd>How long it takes to reach that volume.</dd>
         <dt class="optional">node_id <span class="property-type">string</span></dt>
         <dd>Overrides the configured Node ID. Use <code>all</code> to broadcast
         the clip to every registered node.</dd>
@@ -74,11 +106,16 @@
         <dd>Overrides the configured priority for turn ordering.</dd>
     </dl>
 
-    <h3>Details</h3>
-    <p>Playback follows the same rules as <b>gocalis say</b>: a
-    <code>node_id</code> of <code>all</code> broadcasts to every node, and
-    <code>priority</code> orders the node's turn queue so higher-priority work
-    (such as an ask) plays first.</p>
+    <h3>Output</h3>
+    <p><code>msg.status</code> is <code>"success"</code>, <code>"stopped"</code>
+    or <code>"expired"</code> (<code>max_seconds</code>). A node that is not there,
+    that nobody answers or that is in a call is an error, with the cause in
+    <code>msg.reason</code>.</p>
+
+    <h3>Alerts</h3>
+    <p>An alert is what somebody has to react to: an alarm, a timer. It does not
+    wait for what is being said but sounds quieter under it, and is silent while
+    somebody speaks to the node.</p>
     <h3>During an intercom call</h3>
     <p>A node in an intercom call plays only the call, so by default playing
     something on it fails with <code>"node is in an intercom call"</code>.

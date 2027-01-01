@@ -1,11 +1,13 @@
 module.exports = function(RED) {
     // Cuts short what a Gocalis node (or every node) is saying, playing or
-    // asking (the "stop" command).
+    // asking, or one playback (the "stop" and "play_stop" commands).
     function GocalisStopNode(config) {
         RED.nodes.createNode(this, config);
         this.server = RED.nodes.getNode(config.server);
         this.nodeId = (config.nodeId || "all").trim();
         this.queued = !!config.queued;
+        // Which of what sounds: "" is the topmost.
+        this.layer = config.layer || "";
 
         const node = this;
 
@@ -19,17 +21,28 @@ module.exports = function(RED) {
                 return;
             }
 
+            // What to stop, the most precise thing the message names: a playback;
+            // with no layer asked for, what the wake word was said over; or what
+            // the node sounds.
+            const layer = msg.layer !== undefined ? String(msg.layer) : node.layer;
             const target = (msg.node_id !== undefined ? String(msg.node_id) : node.nodeId) || "all";
-            const payload = {
-                action: "stop",
-                node_id: target,
-                queued: msg.queued !== undefined ? !!msg.queued : node.queued
-            };
+            let payload;
+            if (msg.playback_id !== undefined || msg.request_id !== undefined) {
+                payload = { action: "play_stop", playback_id: msg.playback_id, request_id: msg.request_id };
+            } else if (msg.conversation_id !== undefined && layer === "") {
+                payload = { action: "stop", conversation_id: msg.conversation_id, node_id: target };
+            } else {
+                payload = {
+                    action: "stop",
+                    node_id: target,
+                    layer: layer || undefined,
+                    queued: msg.queued !== undefined ? !!msg.queued : node.queued
+                };
+            }
 
             try {
                 const result = await node.server.request(payload, {
                     expectEvents: ["stop_completed"],
-                    nodeId: target,
                     timeoutMs: 10000
                 });
 
@@ -46,7 +59,7 @@ module.exports = function(RED) {
                 msg.node_ids = result.node_ids || [];
                 node.status(msg.stopped
                     ? { fill: "green", shape: "dot", text: `stopped: ${msg.node_ids.join(", ")}`.substring(0, 60) }
-                    : { fill: "grey", shape: "dot", text: `${target}: nothing to stop` });
+                    : { fill: "grey", shape: "dot", text: "nothing to stop" });
                 send(msg);
                 done();
             } catch (err) {

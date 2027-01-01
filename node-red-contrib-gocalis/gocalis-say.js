@@ -107,11 +107,8 @@ module.exports = function(RED) {
             }
 
             if (audioBase64 && (!textToSay || typeof textToSay !== 'string' || textToSay.trim() === "")) {
-                // The WS API only exposes text-to-speech; there is no action to
-                // play back arbitrary recorded audio on a node. Fail clearly so
-                // flows relying on audio replay are not silently dropped.
-                node.status({ fill: "red", shape: "ring", text: "audio replay unsupported" });
-                done("Playing recorded audio (audio_base64) is not supported over the WebSocket API. Provide text to speak instead.");
+                node.status({ fill: "red", shape: "ring", text: "a recording" });
+                done("gocalis say speaks a text; a recording (audio_base64) is for gocalis play.");
                 return;
             }
 
@@ -121,6 +118,8 @@ module.exports = function(RED) {
                 action: "tts",
                 node_id: resolvedNodeId,
                 text: textToSay,
+                // What a wake or an ask brought: this is the answer to it.
+                conversation_id: msg.conversation_id,
                 call_mode: (msg.call_mode !== undefined ? String(msg.call_mode) : node.callMode) || undefined,
                 priority: msg.priority !== undefined ? parseInt(msg.priority) : node.priority
             };
@@ -128,7 +127,6 @@ module.exports = function(RED) {
             try {
                 const result = await node.server.request(payload, {
                     expectEvents: ["tts_completed"],
-                    nodeId: resolvedNodeId,
                     // A node somebody has to answer rings first.
                     timeoutMs: 300000
                 });

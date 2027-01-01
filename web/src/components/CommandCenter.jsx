@@ -37,12 +37,12 @@ function CommandCenter({ nodes, onExecute, onSynthesize, onAsk, onReloadSpeakers
   const [loading, setLoading] = useState(false)
   const [lastResult, setLastResult] = useState(null)
   // The Say whose outcome has not come yet. The server only acknowledges a
-  // Say; whether it was spoken, or why not, comes as an event for its node.
+  // Say; whether it was spoken, or why not, comes as an event of its request.
   const awaitedSay = useRef(null)
 
   useEffect(() => onEvent((event) => {
     const say = awaitedSay.current
-    if (!say || event.node_id !== say.nodeId) return
+    if (!say || event.request_id !== say.requestId) return
     if (event.event !== 'tts_completed' && event.event !== 'error') return
     awaitedSay.current = null
     setLastResult(event)
@@ -97,9 +97,9 @@ function CommandCenter({ nodes, onExecute, onSynthesize, onAsk, onReloadSpeakers
     try {
       let result
       if (activeTab === 'say') {
-        const say = { nodeId }
+        const say = { requestId: `dashboard-${Date.now()}-${Math.random().toString(36).slice(2)}` }
         awaitedSay.current = say
-        const accepted = await onExecute('tts', { node_id: nodeId, text, priority: Number(priority), call_mode: callMode || undefined })
+        const accepted = await onExecute('tts', { request_id: say.requestId, node_id: nodeId, text, priority: Number(priority), call_mode: callMode || undefined })
         // The outcome may have come before the acknowledgement: it stays.
         if (awaitedSay.current !== say) return
         result = accepted

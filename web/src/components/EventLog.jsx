@@ -1,3 +1,5 @@
+import { activity } from '../activity'
+
 function EventLog({ events }) {
   return (
     <div className="card">
@@ -27,8 +29,11 @@ function EventLog({ events }) {
                   {event.text && <div>Text: {event.text}</div>}
                   {event.speaker && <div>Speaker: {event.speaker}</div>}
                   {event.keyword && <div>Keyword: {event.keyword}</div>}
-                  {event.state && <div>State: {event.state}</div>}
+                  {event.event === 'node_state' && <div>State: {activity(event).label}</div>}
+                  {event.role && <div>Role: {event.role}</div>}
+                  {event.over && <div>Over: {event.over.layer}</div>}
                   {event.status && <div>Status: {event.status}</div>}
+                  {event.reason && <div>Reason: {event.reason}</div>}
                   {event.message && <div>Message: {event.message}</div>}
                 </td>
               </tr>

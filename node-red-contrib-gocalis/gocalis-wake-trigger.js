@@ -1,4 +1,20 @@
 module.exports = function(RED) {
+    // activity is the status for what a "node_state" event says the node does.
+    function activity(m) {
+        if (m.call) {
+            return ["blue", "ring", m.call === "ringing" ? "ringing" : "in a call"];
+        }
+        switch (m.conversation && m.conversation.state) {
+            case "listening": return ["yellow", "dot", "listening"];
+            case "thinking":
+            case "awaiting": return ["purple", "dot", "thinking"];
+        }
+        if (m.sounding && m.sounding.length > 0) {
+            return ["blue", "dot", `sounding: ${m.sounding.join(", ")}`];
+        }
+        return ["green", "ring", "standby"];
+    }
+
     function GocalisWakeTriggerNode(config) {
         RED.nodes.createNode(this, config);
         this.server = RED.nodes.getNode(config.server);
@@ -20,7 +36,7 @@ module.exports = function(RED) {
                 // ASR result (transcription/speaker/status) and, optionally, a
                 // base64 WAV recording. Port 1 always emits the wake/device info;
                 // port 2 emits the captured command when AutoAsk data is present.
-                if (message.event === "wake" || message.event === "wake_detected") {
+                if (message.event === "wake") {
                     const isAutoAsk = message.auto_ask === true;
                     node.status({ fill: "green", shape: "dot", text: `${msgNodeId}: wake heard` });
 
@@ -30,6 +46,8 @@ module.exports = function(RED) {
                     const wakeMsg = {
                         topic: "gocalis/wake",
                         node_id: msgNodeId,
+                        conversation_id: message.conversation_id,
+                        over: message.over,
                         in_call: inCall,
                         payload: {
                             event: "wake_detected",
@@ -55,6 +73,10 @@ module.exports = function(RED) {
                             transcription: message.text,
                             speaker: message.speaker,
                             node_id: msgNodeId,
+                            // The answer repeats it (gocalis say and ask do).
+                            conversation_id: message.conversation_id,
+                            // What the node was sounding when it was called.
+                            over: message.over,
                             in_call: inCall,
                             payload: {
                                 event: "command_received",
@@ -71,24 +93,10 @@ module.exports = function(RED) {
                     }
 
                     node.send([wakeMsg, commandMsg]);
-
-                    setTimeout(() => {
-                        node.status({ fill: "green", shape: "ring", text: "standby" });
-                    }, 3000);
-                } else if (message.event === "state_change") {
-                    const state = message.new_state;
+                } else if (message.event === "node_state") {
                     const suffix = node.nodeId === "all" ? ` (${msgNodeId})` : "";
-                    if (state === "IDLE") {
-                        node.status({ fill: "green", shape: "ring", text: `standby${suffix}` });
-                    } else if (state === "SPEAKING") {
-                        node.status({ fill: "blue", shape: "dot", text: `speaking${suffix}` });
-                    } else if (state === "LISTENING") {
-                        node.status({ fill: "yellow", shape: "dot", text: `listening${suffix}` });
-                    } else if (state === "PROCESSING") {
-                        node.status({ fill: "purple", shape: "dot", text: `processing${suffix}` });
-                    } else if (state === "CHALLENGING") {
-                        node.status({ fill: "red", shape: "dot", text: `verifying...${suffix}` });
-                    }
+                    const [fill, shape, text] = activity(message);
+                    node.status({ fill, shape, text: text + suffix });
                 }
             };
 

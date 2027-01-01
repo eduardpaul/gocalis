@@ -25,11 +25,14 @@ gocalis/
 │   │   ├── speech.go     # Speech TTS & ASR package (sequential TTS worker queue, interfaces)
 │   │   ├── wake.go       # Wake Word detector package (WakeDetector & WakeStream interfaces)
 │   │   └── speaker.go    # Speaker Identification package (SpeakerIdentifier & SpeakerStream interfaces)
-│   ├── brain/            # Central orchestrator: the nodes, turn-taking, and what "set" changed per node (settings.go)
+│   ├── brain/            # Central orchestrator: the nodes, conversations, and what "set" changed per node (settings.go)
 │   ├── config/
 │   │   └── config.go     # YAML Configuration module (parsing config.yaml and overrides)
+│   ├── focus/            # Who has a node's speaker and microphone: one table of rules
 │   ├── go2rtc/           # The part of go2rtc's HTTP API gocalis depends on (routes, stream listings)
+│   ├── hostmix/          # Mixes what a node sounds into the one stream its device plays
 │   ├── logx/             # log_level: debug lines
+│   ├── playback/         # What "play" begins: items, alerts, loops
 │   ├── plugin/, plugins/ # Optional parts switched on in config.yaml (satellite, remote_room, telegram_call)
 │   ├── protocol/         # Commands (the action table) and events shared by every transport
 │   ├── runtime/          # One node end to end, whatever its transport: VAD, wake word, turns
@@ -79,6 +82,12 @@ All AI modules are decoupled using clean interfaces that natively support both *
 The embedded WebSocket server listens at `/ws` (default port: `:9090`) and complies with the expected `node-red-contrib-gocalis` node properties.
 
 ### 1. Commands (Node-RED -> Go Proxy)
+
+Every command takes a `request_id`, a name of the client's own choosing of up to 256
+bytes. Every event that comes of the command repeats it, over whatever transport, so a
+client knows its own answers from those of another program. Two exceptions: the events
+of a plugin carry none, and those of a call carry the one of the `intercom` that began it.
+
 *   **TTS command** (single node):
     ```json
     {
@@ -163,11 +172,17 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
       "stopped": true
     }
     ```
-    It cuts short what the node is doing: a `tts`, a `play` or an `ask`, also
-    while the node is still connecting or ringing. What waits for the node stays
-    and follows; `"queued": true` drops it too. An idle node is not an error, an
-    unknown one is. An intercom call, and what is said inside one (`call_mode`),
-    goes on: that is `intercom_stop`. Stop works however busy gocalis is.
+    It cuts short what the node sounds, also while the node is still connecting or
+    ringing: the topmost of `conversation` (an `ask`, a command being taken or
+    answered), `alert`, `announcement` and `media`. `layer` names one of these, or
+    `"all"`. What waits for the node stays and follows; `"queued": true` drops it too.
+    An idle node is not an error, an unknown one is. An intercom call, and what is said
+    inside one (`call_mode`), goes on: that is `intercom_stop`. Stop works however busy
+    gocalis is.
+
+    `{"action": "stop", "conversation_id": "…"}` stops instead what the wake word of that
+    conversation was said over. It is what a person means by "stop": see
+    [Conversations](#conversations). To stop one playback, `play_stop`.
 
     The request that was cut completes with status `stopped`: a `tts` or `play`
     with about how much of it was heard, an `ask`, or the `wake` of a turn the wake
@@ -184,6 +199,79 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     What the device itself has already taken is still heard: up to 0.2 s on a
     `satellite`, and as much as go2rtc and the camera hold on an `rtc_stream`
     talkback.
+*   **Play command** and **`play_stop`**: see [Playbacks](#playbacks).
+*   **`conversation_end`**: see [Conversations](#conversations).
+
+### Playbacks
+
+`play` has recordings and texts heard, one after the other, on a node (`node_id`), on
+several (`node_ids`) or on every one that is always there (`"node_id": "all"`):
+
+```json
+{
+  "action": "play",
+  "request_id": "alarm-7",
+  "node_id": "living_room",
+  "role": "alert",
+  "items": [{"audio_base64": "UklGR…"}, {"text": "Time to get up"}],
+  "loop": {"pause_seconds": 2},
+  "max_seconds": 600,
+  "volume": 60,
+  "fade_in_seconds": 20
+}
+```
+
+| Field | |
+|---|---|
+| `items` | up to 16: `audio_base64`, a WAV (PCM16) or Ogg Opus file, or `text`. Together at most 8 MiB |
+| `role` | `announcement` (the default): heard in its turn, and not while somebody talks with the node. `alert`: what somebody has to react to, such as an alarm or a timer. It sounds at once, quieter under what is being said, in a call too, and is silent while somebody speaks to the node. A second alert waits for the first |
+| `loop` | repeats an alert, with `pause_seconds` of silence in between |
+| `max_seconds` | ends the playback so long after its first sound, at most 4 h. A loop ends after 600 if nothing is said, so the alarm of a program that is gone does not ring for ever |
+| `volume`, `fade_in_seconds` | in percent of full, which is the default, and how long it takes to get there |
+| `priority` | among what waits for the node |
+| `call_mode` | for an announcement, as in `tts` |
+
+A playback outlives its request and tells of itself with events. Each carries its
+`playback_id`, `request_id`, `role` and `node_ids`:
+
+| Event | |
+|---|---|
+| `play_waiting` | it is taken, and waits for its turn or its node |
+| `play_started` | it can be heard |
+| `play_completed` | it is over. `status`: `success`, `stopped`, `expired` (`max_seconds`), `unavailable`, `refused` or `error`. `reason`: `not_ready` (no such node, or not up), `unanswered`, `hung_up` or `call` (the node is in an intercom call, or was taken by one). `played_seconds`: about how much was heard |
+
+What cannot be played says so at once, so that a program can try another room. A
+playback in several rooms goes on as long as it does in one of them. An alert whose
+device drops off while it sounds waits up to a minute for it. A request that is not
+valid is answered with `error` instead.
+
+`{"action": "play_stop", "request_id": "alarm-7"}`, or with the `playback_id`, ends it in
+every room. It is answered with `stop_completed`, and the playback itself with
+`play_completed`.
+
+`GET /api/playbacks` and the retained `gocalis/state/playbacks` list what plays or waits,
+so a program that restarts finds its own again. After a restart of gocalis there are none.
+
+### Conversations
+
+From the wake word to the end of the answer, a node is in a conversation. Its id is in the
+`wake` event (`conversation_id`), and in `ask_completed`.
+
+- A `tts` or `ask` that names it is part of it and is heard at once. An answer that comes
+  later than the 20 s below, up to ten minutes, begins it again.
+- A `tts` without it is something else: it waits until nobody is talking with the node.
+  After a command gocalis waits up to **20 s** for an answer, so an answer sent without the
+  id is heard after that.
+- `{"action": "conversation_end", "conversation_id": "…"}` says that no answer is coming
+  ("turn off the light"). What waits goes on at once. Nothing answers it.
+- `over` in the `wake` event tells what the node was sounding when the wake word was said:
+  `{"layer": "alert", "playback_id": "p-31", "request_id": "alarm-7"}`, where `layer` is
+  one of those of `stop`. It is missing when there was nothing.
+
+So for an alarm, a program plays it as an `alert` that loops. When a `wake` brings "stop",
+it sends `stop` with the `conversation_id`; when it brings "five more minutes", it finds its
+`alarm-7` in `over`, sends `play_stop`, answers with a `tts`, and sets its own timer. gocalis
+knows nothing of alarms.
 
 ### 2. Events Broadcast (Go Proxy -> Node-RED)
 *   **Wake word trigger**:
@@ -191,7 +279,8 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     {
       "event": "wake",
       "node_id": "front_door",
-      "keyword": "hola"
+      "keyword": "hola",
+      "conversation_id": "c-81"
     }
     ```
 *   **Wake word refused** (with `kws.verify`: the ASR did not hear the wake word in the audio the spotter fired on; no turn starts):
@@ -262,7 +351,7 @@ Publish JSON payloads to:
       "audio_file": "received_audio.wav"
     }
     ```
-*   `gocalis/cmd/ask`, `gocalis/cmd/play` and `gocalis/cmd/stop` take the same payloads as over WebSocket.
+*   `gocalis/cmd/ask`, `gocalis/cmd/play`, `gocalis/cmd/play_stop`, `gocalis/cmd/stop` and `gocalis/cmd/conversation_end` take the same payloads as over WebSocket.
 *   `gocalis/cmd/intercom`
     ```json
     {
@@ -334,14 +423,24 @@ Publish JSON payloads to:
 
 Events are published to `gocalis/event/<event_type>`, for example:
 
-*   `gocalis/event/state_changed`
+*   `gocalis/event/node_state`: what a node is doing, at every change. What is missing it
+    is not doing.
     ```json
     {
-      "event": "state_changed",
-      "node_id": "front_door",
-      "state": "SPEAKING"
+      "event": "node_state",
+      "node_id": "living_room",
+      "ready": true,
+      "settings": {"wake": true},
+      "conversation": {"id": "c-81", "state": "listening"},
+      "sounding": ["alert"],
+      "roles": ["announcement", "alert"]
     }
     ```
+    `conversation.state` is `detected`, `speaking`, `listening`, `thinking` (speech becoming
+    text), `awaiting` (the answer) or `closing`. `sounding` lists the layers of `stop` that
+    sound, or are about to. `call` is `live` in an intercom call and `ringing` while somebody
+    is to answer the node. `roles` are what the node can play.
+*   `gocalis/event/play_waiting`, `play_started`, `play_completed` (see [Playbacks](#playbacks))
 *   `gocalis/event/wake` (`detector`: what heard the wake word, `spotter` or,
     with `kws.asr_fallback`, `recognizer`)
     ```json
@@ -393,13 +492,20 @@ Events are published to `gocalis/event/<event_type>`, for example:
     `ringing_ids`, the nodes of `node_ids` still being rung (to start it, or
     to join it once it runs); `wait_remaining_seconds`, while it waits with a
     deadline, how long until it gives up.
+*   `gocalis/state/playbacks`: what plays or waits to, retained and republished on every
+    playback event:
+    ```json
+    {"playbacks": [{"playback_id": "p-31", "request_id": "alarm-7", "role": "alert",
+                    "state": "playing", "node_ids": ["living_room"]}]}
+    ```
 *   `gocalis/state/node/<id>`: one per node, retained and republished when
-    the node comes up or goes and on every `set`. `settings` holds what `set`
+    the node comes up or goes, on every `set` and whenever it does something else.
+    It is what `node_state` and `GET /api/nodes` say. `settings` holds what `set`
     can change on it, as it is now (empty for a node without a wake word);
     before the node is up, what it will start with. Removed (an empty
     retained message) once gocalis closes:
     ```json
-    {"node_id": "living_room", "ready": true, "settings": {"wake": true}}
+    {"node_id": "living_room", "ready": true, "settings": {"wake": true}, "roles": ["announcement", "alert"]}
     ```
 
 MQTT commands are not subject to `security.clients`: whoever can publish to
@@ -483,7 +589,7 @@ The speaker challenge key is `challenge_init_prompt`. Local capture is mono 16 k
 
 Speaker profile WAVs under `models.speaker_id.embeddings_dir` reload after a 500 ms trailing debounce, including atomic file replacement. Application configuration changes require a restart. `POST /api/reload-speakers` explicitly rereads the same profile directory.
 
-HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `text`, `node_id`, `context_id`, `barge_in`, `require_speaker_id`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `priority`, and `output_format`. The response's audio is the captured response, not the spoken prompt. Detached `/api/execute` commands return HTTP 202 after admission; invalid requests return 400 and overload/shutdown returns 503.
+HTTP `/api/ask` and `/ask` use the same fields as an `action: ask` command: `text`, `node_id`, `request_id`, `conversation_id`, `context_id`, `barge_in`, `require_speaker_id`, `vad_timeout_seconds`, `capture_delay_seconds`, `post_speech_silence_seconds`, `priority`, and `output_format`. The response's audio is the captured response, not the spoken prompt. Detached `/api/execute` commands return HTTP 202 after admission; invalid requests return 400 and overload/shutdown returns 503.
 
 Each service admits at most 32 concurrent commands. Model and per-node queues hold at most 32 pending jobs/turns. Text is limited to 4,000 bytes; audio and capture to 120 seconds; HTTP and WebSocket command messages to 8 MiB. Each WebSocket server admits at most 64 clients with 32 queued outbound events per client and a five-second write deadline. Slow consumers are disconnected. Talkback buffers at most 100 encoded frames and discards pending playback on cancellation.
 
@@ -570,7 +676,7 @@ cover a recording (`play`).
 #### The wake word while the node speaks
 
 `kws.wake_while_speaking: true` (off by default) has a node listen for its wake
-word while it says a `tts`. Saying it cuts that short, as the `stop` command does,
+word while it says a text. Saying it cuts that short, as the `stop` command does,
 and the turn starts as on an idle node. It needs:
 
 - `verify.enabled`: nothing is cut before the recognizer has heard the wake
@@ -581,7 +687,7 @@ and the turn starts as on an idle node. It needs:
   the configuration, or, for a plugin's node, logs that the option is ignored.
 
 Only the room that answers is cut: another one that is speaking goes on, as do the
-other rooms of a broadcast. A `play`, an `ask` (its prompt has `barge_in`) and an
+other rooms of a broadcast. A recording (`play`), an alert, an `ask` (its prompt has `barge_in`) and an
 intercom call are not cut, and neither is a text that holds the wake phrase. Where
 another room can still be heard over the command, set `ignore_quieter_db`.
 
@@ -950,7 +1056,7 @@ both, so a flow does not need to know which kind it talks to:
 
 | Action on a node that has to be answered | What happens |
 |---|---|
-| `tts`, `play` | The node rings (state `RINGING`). Once somebody answers it plays; `tts_completed` / `play_completed` as usual. Nobody answering is an `error` with `reason: "unanswered"`; somebody leaving midway, `reason: "hung_up"`. |
+| `tts`, `play` | The node rings (`"call": "ringing"` in its state). Once somebody answers it plays; `tts_completed` / `play_completed` as usual. Nobody answering has `reason: "unanswered"`, somebody leaving midway `reason: "hung_up"`: on an `error` for a `tts`, on `play_completed` for a `play`. |
 | `ask` | Rings, asks whoever answers and listens to them. `ask_completed` has `status: "unanswered"` when nobody did and `"hung_up"` when they left without an answer; an answer given before hanging up counts. |
 | `intercom` | Rings that node and leaves the others alone: `intercom_ringing`, then `intercom_started` when somebody answers, or when anybody else joins the call first (then the node keeps ringing, to join it), with the call's time running from there. Nobody answering takes the node out (`intercom_left`, `reason: "unanswered"`), which ends a call nobody else joined (`intercom_ended`, `reason: "unanswered"`), unless the call waits with a deadline (`wait`, `wait_seconds`): then it waits on until the deadline. Hanging up takes the node out too (`intercom_left`, `reason: "hung_up"`). Joining a running call, the node is announced with `intercom_ringing` and `intercom_joined` once answered. |
 | `tts` / `play` to `"all"` | Never rings anybody: a broadcast is for the nodes that are always there. |
@@ -1118,7 +1224,7 @@ gocalis is in the voice chat and somebody answered.
 | `call_answered` | Somebody came in. `data`: `chat`, `answered` (their names). |
 | `call_ended` | gocalis is out of the voice chat. `reason`: `unanswered` (nobody came in time), `hung_up` (everybody on Telegram left), `completed` (nothing more to do on the node: the intercom call is over, or `idle_seconds` passed), `closed` (the voice chat was closed from Telegram), `cancelled` (what rang was given up before anybody answered), `stopped` (`hangup`), `shutdown`, or `error` with `message`. `data`: `chat`, `answered` (whether anybody came in), `duration_seconds`, `standby` (standby joined; nobody was rung). |
 
-These come on top of the node's own events (`state_changed` with `RINGING`,
+These come on top of the node's own events (`node_state` with `"call": "ringing"`,
 and the ones of whatever action used the node), and all carry `node_id` and
 `plugin`, both the plugin's id.
 

@@ -1,7 +1,7 @@
 # Music, and who has the speaker
 
-Status: agreed on 2027-01-01; steps 2 to 4 are being built on `feature/audio-focus`. The code described as "today"
-is `main` at 0a9acbb.
+Status: agreed on 2027-01-01. Steps 2 to 4 are built on `feature/audio-focus`, and not yet tried on the real devices;
+music (step 5) is not built. The code described as "today" is `main` at 0a9acbb.
 
 gocalis should play music the way a smart speaker does: it plays on while other things happen, gets out of the
 way when somebody speaks, and comes back. That cannot be added as one more command, because today whatever
@@ -120,6 +120,9 @@ A node is claimed for a *use*:
 | `woken` | a conversation the person began, with the wake word |
 | `asked` | a requested `ask` |
 | `listening` | either of those two, while the person is to speak |
+| `awaiting` | a conversation whose answer a client is working on |
+| `replying` | a conversation that is being answered |
+| `closing` | a conversation that is over unless something follows at once |
 | `heard` | a sound that may be the wake word, until that is decided |
 | `alert` | what somebody has to react to: alarms, timers, a warning |
 | `announcement` | a `tts` that answers nobody |
@@ -131,18 +134,23 @@ A node is claimed for a *use*:
 What the use in the row does to the one in the column. "Waits" and "refused" are about one that comes later; the
 rest about one that is there.
 
-| | `media` | `alert` | `announcement` | `asked` | `woken` | `tone` |
-|---|---|---|---|---|---|---|
-| `media` | ends it, in its place | | | | | |
-| `announcement` | ducks | ducks | waits | waits | waits, see below | ends, waits |
-| `alert` | ducks | waits | | | | ends, waits |
-| `heard` | ducks | ducks | waits | waits | | ends, waits |
-| `asked` | pauses | ducks | waits | waits | waits | ends, waits |
-| `woken` | pauses | ducks | **ends**, waits | waits | waits | ends, waits |
-| `listening` | pauses | mutes | waits | waits | waits | ends, waits |
-| `tone` | pauses | waits | waits | waits | waits | waits |
-| `call` | pauses | ducks | ends, refused | ends, refused | ends, refused | ends, refused |
+| | `media` | `alert` | `announcement` | `asked` | `woken` | `replying` | `tone` |
+|---|---|---|---|---|---|---|---|
+| `media` | ends it, in its place | | | | | | |
+| `announcement` | ducks | ducks | waits | waits | waits, see below | waits | ends, waits |
+| `alert` | ducks | waits | | | | | ends, waits |
+| `heard` | ducks | ducks | waits | waits | | waits | ends, waits |
+| `asked` | pauses | ducks | waits | waits | waits | waits | ends, waits |
+| `woken` | pauses | ducks | **ends**, waits | waits | waits | **ends**, waits | ends, waits |
+| `listening` | pauses | mutes | waits | waits | waits | waits | ends, waits |
+| `awaiting` | pauses | ducks | waits | waits | | waits | ends, waits |
+| `replying` | pauses | ducks | waits | waits | | waits | ends, waits |
+| `closing` | pauses | | | | | | ends, waits |
+| `tone` | pauses | waits | waits | waits | waits | waits | waits |
+| `call` | pauses | ducks | ends, refused | ends, refused | ends, refused | ends, refused | ends, refused |
 
+- **`awaiting` and `closing`** are ended by a new `woken`, and `closing` by any question or answer that follows. The
+  answer to a conversation does not claim the node anew: the conversation has it, and its use changes.
 - **Ducked:** 20 dB quieter, in 100 ms; back in 500 ms.
 - **Paused:** the sound stops and keeps its position.
 - **Muted:** the sound runs on unheard.
@@ -152,7 +160,7 @@ rest about one that is there.
 - **What waits** goes by `priority`, then by arrival. Texts, clips and questions share one order, so that a client's
   `tts`, `tts`, `ask` stays in that order. A conversation begun by the wake word goes before all of them, and a call
   before that.
-- **An announcement under way** is cut by the wake word where `kws.wake_while_speaking` is on. Where it is off the wake
+- **An announcement or an answer under way** is cut by the wake word where `kws.wake_while_speaking` is on. Where it is off the wake
   word is not listened for, as today. A requested `ask` waits for it to end.
 - **In a live call,** the in-call options (`call_mode`, `kws.wake_in_call`) reach the node through its call and not
   through focus, as today.
@@ -194,16 +202,15 @@ What stays true, each with a test:
 
 ## Conversation
 
-A conversation has an id and one state. It replaces the node's state, `signs.go`'s guesses, and the `wakePending`
-and `continuing` flags of the runtime.
+A conversation has an id and one state. It replaces the node's state and `signs.go`'s guesses.
 
 | State | Music | Light | Ends when |
 |---|---|---|---|
 | `detected`: wake word heard, not confirmed | ducked | listening | confirmed, refused, or another room answers |
+| `speaking`: gocalis asks or answers | paused | off | it has been heard |
 | `listening` | paused | listening | the person pauses, or says nothing |
 | `thinking`: speech becoming text | paused | thinking | there is a transcript |
 | `awaiting`: the client works on the answer | paused | thinking | an answer, `conversation_end`, or 20 s |
-| `replying` | paused | off | the answer has been heard |
 | `closing` | paused | off | 1.5 s without a next question or answer |
 
 ### Answers belong to their question
@@ -215,7 +222,7 @@ is over.
 A command that gets no spoken answer ("turn off the light") is closed with `conversation_end`, so the music comes
 back at once and not after 20 s.
 
-An answer may come after the 20 s: it opens its conversation again. One sent to another node than the one that
+An answer may come after the 20 s, up to ten minutes: it opens its conversation again. One sent to another node than the one that
 was spoken to is an announcement there.
 
 This is the one place where clients **must** change together with gocalis. An automation that does not send the id
@@ -224,6 +231,8 @@ would have its answer held for up to 20 s.
 A requested `ask` is a conversation too. It ends with its result, and the 1.5 s of `closing` cover what the
 requester says next.
 
+A stop ends the whole answer: what else waits to be said in that conversation goes with it.
+
 ### When the microphone is listened to
 
 | | Device that hears over its own sound | Other devices |
@@ -231,8 +240,9 @@ requester says next.
 | Wake word | no conversation is on (in a live call: only with `kws.wake_in_call`) | the same, and nothing of its own can be heard |
 | Capture | the conversation listens, or barge-in is armed | the same, and nothing of its own can be heard |
 
-"Can be heard" comes from the speaker output: from the first audible sample until the last one has left the device,
-plus `auto_ask_capture_delay_seconds`. It replaces `SPEAKING` as the half-duplex gate.
+"Can be heard" comes from the speaker output: from the first audible sample until the last one has left the device.
+It replaces `SPEAKING` as the half-duplex gate. `auto_ask_capture_delay_seconds` stays what it is, the time between a
+prompt and the capture after it, and is not part of the gate.
 
 A device hears over its own sound when it is declared to: `echo_cancellation`, or its transport's `echo_free`, as
 today. Music needs that declaration: without it the device could not be woken while it plays, so a configuration with
@@ -347,25 +357,28 @@ offset in the configuration (`speaker.delay_ms`).
 ```go
 package playback
 
-type Playback struct {
-	ID        string
-	RequestID string // the client's own
-	Role      Role   // Announcement, Alert, Media: what it claims its rooms for
-	Items     []Item // clips and texts, one after the other, or a stream
-	Loop      *Loop  // again and again, with a pause in between
+type Request struct {
+	RequestID string   // the client's own name for it
+	NodeIDs   []string // nil: every node that is always there
+	Role      Role     // Announcement, Alert; with step 5 Media: what it claims its rooms for
+	Items     []Item   // clips and texts, one after the other; with step 5 a stream
+	Loop      *Loop    // again and again, with a pause in between
 	Max       time.Duration
-	Volume    *int // instead of the room's
+	Volume    int // percent
 	FadeIn    time.Duration
-	Rooms     []string
-	State     State // waiting, playing, paused, ended
-	Position  time.Duration
+	Priority  int
+	InCall    brain.CallMode
 }
 ```
+
+Its state is `waiting` or `playing`. `paused`, a position and moving to other rooms come with the music.
 
 - A playback claims each of its rooms for its role, and follows the effects.
 - **Several items** make a tone with words after it ("ding, the pasta is ready"), or an album. The next item is made
   ready while one plays, so there is no gap.
-- **One room:** Pause really pauses, and keeps the position.
+- **Only an alert loops.** An announcement is heard in its turn, and one without an end would hold up all others.
+- **Several rooms, for a message or an alert:** each room goes its own way, and the playback lasts as long as one does.
+- **One room, `media`:** Pause really pauses, and keeps the position.
 - **Several rooms, `media`:** the room with the conversation is muted and the others are ducked, so that it comes
   back in step with them.
 - **A newcomer** on `media` takes the room from the one before. On `alert` and `announcement` it waits its turn.
@@ -417,7 +430,7 @@ the rules would again depend on who asks. `priority` still orders what waits.
 
 ### One request
 
-`play` is the one command that makes a sound. `tts` stays as the short form for a single text.
+`play` is the command for anything that is not an answer. `tts` stays for a text: an answer, or a short announcement.
 
 ```json
 {
@@ -437,16 +450,18 @@ An item is an `audio_base64` (WAV or OGG/Opus, as `play` takes today) or a `text
 the node is optional, and the role is `announcement` unless given. A loop needs an end: `max_seconds` is 600 if not
 given, so an alarm whose client is gone does not ring for ever.
 
-Every command takes a `request_id`, and every event that comes of it repeats it. A client no longer has to guess
+Every command takes a `request_id`, and every event that comes of it repeats it. (A call's events carry the one of the
+`intercom` that began it; a plugin's events carry none.) A client no longer has to guess
 which answer is its own, two programs do not take each other's, and the same holds over MQTT, WebSocket and HTTP.
 
 ### The life of a playback
 
 | Event | |
 |---|---|
-| `play_started` | it can be heard. Carries `playback_id` |
-| `play_changed` | paused, resumed, moved, another item |
-| `play_completed` | it is over. `status`: `success`, `stopped`, `replaced`, `expired` (`max_seconds`), `unavailable` (the node is not there), `refused` (by the rules, with the `reason`), `error`. With `played_seconds` |
+| `play_waiting` | it is taken. Carries the `playback_id`, as all of them do |
+| `play_started` | it can be heard |
+| `play_changed` | paused, resumed, moved (step 5) |
+| `play_completed` | it is over. `status`: `success`, `stopped`, `expired` (`max_seconds`), `unavailable` (the node is not there), `refused` (by the rules, with the `reason`), `error`, and with step 5 `replaced`. With `played_seconds` |
 
 A request that cannot be played fails at once and does not wait for a node that is away, so an alarm can try another
 room.
@@ -461,7 +476,7 @@ restarts finds its own there again.
 3. Somebody says the wake word and "five more minutes". The alarm is silent while they speak. The `wake` event carries
    the text and `over: {"layer": "alert", "playback_id": "p-31", "request_id": "alarm-7"}`.
 4. The automation knows its `alarm-7`, understands the sentence, sends `play_stop`, answers with a `tts` that names
-   the conversation, and sets its own timer.
+   the conversation, and sets its own timer. For a plain "stop" it need not look: `stop` with the `conversation_id`.
 5. `play_completed` with `stopped`. The radio comes back.
 
 gocalis never learns that this was an alarm. A device that cannot hear over its own sound still hears the wake word
@@ -484,8 +499,9 @@ gocalis keeps no schedule.
 
 | Command | |
 |---|---|
-| `play_pause`, `play_resume`, `play_stop` | with a `playback_id` or `request_id`, or a `node_id` for the music there |
-| `play_move` `{"playback_id": "…", "node_ids": ["kitchen"]}` | the same playback, elsewhere, from the same position |
+| `play_stop` | with a `playback_id` or `request_id`; answered with `stop_completed`. What sounds in a room is stopped with `stop` |
+| `play_pause`, `play_resume` (step 5) | the same, or a `node_id` for the music there |
+| `play_move` (step 5) `{"playback_id": "…", "node_ids": ["kitchen"]}` | the same playback, elsewhere, from the same position |
 | `conversation_end` `{"conversation_id": "…"}` | no answer is coming |
 
 ### Changed
@@ -493,12 +509,11 @@ gocalis keeps no schedule.
 | | |
 |---|---|
 | all | take `request_id`, and repeat it in their events |
-| `play` | takes `items`, `role`, `loop`, `max_seconds`, `volume`, `fade_in_seconds`; `audio_wav_base64` becomes an item |
-| `tts` | takes `role` and `volume` too |
+| `play` | takes `items`, `role`, `loop`, `max_seconds`, `volume`, `fade_in_seconds`; `audio_wav_base64` becomes an item. `volume` is in percent of full, and with step 5 of the room's |
 | `tts`, `ask` | take `conversation_id` |
 | `wake` | carries `conversation_id`, and `over`: the layer that was on top when the wake word was said, paused music included, with its playback; empty if there was none |
 | `stop` | with a `conversation_id`, stops what `over` says. Without one (a button), stops the topmost of conversation, alert, announcement, media. `"layer"` names one, or `"all"`. `"queued"` as today. Never a call |
-| `set` | takes `volume` (0 to 100) and `volume_by` (-100 to 100); kept in the `state_file` like `wake` |
+| `set` (step 5) | takes `volume` (0 to 100) and `volume_by` (-100 to 100); kept in the `state_file` like `wake` |
 
 `over` is what makes "stop" do the right thing: said over an announcement that plays over music, the announcement
 has already been cut, and the music must go on.
@@ -514,17 +529,18 @@ and, at each change, in a `node_state` event:
 ```json
 {
   "node_id": "living_room", "ready": true,
-  "settings": {"wake": true, "volume": 40},
+  "settings": {"wake": true},
   "conversation": {"id": "c-81", "state": "listening"},
-  "sounding": ["media"],
-  "roles": ["announcement", "alert", "media"]
+  "sounding": ["alert"],
+  "roles": ["announcement", "alert"]
 }
 ```
 
-`roles` is what the node can play, so that a client need not know the devices. `state/playbacks` holds the playbacks
+`roles` is what the node can play, so that a client need not know the devices. `call` is `live` or `ringing`, and missing
+otherwise. `state/playbacks` holds the playbacks
 of the house, as `state/intercom` holds the calls.
 
-### Configuration
+### Configuration (step 5)
 
 ```yaml
 nodes:
@@ -557,10 +573,10 @@ With no `speaker` block a node sounds as it does today.
 | `SPEAKING` | `sounding`, and `Audible` for the half-duplex gate |
 | `INTERCOM`, `RINGING` | `call`, and the call's own state |
 | `signs.go` | a function from the conversation's state to the light |
+| the runtime's `wakePending` and `continuing` flags | kept: they are about the runtime's own capture, not about who has the room |
 | `CallLine.Play`, `Hold` | kept: how the in-call cells of the table are carried out |
 
-Goes away: `internal/brain/queue.go`, `internal/node`'s states, `Speaking`, `StopSpeech`, `meter` and
-`AudioNode.Play`. Nothing of it is kept beside the new code.
+Goes away: `internal/brain/queue.go`, `internal/node`, `StopSpeech`, `meter` and `AudioNode.Play`. Nothing of it is kept beside the new code.
 
 Outside the service, these read the room states and change with it: the dashboard (`web/src/App.jsx`,
 `components/NodeGrid.jsx`, `components/EventLog.jsx`) and the Node-RED node `gocalis-wake-trigger`, whose status

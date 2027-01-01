@@ -283,7 +283,11 @@ func (s *Server) allowed(p *httpsec.Principal, req protocol.Request) error {
 			return fmt.Errorf("forbidden action %q", req.Action)
 		}
 	}
-	for _, id := range append([]string{req.NodeID}, req.NodeIDs...) {
+	nodes := append([]string{req.NodeID}, req.NodeIDs...)
+	if s.executor != nil {
+		nodes = s.executor.NodesOf(req)
+	}
+	for _, id := range nodes {
 		switch {
 		case id == "":
 		case id == "all":

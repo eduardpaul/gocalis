@@ -480,6 +480,33 @@ func (e *Executor) OfflineState(key string) any {
 	return nil
 }
 
+// NodesOf lists the nodes a command is about: those it names, and those of the
+// playback or the conversation it names. It is what a client that may only use some
+// nodes is checked by.
+func (e *Executor) NodesOf(req Request) []string {
+	nodes := slices.Clone(req.NodeIDs)
+	if req.NodeID != "" {
+		nodes = append(nodes, req.NodeID)
+	}
+	playbackID, requestID := req.PlaybackID, req.RequestID
+	if req.ConversationID != "" && e.Brain != nil {
+		if nodeID, over, ok := e.Brain.SaidOver(req.ConversationID); ok {
+			nodes = append(nodes, nodeID)
+			if over != nil {
+				playbackID = over.PlaybackID
+			}
+		}
+	}
+	if (req.Action == "play_stop" || req.Action == "stop") && e.Playbacks != nil {
+		for _, p := range e.Playbacks.List() {
+			if playbackID != "" && p.PlaybackID == playbackID || req.Action == "play_stop" && playbackID == "" && p.RequestID == requestID {
+				nodes = append(nodes, p.NodeIDs...)
+			}
+		}
+	}
+	return nodes
+}
+
 func mustJSON(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)

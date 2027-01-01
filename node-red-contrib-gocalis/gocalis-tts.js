@@ -93,13 +93,14 @@ module.exports = function(RED) {
                 action: "tts",
                 node_id: resolvedNodeId,
                 text: textToSynthesize,
+                // What a wake or an ask brought: this is the answer to it.
+                conversation_id: msg.conversation_id,
                 priority: msg.priority !== undefined ? parseInt(msg.priority) : node.priority
             };
 
             try {
                 const result = await node.server.request(payload, {
                     expectEvents: ["tts_completed"],
-                    nodeId: resolvedNodeId,
                     // A node somebody has to answer rings first.
                     timeoutMs: 300000
                 });

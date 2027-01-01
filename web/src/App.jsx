@@ -76,9 +76,11 @@ function App() {
           const event = JSON.parse(msg.data)
           addEvent(event)
           eventListeners.current.forEach((listener) => listener(event))
-          if (event.event === 'state_changed') {
+          if (event.event === 'node_state') {
+            // What it does not say the node is not doing.
+            const { ready, conversation, sounding, call } = event
             setNodes((prev) => prev.map((n) =>
-              n.node_id === event.node_id ? { ...n, state: event.state } : n
+              n.node_id === event.node_id ? { ...n, ready, conversation, sounding, call } : n
             ))
           }
           // A node's settings changed ("set"), or it came up with them.

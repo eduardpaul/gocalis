@@ -284,3 +284,35 @@ func TestValidatePlay(t *testing.T) {
 		t.Error("a stop of an unknown layer is valid")
 	}
 }
+
+// A command that names a playback or a conversation is about the nodes of these.
+func TestNodesOf(t *testing.T) {
+	atHome(t, func(h home) {
+		h.do("play", object{"request_id": "both", "node_ids": []string{"kitchen", "bedroom"}, "role": "alert", "items": []any{bell}, "loop": object{}})
+		h.do("play", object{"request_id": "everywhere", "node_id": "all", "items": []any{bell}})
+		_, ev := h.told("both")
+		c := h.Brain.Detect(h.Brain.GetNodeHandle("kitchen"), false, false)
+		c.Await()
+		c.End()
+		for _, c := range []struct {
+			req  Request
+			want []string
+		}{
+			{Request{Action: "play_stop", RequestID: "both"}, []string{"bedroom", "kitchen"}},
+			{Request{Action: "play_stop", PlaybackID: ev.PlaybackID}, []string{"bedroom", "kitchen"}},
+			{Request{Action: "play_stop", RequestID: "everywhere"}, []string{"all"}},
+			{Request{Action: "play_stop", RequestID: "another"}, nil},
+			{Request{Action: "stop", NodeID: "bedroom", RequestID: "both"}, []string{"bedroom"}},
+			{Request{Action: "stop", ConversationID: c.ID}, []string{"bedroom", "kitchen"}},
+			{Request{Action: "conversation_end", ConversationID: c.ID}, []string{"kitchen"}},
+			{Request{Action: "tts", NodeID: "bedroom", Text: "no", ConversationID: c.ID}, []string{"bedroom", "kitchen"}},
+			{Request{Action: "intercom", NodeIDs: []string{"kitchen", "bedroom"}}, []string{"bedroom", "kitchen"}},
+		} {
+			got := h.NodesOf(c.req)
+			slices.Sort(got)
+			if got = slices.Compact(got); !slices.Equal(got, c.want) {
+				t.Errorf("%s %+v: %v, want %v", c.req.Action, c.req, got, c.want)
+			}
+		}
+	})
+}

@@ -74,6 +74,11 @@
 </script>
 
 <script type="text/html" data-help-name="gocalis-say">
+    <h3>Answers</h3>
+    <p>With the <code>msg.conversation_id</code> that came from <b>gocalis wake</b>
+    or <b>gocalis ask</b> it is the answer to that, and is said at once. Without
+    one it waits until nobody is talking with the node, up to 20 seconds after a
+    command that got no answer.</p>
     <h3>During an intercom call</h3>
     <p>A node in an intercom call plays only the call, so by default saying
     something on it fails with <code>"node is in an intercom call"</code>.

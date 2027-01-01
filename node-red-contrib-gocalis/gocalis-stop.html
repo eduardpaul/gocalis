@@ -6,6 +6,7 @@
             name: { value: "" },
             server: { value: "", type: "gocalis-config", required: true },
             nodeId: { value: "all" },
+            layer: { value: "" },
             queued: { value: false }
         },
         inputs: 1,
@@ -32,6 +33,17 @@
         <input type="text" id="node-input-nodeId" placeholder="e.g. kitchen, or all">
     </div>
     <div class="form-row">
+        <label for="node-input-layer"><i class="fa fa-bars"></i> What</label>
+        <select id="node-input-layer" style="width: 70%;">
+            <option value="">What is on top</option>
+            <option value="conversation">The conversation</option>
+            <option value="alert">The alert</option>
+            <option value="announcement">The announcement</option>
+            <option value="media">The music</option>
+            <option value="all">All of it</option>
+        </select>
+    </div>
+    <div class="form-row">
         <label for="node-input-queued"><i class="fa fa-list"></i> Queue too</label>
         <input type="checkbox" id="node-input-queued" style="display: inline-block; width: auto; vertical-align: top;">
         <span>Also drop what waits for the node</span>
@@ -45,11 +57,22 @@
     <b>gocalis intercom</b> with <code>"stop"</code>.</p>
 
     <h3>Input</h3>
-    <p>Any message stops the configured <b>Node</b> (<code>all</code>: every
-    node).</p>
+    <p>Any message stops <b>What</b> sounds on the configured <b>Node</b>
+    (<code>all</code>: every node). On top is the conversation, then an alert, an
+    announcement and the music.</p>
     <dl class="message-properties">
+        <dt class="optional">conversation_id <span class="property-type">string</span></dt>
+        <dd>With <b>What is on top</b>, stops what the wake word of this
+        conversation was said over, which is what a person means by "stop".
+        <b>gocalis wake</b> puts it in its messages.</dd>
+        <dt class="optional">request_id, playback_id <span class="property-type">string</span></dt>
+        <dd>Stops this playback, wherever it is heard: the
+        <code>msg.request_id</code> that <b>gocalis play</b> was given, or
+        Gocalis's own id of it.</dd>
         <dt class="optional">node_id <span class="property-type">string</span></dt>
         <dd>The node, instead of the configured one.</dd>
+        <dt class="optional">layer <span class="property-type">string</span></dt>
+        <dd>Instead of the configured <b>What</b>.</dd>
         <dt class="optional">queued <span class="property-type">boolean</span></dt>
         <dd>Instead of the configured <b>Queue too</b>.</dd>
     </dl>

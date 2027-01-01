@@ -1,0 +1,43 @@
+<script type="text/javascript">
+    RED.nodes.registerType('gocalis-conversation-end',{
+        category: 'Gocalis Voice',
+        color: '#a78bfa',
+        defaults: {
+            name: { value: "" },
+            server: { value: "", type: "gocalis-config", required: true }
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: "font-awesome/fa-check",
+        label: function() {
+            return this.name || "no answer";
+        },
+        paletteLabel: "gocalis no answer"
+    });
+</script>
+
+<script type="text/html" data-template-name="gocalis-conversation-end">
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+    <div class="form-row">
+        <label for="node-input-server"><i class="fa fa-server"></i> Server</label>
+        <input type="text" id="node-input-server">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="gocalis-conversation-end">
+    <p>Tells Gocalis that a command gets no spoken answer. After a command it
+    waits up to 20 seconds for one, and holds back what else there is to say in
+    that room; with this it goes on at once.</p>
+
+    <h3>Input</h3>
+    <dl class="message-properties">
+        <dt>conversation_id <span class="property-type">string</span></dt>
+        <dd>As it came from <b>gocalis wake</b> or <b>gocalis ask</b>.</dd>
+    </dl>
+
+    <h3>Output</h3>
+    <p>The same message.</p>
+</script>

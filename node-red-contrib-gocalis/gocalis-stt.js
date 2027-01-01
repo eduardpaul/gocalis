@@ -88,8 +88,7 @@ module.exports = function(RED) {
                     audio_file: audioFile,
                     priority: priority
                 }, {
-                    expectEvents: ["asr_completed"],
-                    nodeId: resolvedNodeId
+                    expectEvents: ["asr_completed"]
                 });
 
                 if (asrResult.event === "error" || asrResult.status === "error") {
@@ -107,8 +106,7 @@ module.exports = function(RED) {
                         node_id: resolvedNodeId,
                         audio_file: audioFile
                     }, {
-                        expectEvents: ["speaker_id_completed"],
-                        nodeId: resolvedNodeId
+                        expectEvents: ["speaker_id_completed"]
                     });
 
                     if (spkResult.event === "error" || spkResult.status === "error") {

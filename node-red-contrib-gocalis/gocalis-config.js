@@ -85,19 +85,19 @@ module.exports = function(RED) {
             return false;
         };
 
-        // Send an action Request over the WebSocket and resolve with the
-        // correlated completion event. By default correlation is by (event
-        // name, node_id): the returned Promise resolves on the first event whose
-        // `event` is in opts.expectEvents (or is "error") and whose node_id
-        // matches opts.nodeId. A request that is not answered about a single
-        // node passes opts.match, a predicate that picks its answer instead.
-        // The synchronous "{action}_accepted" ack is ignored. Rejects on timeout
-        // or if the socket is not open.
+        // Send an action Request over the WebSocket and resolve with the event
+        // that answers it: the first one that carries the request's request_id
+        // and is in opts.expectEvents, or is "error". A request whose answer may
+        // come of another one (an intercom that joins a running call) passes
+        // opts.match, a predicate that accepts it as well. The synchronous
+        // "{action}_accepted" ack is ignored. Rejects on timeout or if the
+        // socket is not open.
         node.request = function(payload, opts) {
             opts = opts || {};
-            const expect = opts.expectEvents || [];
-            const nodeId = opts.nodeId;
+            const expect = (opts.expectEvents || []).concat("error");
             const timeoutMs = opts.timeoutMs || 30000;
+            const requestId = payload.request_id || `nr-${RED.util.generateId()}`;
+            payload = Object.assign({}, payload, { request_id: requestId });
 
             return new Promise((resolve, reject) => {
                 if (!node.ws || node.ws.readyState !== WebSocket.OPEN) {
@@ -105,13 +105,8 @@ module.exports = function(RED) {
                     return;
                 }
 
-                const match = opts.match || ((m) => {
-                    if (nodeId !== undefined && nodeId !== null && m.node_id !== nodeId) {
-                        return false;
-                    }
-                    if (m.event === 'error') return true;
-                    return expect.indexOf(m.event) !== -1;
-                });
+                const match = (m) => (m.request_id === requestId && expect.indexOf(m.event) !== -1) ||
+                    (opts.match !== undefined && opts.match(m));
 
                 const entry = { match, resolve, timer: null };
                 entry.timer = setTimeout(() => {

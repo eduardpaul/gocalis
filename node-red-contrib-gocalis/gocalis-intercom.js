@@ -181,8 +181,7 @@ module.exports = function(RED) {
                 // answer is rung first, so that can take its ring time; when
                 // nobody answers, the call ends without ever having started.
                 const result = await node.server.request(payload, {
-                    match: (m) => (m.event === "error" && m.node_id === nodes[0]) ||
-                        ((m.event === "intercom_started" || m.event === "intercom_joined") &&
+                    match: (m) => ((m.event === "intercom_started" || m.event === "intercom_joined") &&
                             nodes.every((n) => (m.node_ids || []).indexOf(n) !== -1)) ||
                         (m.event === "intercom_ended" &&
                             nodes.some((n) => (m.node_ids || []).indexOf(n) !== -1)),

@@ -167,6 +167,8 @@ module.exports = function(RED) {
                 context_id: contextId,
                 node_id: resolvedNodeId,
                 text: prompt,
+                // What a wake or an ask brought: this is the answer to it.
+                conversation_id: msg.conversation_id,
                 barge_in: bargeIn,
                 require_speaker_id: requireSpeakerId,
                 output_format: outputFormat,
@@ -180,7 +182,6 @@ module.exports = function(RED) {
             try {
                 const result = await node.server.request(payload, {
                     expectEvents: ["ask_completed"],
-                    nodeId: resolvedNodeId,
                     timeoutMs: 300000
                 });
 
@@ -191,6 +192,7 @@ module.exports = function(RED) {
                 msg.audio_wav_base64 = result.audio_wav_base64;
                 msg.recording = result.audio_wav_base64 || result.recording;
                 msg.node_id = result.node_id || resolvedNodeId;
+                msg.conversation_id = result.conversation_id;
                 msg.payload = result;
 
                 if (result.event === "error") {
