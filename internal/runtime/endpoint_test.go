@@ -1,15 +1,15 @@
 package runtime
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
+	"gocalis/internal/focus"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
 )
@@ -58,7 +58,7 @@ func (b *busLog) names(nodeID string) []string {
 	defer b.mu.Unlock()
 	var names []string
 	for _, e := range b.events {
-		if e.NodeID == nodeID && e.Event != "state_changed" {
+		if e.NodeID == nodeID && e.Event != "node_state" {
 			names = append(names, e.Event)
 		}
 	}
@@ -165,24 +165,24 @@ func TestEchoFreeIsDeclaredByTheTransport(t *testing.T) {
 			stub := &audionode.Stub{}
 			b, _, _, remove := endpointRig(t, c.transport(stub))
 			defer remove()
-			pNode := b.GetNodeHandle("line").Node
 			chunk := make([]float32, 320)
 			turn := session.New("t1", "line")
 			turn.StartCapture()
 			b.Sessions().Add(turn)
 			defer b.Sessions().Remove(turn)
 
-			setState(t, pNode, node.StateSpeaking)
+			speaking := use(t, b, focus.Announcement)
 			stub.Emit(chunk)
 			if got := captured(turn) > 0; got != c.heard {
 				t.Fatalf("while speaking: heard=%v, want %v", got, c.heard)
 			}
 
 			// Right after an intercom call.
-			setState(t, pNode, node.StateIntercom)
+			speaking.Release()
+			call := use(t, b, focus.Call)
 			stub.Emit(chunk)
 			before := captured(turn)
-			setState(t, pNode, node.StateIdle)
+			call.Release()
 			stub.Emit(chunk)
 			if got := captured(turn) > before; got != c.heard {
 				t.Fatalf("right after a call: heard=%v, want %v", got, c.heard)
@@ -207,12 +207,13 @@ func TestEchoCancellationOfTheConfiguration(t *testing.T) {
 		turn := session.New("t1", "line")
 		turn.StartCapture()
 		b.Sessions().Add(turn)
-		setState(t, b.GetNodeHandle("line").Node, node.StateSpeaking)
+		speaking := use(t, b, focus.Announcement)
 		stub.Emit(make([]float32, 320))
 		if captured(turn) == 0 {
 			t.Errorf("%+v %+v: not heard while speaking", cfg.Audio, cfg.RTCStream)
 		}
 		b.Sessions().Remove(turn)
+		speaking.Release()
 		remove()
 	}
 }
@@ -221,14 +222,12 @@ type echoFreeStub struct{ *audionode.Stub }
 
 func (echoFreeStub) EchoFree() bool { return true }
 
-func setState(t *testing.T, n *node.PhysicalNode, s node.NodeState) {
+// use has the node used for something until the turn is released.
+func use(t *testing.T, b *brain.Brain, u focus.Use) *brain.Turn {
 	t.Helper()
-	n.SetState(s)
-	deadline := time.Now().Add(time.Second)
-	for n.GetState() != s {
-		if time.Now().After(deadline) {
-			t.Fatalf("node did not reach %s", s)
-		}
-		time.Sleep(time.Millisecond)
+	turn, err := b.Acquire(context.Background(), "line", focus.Claim{Use: u})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return turn
 }

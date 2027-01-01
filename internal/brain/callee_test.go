@@ -8,7 +8,6 @@ import (
 
 	"gocalis/internal/audionode"
 	"gocalis/internal/focus"
-	"gocalis/internal/node"
 )
 
 // slowPhone is a phone whose playback lasts until its context ends.
@@ -19,13 +18,12 @@ func (p *slowPhone) PlayStream(ctx context.Context, _ audionode.PCM16Source) err
 	return ctx.Err()
 }
 
-func registerPhone(t *testing.T, b *Brain, id string, audio audionode.AudioNode) *node.PhysicalNode {
+func registerPhone(t *testing.T, b *Brain, id string, audio audionode.AudioNode) *NodeHandle {
 	t.Helper()
-	p := node.NewPhysicalNode(id, "phone")
-	b.RegisterNode(id, &NodeHandle{Node: p, Audio: audio})
+	p := &NodeHandle{Audio: audio}
+	b.RegisterNode(id, p)
 	t.Cleanup(func() {
 		b.UnregisterNode(id)
-		p.Close()
 	})
 	return p
 }
@@ -49,7 +47,7 @@ func TestSpeakRingsANodeSomebodyHasToAnswer(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- b.Speak(context.Background(), "phone", "hello", 0, CallReject) }()
 	eventually(t, "the phone rings", phone.Ringing)
-	eventually(t, "the node is RINGING", func() bool { return p.GetState() == node.StateRinging })
+	eventually(t, "the node is RINGING", func() bool { return p.Activity() == Ringing })
 	if len(phone.Played) != 0 {
 		t.Fatal("spoke before anybody answered")
 	}
@@ -64,8 +62,8 @@ func TestSpeakRingsANodeSomebodyHasToAnswer(t *testing.T) {
 	if phone.Holds() != 0 || phone.HungUpBy() != 0 {
 		t.Fatalf("after the turn: %d lines out, %d hung up; want the line let go without hanging up", phone.Holds(), phone.HungUpBy())
 	}
-	if p.GetState() != node.StateIdle {
-		t.Fatalf("state after the turn = %s", p.GetState())
+	if p.Activity() != Idle {
+		t.Fatalf("state after the turn = %s", p.Activity())
 	}
 
 	// Whoever answered is still there: the next turn does not ring.
@@ -89,8 +87,8 @@ func TestSpeakFailsWhenNobodyAnswers(t *testing.T) {
 	if len(phone.Played) != 0 {
 		t.Fatal("spoke to nobody")
 	}
-	if p.GetState() != node.StateIdle {
-		t.Fatalf("state = %s, want IDLE", p.GetState())
+	if p.Activity() != Idle {
+		t.Fatalf("state = %s, want IDLE", p.Activity())
 	}
 	// The node is free again.
 	phone.PickUp()

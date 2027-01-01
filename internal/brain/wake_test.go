@@ -9,20 +9,19 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/audionode"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 	"gocalis/internal/wakeflow"
 )
 
 func wakeNode(b *Brain, id string) {
 	cfg := config.NodeConfig{NodeID: id}
 	cfg.KWS.Enabled = true
-	b.RegisterNode(id, &NodeHandle{Node: node.NewPhysicalNode(id, "example"), Audio: &audionode.Stub{}, Config: cfg})
+	b.RegisterNode(id, &NodeHandle{Audio: &audionode.Stub{}, Config: cfg})
 }
 
 func TestTheOnlyNodeWithAWakeWordDoesNotWait(t *testing.T) {
 	b := New(nil)
 	wakeNode(b, "kitchen")
-	b.RegisterNode("doorbell", &NodeHandle{Node: node.NewPhysicalNode("doorbell", "example"), Audio: &audionode.Stub{}})
+	b.RegisterNode("doorbell", &NodeHandle{Audio: &audionode.Stub{}})
 	started := time.Now()
 	if ok, _ := b.WakeHeard("kitchen", started, started, -30, false).First(context.Background()); !ok {
 		t.Fatal("it does not answer")

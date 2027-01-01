@@ -13,7 +13,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // speakerNode is a node whose speaker takes its time, as a real one does: a
@@ -94,9 +93,8 @@ func (s *speakerNode) played() []playedClip {
 func (rig *testRig) addDoor(t *testing.T) *speakerNode {
 	t.Helper()
 	door := &speakerNode{}
-	rig.nodes["door"] = node.NewPhysicalNode("door", "local")
-	t.Cleanup(rig.nodes["door"].Close)
-	rig.brain.RegisterNode("door", &brain.NodeHandle{Node: rig.nodes["door"], Audio: door, Config: config.NodeConfig{NodeID: "door", Type: "local"}})
+	rig.nodes["door"] = &brain.NodeHandle{Audio: door, Config: config.NodeConfig{NodeID: "door", Type: "local"}}
+	rig.brain.RegisterNode("door", rig.nodes["door"])
 	rig.engine.waitTone = tone(3000, 160) // 10 ms
 	rig.engine.waitToneGap = 20 * time.Millisecond
 	return door
@@ -127,7 +125,7 @@ func TestAJoinAnswersAWaitingCall(t *testing.T) {
 	if !slices.Equal(ringing.RingingIDs, []string{"P"}) {
 		t.Fatalf("ringing event = %+v, want P being rung", ringing)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	if calls := rig.engine.Calls(); len(calls) != 1 || !calls[0].Ringing {
 		t.Fatalf("calls = %+v, want one that rings", calls)
 	}
@@ -139,8 +137,8 @@ func TestAJoinAnswersAWaitingCall(t *testing.T) {
 	if started.ParticipantID != "B" || !slices.Equal(started.NodeIDs, []string{"A", "P", "B"}) || !slices.Equal(started.RingingIDs, []string{"P"}) {
 		t.Fatalf("started event = %+v, want it started by B with P still rung", started)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 	if !phone.Ringing() {
 		t.Fatal("the phone stopped ringing when somebody else answered")
 	}
@@ -154,12 +152,12 @@ func TestAJoinAnswersAWaitingCall(t *testing.T) {
 	if len(joined.RingingIDs) != 0 || len(joined.NodeIDs) != 3 {
 		t.Fatalf("joined event = %+v", joined)
 	}
-	rig.waitForState(t, "P", node.StateIntercom)
+	rig.waitForState(t, "P", brain.OnCall)
 	rig.never(t, "intercom_joined", "B")
 
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
-	rig.waitForState(t, "A", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
 }
 
 // The group not answering a call somebody else answered only takes it out of
@@ -171,7 +169,7 @@ func TestACalleeNobodyAnswersAfterAJoinLeavesTheCallGoingOn(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -185,8 +183,8 @@ func TestACalleeNobodyAnswersAfterAJoinLeavesTheCallGoingOn(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	rig.never(t, "intercom_ended", "")
 	rig.never(t, "intercom_joined", "P")
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "P", node.StateIdle)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "P", brain.Idle)
 	if calls := rig.engine.Calls(); len(calls) != 1 || !slices.Equal(calls[0].NodeIDs, []string{"A", "B"}) || len(calls[0].RingingIDs) != 0 {
 		t.Fatalf("calls = %+v", calls)
 	}
@@ -227,7 +225,7 @@ func TestARemoteAnswersAWaitingCall(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	var pageMu sync.Mutex
 	var pageEvents []string
 	page := rig.engine.NewNamedRemote("app", func(ev Event) {
@@ -243,7 +241,7 @@ func TestARemoteAnswersAWaitingCall(t *testing.T) {
 		t.Fatalf("started event = %+v, want it started by the page", started)
 	}
 	rig.never(t, "intercom_joined", "app")
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 
 	// The page hears the door.
 	micA := []float32{0.1, -0.2, 0.3, -0.4, 0.5}
@@ -252,7 +250,7 @@ func TestARemoteAnswersAWaitingCall(t *testing.T) {
 
 	phone.PickUp()
 	rig.waitForEvent(t, "intercom_joined", "P")
-	rig.waitForState(t, "P", node.StateIntercom)
+	rig.waitForState(t, "P", brain.OnCall)
 
 	rig.engine.Stop("app")
 	rig.waitForEvent(t, "intercom_ended", "")
@@ -275,7 +273,7 @@ func TestTheWaitToneRingsUntilTheCallStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, "the door to ring back three times", func() bool { return door.count(rig.engine.waitTone) >= 3 })
-	if rig.nodes["door"].GetState() == node.StateIntercom {
+	if rig.nodes["door"].Activity() == brain.OnCall {
 		t.Fatal("the door was taken over while the call waited")
 	}
 
@@ -284,7 +282,7 @@ func TestTheWaitToneRingsUntilTheCallStarts(t *testing.T) {
 	}
 	rig.waitForEvent(t, "intercom_started", "B")
 	tones := door.count(rig.engine.waitTone)
-	rig.waitForState(t, "door", node.StateIntercom)
+	rig.waitForState(t, "door", brain.OnCall)
 	time.Sleep(150 * time.Millisecond) // several tones' worth
 	if got := door.count(rig.engine.waitTone); got != tones {
 		t.Fatalf("the tone played %d more times in the live call", got-tones)
@@ -353,7 +351,7 @@ func TestTheWaitToneOnlyWhenAskedAndWaiting(t *testing.T) {
 	if err := rig.engine.Connect([]string{"door", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	time.Sleep(100 * time.Millisecond)
 	rig.engine.Stop("door")
 	rig.waitForEvent(t, "intercom_ended", "")
@@ -361,7 +359,7 @@ func TestTheWaitToneOnlyWhenAskedAndWaiting(t *testing.T) {
 	if err := rig.engine.Connect([]string{"door", "B"}, CallOptions{WaitTone: true}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "door", node.StateIntercom)
+	rig.waitForState(t, "door", brain.OnCall)
 	time.Sleep(100 * time.Millisecond)
 	if n := door.count(rig.engine.waitTone); n != 0 {
 		t.Fatalf("the tone played %d times", n)

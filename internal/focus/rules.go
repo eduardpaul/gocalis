@@ -49,6 +49,14 @@ const (
 	Woken
 	// Listening is either of those two while the person is to speak.
 	Listening
+	// Awaiting is a conversation whose answer somebody is working on.
+	Awaiting
+	// Replying is a conversation that is answered. What the wake word does to a
+	// text that is said (Announcement), it does to this one.
+	Replying
+	// Closing is a conversation that is over unless something follows at once. It
+	// only keeps the music from coming back in between.
+	Closing
 	// Tone is the sound of a call that waits to be answered. It fills a gap, and
 	// gives way to everything.
 	Tone
@@ -58,7 +66,7 @@ const (
 	uses
 )
 
-var useNames = [uses]string{"media", "announcement", "clip", "alert", "heard", "asked", "woken", "listening", "tone", "call"}
+var useNames = [uses]string{"media", "announcement", "clip", "alert", "heard", "asked", "woken", "listening", "awaiting", "replying", "closing", "tone", "call"}
 
 func (u Use) String() string {
 	if u < 0 || u >= uses {
@@ -68,7 +76,7 @@ func (u Use) String() string {
 }
 
 // Conversation tells whether the use is an exchange with a person.
-func (u Use) Conversation() bool { return u == Asked || u == Woken || u == Listening }
+func (u Use) Conversation() bool { return u >= Asked && u <= Closing }
 
 // Kind is what a grant's holder does with its sound, from nothing to the most.
 type Kind int
@@ -139,6 +147,7 @@ var rules = [uses]map[Use]rule{
 		Clip:         wait,
 		Asked:        wait,
 		Woken:        wait,
+		Replying:     wait,
 		Tone:         giveWay,
 	},
 	Clip: {
@@ -148,6 +157,7 @@ var rules = [uses]map[Use]rule{
 		Clip:         wait,
 		Asked:        wait,
 		Woken:        wait,
+		Replying:     wait,
 		Tone:         giveWay,
 	},
 	Alert: {
@@ -161,6 +171,7 @@ var rules = [uses]map[Use]rule{
 		Announcement: undecided,
 		Clip:         undecided,
 		Asked:        undecided,
+		Replying:     undecided,
 		Heard:        wait,
 		Tone:         giveWay,
 	},
@@ -171,6 +182,8 @@ var rules = [uses]map[Use]rule{
 		Clip:         wait,
 		Asked:        wait,
 		Woken:        wait,
+		Replying:     wait,
+		Closing:      cut,
 		Tone:         giveWay,
 	},
 	Woken: {
@@ -180,6 +193,9 @@ var rules = [uses]map[Use]rule{
 		Clip:         wait,
 		Asked:        wait,
 		Woken:        wait,
+		Awaiting:     cut,
+		Replying:     cut,
+		Closing:      cut,
 		Tone:         giveWay,
 	},
 	Listening: {
@@ -189,7 +205,31 @@ var rules = [uses]map[Use]rule{
 		Clip:         wait,
 		Asked:        wait,
 		Woken:        wait,
+		Replying:     wait,
 		Tone:         giveWay,
+	},
+	Awaiting: {
+		Media:        pause,
+		Alert:        duck,
+		Announcement: wait,
+		Clip:         wait,
+		Asked:        wait,
+		Replying:     wait,
+		Tone:         giveWay,
+	},
+	Replying: {
+		Media:        pause,
+		Alert:        duck,
+		Announcement: wait,
+		Clip:         wait,
+		Asked:        wait,
+		Replying:     wait,
+		Closing:      cut,
+		Tone:         giveWay,
+	},
+	Closing: {
+		Media: pause,
+		Tone:  giveWay,
 	},
 	Tone: {
 		Media:        pause,
@@ -199,6 +239,7 @@ var rules = [uses]map[Use]rule{
 		Heard:        wait,
 		Asked:        wait,
 		Woken:        wait,
+		Replying:     wait,
 		Tone:         wait,
 	},
 	Call: {
@@ -210,11 +251,24 @@ var rules = [uses]map[Use]rule{
 		Asked:        takeOver,
 		Woken:        takeOver,
 		Listening:    takeOver,
+		Awaiting:     takeOver,
+		Replying:     takeOver,
+		Closing:      takeOver,
 		Tone:         takeOver,
 		Call:         occupied,
 	},
 }
 
-// first tells whether claims for the use go before all others that wait, and
-// hold those up that they would hold up if they were in.
-func (u Use) first() bool { return u == Call || u == Woken }
+// rank orders claims by use, before their priority: the highest goes first. What
+// has one holds up, while it waits, what it would hold up if it were in.
+func (u Use) rank() int {
+	switch u {
+	case Call:
+		return 3
+	case Woken:
+		return 2
+	case Replying:
+		return 1
+	}
+	return 0
+}

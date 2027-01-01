@@ -18,7 +18,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 )
 
 func loopback() *webrtc.SettingEngine {
@@ -178,9 +177,8 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 func TestAppJoinsACallOverWebRTC(t *testing.T) {
 	b := brain.New(nil)
 	stub := &audionode.Stub{}
-	door := node.NewPhysicalNode("door", "local")
-	t.Cleanup(door.Close)
-	b.RegisterNode("door", &brain.NodeHandle{Node: door, Audio: stub, Config: config.NodeConfig{NodeID: "door", Type: "local"}})
+	door := &brain.NodeHandle{Audio: stub, Config: config.NodeConfig{NodeID: "door", Type: "local"}}
+	b.RegisterNode("door", door)
 	engine := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(intercom.Event) {}, nil)
 	t.Cleanup(engine.Shutdown)
 
@@ -263,7 +261,7 @@ func TestAppJoinsACallOverWebRTC(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the peer did not drain after the app left")
 	}
-	waitFor(t, "the door to be free", func() bool { return door.GetState() == node.StateIdle })
+	waitFor(t, "the door to be free", func() bool { return door.Activity() == brain.Idle })
 	var played []int16
 	for _, p := range stub.Played {
 		played = append(played, p...)
@@ -295,9 +293,7 @@ func tcpOnly() *webrtc.SettingEngine {
 // audio through the transport's ICE-TCP port.
 func TestCallOverICETCPOnly(t *testing.T) {
 	b := brain.New(nil)
-	door := node.NewPhysicalNode("door", "local")
-	t.Cleanup(door.Close)
-	b.RegisterNode("door", &brain.NodeHandle{Node: door, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "door", Type: "local"}})
+	b.RegisterNode("door", &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "door", Type: "local"}})
 	engine := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(intercom.Event) {}, nil)
 	t.Cleanup(engine.Shutdown)
 

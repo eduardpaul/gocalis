@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // say has the node's microphone hear pcm (16 kHz).
@@ -44,7 +44,7 @@ func TestUnattendedNodesDoNotHearEachOther(t *testing.T) {
 	}
 	rig.waitForEvent(t, "intercom_started", "")
 	for _, id := range []string{"A", "B", "C"} {
-		rig.waitForState(t, id, node.StateIntercom)
+		rig.waitForState(t, id, brain.OnCall)
 	}
 	rig.talk(map[string]int16{"A": 9000, "B": 7000, "C": 2000})
 	rig.engine.Stop("A")
@@ -78,14 +78,14 @@ func TestCallEndsWhenOnlyUnattendedNodesAreLeft(t *testing.T) {
 			} else if err := rig.engine.Connect([]string{"A", "B", "C"}, CallOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			rig.waitForState(t, "A", node.StateIntercom)
-			rig.waitForState(t, "B", node.StateIntercom)
+			rig.waitForState(t, "A", brain.OnCall)
+			rig.waitForState(t, "B", brain.OnCall)
 			rig.engine.Leave(who)
 			if ev := rig.waitForEvent(t, "intercom_ended", ""); ev.Reason != "left" {
 				t.Errorf("ended by %q", ev.Reason)
 			}
-			rig.waitForState(t, "A", node.StateIdle)
-			rig.waitForState(t, "B", node.StateIdle)
+			rig.waitForState(t, "A", brain.Idle)
+			rig.waitForState(t, "B", brain.Idle)
 		})
 	}
 }
@@ -96,9 +96,9 @@ func TestCallWithUnattendedNodesGoesOnWithAnybodyLeft(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B", "C"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
-	rig.waitForState(t, "C", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
+	rig.waitForState(t, "C", brain.OnCall)
 	rig.engine.Leave("C")
 	time.Sleep(300 * time.Millisecond)
 	rig.never(t, "intercom_ended", "")
@@ -113,8 +113,8 @@ func TestUnattendedNodesCanCallEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_started", "")
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -156,12 +156,12 @@ func TestSomebodyAtAnUnattendedNode(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Attended: []string{"A"}}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 	if err := rig.engine.Connect([]string{"A", "C"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "C", node.StateIntercom)
+	rig.waitForState(t, "C", brain.OnCall)
 	rig.engine.Leave("C")
 	time.Sleep(300 * time.Millisecond)
 	rig.never(t, "intercom_ended", "")
@@ -184,14 +184,14 @@ func TestAnUnattendedNodeBackInTheCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"A", "B", "C"} {
-		rig.waitForState(t, id, node.StateIntercom)
+		rig.waitForState(t, id, brain.OnCall)
 	}
 	rig.engine.Leave("A")
-	rig.waitForState(t, "A", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
 	if err := rig.engine.Connect([]string{"C", "A"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 	rig.talk(map[string]int16{"A": 9000, "C": 2000})
 	rig.engine.Stop("B")
 	rig.waitForEvent(t, "intercom_ended", "")

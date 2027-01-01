@@ -11,29 +11,31 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/focus"
-	"gocalis/internal/node"
 )
 
 // addPhone registers node P, which somebody has to answer, and records every
 // state node A goes through.
-func (rig *testRig) addPhone(t *testing.T, ringTime time.Duration) (*audionode.PhoneStub, func() []node.NodeState) {
+func (rig *testRig) addPhone(t *testing.T, ringTime time.Duration) (*audionode.PhoneStub, func() []brain.Activity) {
 	t.Helper()
 	phone := &audionode.PhoneStub{RingTime: ringTime}
-	rig.nodes["P"] = node.NewPhysicalNode("P", "phone")
-	t.Cleanup(rig.nodes["P"].Close)
-	rig.brain.RegisterNode("P", &brain.NodeHandle{Node: rig.nodes["P"], Audio: phone, Config: config.NodeConfig{NodeID: "P"}})
+	rig.nodes["P"] = &brain.NodeHandle{Audio: phone, Config: config.NodeConfig{NodeID: "P"}}
+	rig.brain.RegisterNode("P", rig.nodes["P"])
 
 	var mu sync.Mutex
-	var states []node.NodeState
-	rig.nodes["A"].OnStateChanged(func(_, now node.NodeState) {
-		mu.Lock()
-		states = append(states, now)
-		mu.Unlock()
+	var states []brain.Activity
+	last := brain.Idle
+	go rig.nodes["A"].Watch(t.Context(), func() {
+		if now := rig.nodes["A"].Activity(); now != last {
+			mu.Lock()
+			states = append(states, now)
+			mu.Unlock()
+			last = now
+		}
 	})
-	return phone, func() []node.NodeState {
+	return phone, func() []brain.Activity {
 		mu.Lock()
 		defer mu.Unlock()
-		return append([]node.NodeState(nil), states...)
+		return append([]brain.Activity(nil), states...)
 	}
 }
 
@@ -55,7 +57,7 @@ func TestACallStartsWhenThePhoneIsAnswered(t *testing.T) {
 	if len(ringing.NodeIDs) != 2 {
 		t.Fatalf("ringing event lists %v", ringing.NodeIDs)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	time.Sleep(50 * time.Millisecond)
 	rig.never(t, "intercom_started", "")
 	if got := statesOfA(); len(got) != 0 {
@@ -66,8 +68,8 @@ func TestACallStartsWhenThePhoneIsAnswered(t *testing.T) {
 	if started := rig.waitForEvent(t, "intercom_started", ""); started.ParticipantID != "P" || len(started.RingingIDs) != 0 {
 		t.Fatalf("started event = %+v, want it started by P", started)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "P", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "P", brain.OnCall)
 
 	phone.HangUp()
 	left := rig.waitForEvent(t, "intercom_left", "P")
@@ -78,8 +80,8 @@ func TestACallStartsWhenThePhoneIsAnswered(t *testing.T) {
 	if ended.Reason != "left" || ended.Status != "success" {
 		t.Fatalf("ended event = %+v", ended)
 	}
-	rig.waitForState(t, "A", node.StateIdle)
-	rig.waitForState(t, "P", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
+	rig.waitForState(t, "P", brain.Idle)
 }
 
 func TestACallNobodyAnswersNeverStarts(t *testing.T) {
@@ -102,13 +104,13 @@ func TestACallNobodyAnswersNeverStarts(t *testing.T) {
 	if got := statesOfA(); len(got) != 0 {
 		t.Fatalf("node A was touched by a call nobody answered: %v", got)
 	}
-	rig.waitForState(t, "P", node.StateIdle)
+	rig.waitForState(t, "P", brain.Idle)
 
 	// Both are free for a new call.
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 }
 
 func TestACallTimeRunsFromTheAnswer(t *testing.T) {
@@ -144,7 +146,7 @@ func TestStoppingACallThatRings(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	if !rig.engine.Stop("A") {
 		t.Fatal("node A is not in the ringing call")
 	}
@@ -152,7 +154,7 @@ func TestStoppingACallThatRings(t *testing.T) {
 	if ended.Reason != "stopped" {
 		t.Fatalf("ended event = %+v, want stopped", ended)
 	}
-	rig.waitForState(t, "P", node.StateIdle)
+	rig.waitForState(t, "P", brain.Idle)
 	if phone.Ringing() {
 		t.Fatal("the phone still rings")
 	}
@@ -179,14 +181,13 @@ func (p *slowPhone) Call(ctx context.Context) (audionode.Line, error) {
 // the phone is free for a turn the moment the end is announced.
 func TestACallThatRingsEndsOnceThePhoneIsFree(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{})
-	rig.nodes["P"] = node.NewPhysicalNode("P", "phone")
-	t.Cleanup(rig.nodes["P"].Close)
-	rig.brain.RegisterNode("P", &brain.NodeHandle{Node: rig.nodes["P"], Audio: &slowPhone{stopTime: 200 * time.Millisecond}, Config: config.NodeConfig{NodeID: "P"}})
+	rig.nodes["P"] = &brain.NodeHandle{Audio: &slowPhone{stopTime: 200 * time.Millisecond}, Config: config.NodeConfig{NodeID: "P"}}
+	rig.brain.RegisterNode("P", rig.nodes["P"])
 
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -208,7 +209,7 @@ func TestAPhoneJoinsARunningCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.waitForEvent(t, "intercom_started", "")
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
@@ -222,14 +223,14 @@ func TestAPhoneJoinsARunningCall(t *testing.T) {
 	if len(joined.NodeIDs) != 3 {
 		t.Fatalf("joined event lists %v", joined.NodeIDs)
 	}
-	rig.waitForState(t, "P", node.StateIntercom)
+	rig.waitForState(t, "P", brain.OnCall)
 
 	// The phone hangs up; the others go on.
 	phone.HangUp()
 	rig.waitForEvent(t, "intercom_left", "P")
 	time.Sleep(30 * time.Millisecond)
 	rig.never(t, "intercom_ended", "")
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 }
 
 func TestAPhoneNobodyAnswersLeavesARunningCallAlone(t *testing.T) {
@@ -239,7 +240,7 @@ func TestAPhoneNobodyAnswersLeavesARunningCallAlone(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +251,7 @@ func TestAPhoneNobodyAnswersLeavesARunningCallAlone(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	rig.never(t, "intercom_ended", "")
 	rig.never(t, "intercom_joined", "P")
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 }
 
 // A call's time only starts with the answer: whoever joins while the phone

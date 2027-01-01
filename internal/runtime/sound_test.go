@@ -10,7 +10,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // onDemandStub is a node connected on demand: it counts the holds taken on it.
@@ -72,7 +71,7 @@ func soundRuntime(t *testing.T, audio audionode.AudioNode) (*NodeRuntime, *brain
 	t.Cleanup(func() { soundTick = old })
 	cfg := config.NodeConfig{NodeID: "yard", Type: "rtc_stream", Sound: config.SoundConfig{Enabled: true}}
 	events := &wakeEvents{}
-	h := &brain.NodeHandle{Node: node.NewPhysicalNode("yard", "rtc_stream"), Audio: audio, Config: cfg}
+	h := &brain.NodeHandle{Audio: audio, Config: cfg}
 	return &NodeRuntime{node: cfg, events: events}, h, events
 }
 

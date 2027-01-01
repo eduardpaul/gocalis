@@ -9,7 +9,6 @@ import (
 
 	"gocalis/internal/audionode"
 	"gocalis/internal/focus"
-	"gocalis/internal/node"
 )
 
 // demandNode is a node connected on demand: it counts the holds the brain
@@ -55,14 +54,13 @@ func (d *demandNode) counts() (ensures, holds int, unheld bool) {
 	return d.ensures, d.holds, d.playedUnheld
 }
 
-func registerDemand(t *testing.T, b *Brain, id string) (*demandNode, *node.PhysicalNode) {
+func registerDemand(t *testing.T, b *Brain, id string) (*demandNode, *NodeHandle) {
 	t.Helper()
 	d := &demandNode{}
-	p := node.NewPhysicalNode(id, "rtc_stream")
-	b.RegisterNode(id, &NodeHandle{Node: p, Audio: d})
+	p := &NodeHandle{Audio: d}
+	b.RegisterNode(id, p)
 	t.Cleanup(func() {
 		b.UnregisterNode(id)
-		p.Close()
 	})
 	return d, p
 }
@@ -90,8 +88,8 @@ func TestSpeakFailsWhenAnOnDemandNodeCannotConnect(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "door") || !errors.Is(err, d.err) {
 		t.Fatalf("Speak = %v; want the connect error, naming the node", err)
 	}
-	if len(d.Played) != 0 || p.GetState() != node.StateIdle {
-		t.Fatalf("played %d, state %s after a failed connect", len(d.Played), p.GetState())
+	if len(d.Played) != 0 || p.Activity() != Idle {
+		t.Fatalf("played %d, state %s after a failed connect", len(d.Played), p.Activity())
 	}
 	// The node's turn slot was given back.
 	d.mu.Lock()
@@ -143,9 +141,7 @@ func TestBroadcastConnectsOnDemandNodes(t *testing.T) {
 	b := New(&countingTTS{})
 	d, _ := registerDemand(t, b, "door")
 	room := &audionode.Stub{}
-	p := node.NewPhysicalNode("room", "local")
-	defer p.Close()
-	b.RegisterNode("room", &NodeHandle{Node: p, Audio: room})
+	b.RegisterNode("room", &NodeHandle{Audio: room})
 	defer b.UnregisterNode("room")
 
 	if err := b.SpeakAll(context.Background(), "hola", 0, CallReject); err != nil {

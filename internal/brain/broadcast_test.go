@@ -9,7 +9,6 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/audionode"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 type countingTTS struct{ calls atomic.Int32 }
@@ -36,9 +35,8 @@ func TestBroadcastSynthesizesOnceAndKeepsSharedPCMImmutable(t *testing.T) {
 	first, second := &audionode.Stub{}, &audionode.Stub{}
 	for i, a := range []*audionode.Stub{first, second} {
 		id := []string{"first", "second"}[i]
-		p := node.NewPhysicalNode(id, "local")
-		defer p.Close()
-		b.RegisterNode(id, &NodeHandle{Node: p, Audio: a, Config: config.NodeConfig{RTCStream: config.RTCStreamConfig{OutputGainDb: float32(i) * 6}}})
+		p := &NodeHandle{Audio: a, Config: config.NodeConfig{RTCStream: config.RTCStreamConfig{OutputGainDb: float32(i) * 6}}}
+		b.RegisterNode(id, p)
 		defer b.UnregisterNode(id)
 	}
 	if err := b.SpeakAll(context.Background(), "one phrase", 0, CallReject); err != nil {
@@ -58,9 +56,7 @@ func TestBroadcastSynthesizesOnceAndKeepsSharedPCMImmutable(t *testing.T) {
 func TestBroadcastReturnsPlaybackFailures(t *testing.T) {
 	b := New(&countingTTS{})
 	want := errors.New("device failed")
-	p := node.NewPhysicalNode("failed", "local")
-	defer p.Close()
-	b.RegisterNode("failed", &NodeHandle{Node: p, Audio: &failedAudio{err: want}})
+	b.RegisterNode("failed", &NodeHandle{Audio: &failedAudio{err: want}})
 	defer b.UnregisterNode("failed")
 	if err := b.SpeakAll(context.Background(), "hello", 0, CallReject); !errors.Is(err, want) {
 		t.Fatalf("broadcast error = %v", err)

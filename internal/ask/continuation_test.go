@@ -10,7 +10,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 	"gocalis/internal/session"
 )
 
@@ -20,10 +19,9 @@ import (
 func TestContinuationListensOnWithoutAPrompt(t *testing.T) {
 	b := brain.New(testTTS{err: errorPromptNotExpected{}})
 	asr := &testASR{}
-	p := node.NewPhysicalNode("test", "local")
-	defer p.Close()
 	stub := &audionode.Stub{}
-	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	p := &brain.NodeHandle{Audio: stub}
+	b.RegisterNode("test", p)
 	defer b.UnregisterNode("test")
 	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
 
@@ -71,8 +69,8 @@ func TestContinuationListensOnWithoutAPrompt(t *testing.T) {
 	if b.Sessions().ActiveCount("test") != 0 {
 		t.Error("the continuation was not removed")
 	}
-	if p.GetState() != node.StateIdle {
-		t.Errorf("terminal state = %s", p.GetState())
+	if p.Activity() != brain.Idle {
+		t.Errorf("terminal state = %s", p.Activity())
 	}
 }
 
@@ -90,10 +88,9 @@ func TestContinuationChimesOnlyForACommand(t *testing.T) {
 			"the wake word alone":     {answered: false, chimes: 0},
 			"a recognizer that fails": {asrErr: errors.New("busy"), chimes: 1},
 		} {
-			e, b, asr, stub, p, line, _ := inCallRig(t)
+			e, b, asr, stub, _, line, _ := inCallRig(t)
 			if !inCall {
-				b.LeaveCall("test")
-				p.SetState(node.StateIdle)
+				line.hangUp()
 			}
 			asr.err = c.asrErr
 			asr.during = func() {
@@ -169,10 +166,9 @@ func TestWithPrerollStaysWithinTheRecognizersLimit(t *testing.T) {
 func TestCapturedPlaysTheStopChimeOnly(t *testing.T) {
 	b := brain.New(testTTS{err: errorPromptNotExpected{}})
 	asr := &testASR{}
-	p := node.NewPhysicalNode("test", "local")
-	defer p.Close()
 	stub := &audionode.Stub{}
-	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	p := &brain.NodeHandle{Audio: stub}
+	b.RegisterNode("test", p)
 	defer b.UnregisterNode("test")
 	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
 
@@ -187,8 +183,8 @@ func TestCapturedPlaysTheStopChimeOnly(t *testing.T) {
 	if n := len(stub.Played); n != 1 {
 		t.Errorf("played %d clips, want only the stop chime", n)
 	}
-	if p.GetState() != node.StateIdle {
-		t.Errorf("terminal state = %s", p.GetState())
+	if p.Activity() != brain.Idle {
+		t.Errorf("terminal state = %s", p.Activity())
 	}
 }
 
@@ -198,10 +194,8 @@ func TestCapturedPlaysTheStopChimeOnly(t *testing.T) {
 func TestCapturedWithoutTranscriptIsTranscribed(t *testing.T) {
 	b := brain.New(testTTS{err: errorPromptNotExpected{}})
 	asr := &testASR{}
-	p := node.NewPhysicalNode("test", "local")
-	defer p.Close()
 	stub := &audionode.Stub{}
-	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	b.RegisterNode("test", &brain.NodeHandle{Audio: stub})
 	defer b.UnregisterNode("test")
 	e := NewEngine(b, asr, nil, config.SpeakerIDConfig{})
 

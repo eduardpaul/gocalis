@@ -77,17 +77,20 @@ func hold(t *testing.T, f *Focus, u Use) *Grant {
 // it ended), and what becomes of the column: in (with what it does), wait, or why
 // it was refused.
 const table = `
-             | media            | announcement   | clip           | alert        | heard        | asked          | woken          | tone         | call
-media        | replaced wait    | duck in        | duck in        | duck in      | duck in      | pause in       | pause in       | pause in     | pause in
-announcement | full in:duck     | full wait      | full wait      | full in:duck | full in      | full wait      | stopped wait   | full wait    | preempted wait
-clip         | full in:duck     | full wait      | full wait      | full in:duck | full in      | full wait      | full wait      | full wait    | preempted wait
-alert        | full in:duck     | duck in        | duck in        | full wait    | duck in      | duck in        | duck in        | full wait    | duck in
-heard        | full in:duck     | full wait      | full wait      | full in:duck | full wait    | full wait      | full in        | full wait    | preempted wait
-asked        | full in:pause    | full wait      | full wait      | full in:duck | full in      | full wait      | full wait      | full wait    | preempted wait
-woken        | full in:pause    | full wait      | full wait      | full in:duck | full in      | full wait      | full wait      | full wait    | preempted wait
-listening    | full in:pause    | full wait      | full wait      | full in:mute | full in      | full wait      | full wait      | full wait    | preempted wait
-tone         | full in:pause    | yielded wait   | yielded wait   | yielded wait | yielded wait | yielded wait   | yielded wait   | full wait    | preempted wait
-call         | full in:pause    | full refused   | full refused   | full in:duck | full refused | full refused   | full refused   | full refused | full refused
+             | media         | announcement | clip         | alert        | heard        | asked        | woken        | replying     | tone         | call
+media        | replaced wait | duck in      | duck in      | duck in      | duck in      | pause in     | pause in     | pause in     | pause in     | pause in
+announcement | full in:duck  | full wait    | full wait    | full in:duck | full in      | full wait    | stopped wait | full wait    | full wait    | preempted wait
+clip         | full in:duck  | full wait    | full wait    | full in:duck | full in      | full wait    | full wait    | full wait    | full wait    | preempted wait
+alert        | full in:duck  | duck in      | duck in      | full wait    | duck in      | duck in      | duck in      | duck in      | full wait    | duck in
+heard        | full in:duck  | full wait    | full wait    | full in:duck | full wait    | full wait    | full in      | full wait    | full wait    | preempted wait
+asked        | full in:pause | full wait    | full wait    | full in:duck | full in      | full wait    | full wait    | full wait    | full wait    | preempted wait
+woken        | full in:pause | full wait    | full wait    | full in:duck | full in      | full wait    | full wait    | full wait    | full wait    | preempted wait
+listening    | full in:pause | full wait    | full wait    | full in:mute | full in      | full wait    | full wait    | full wait    | full wait    | preempted wait
+awaiting     | full in:pause | full wait    | full wait    | full in:duck | full in      | full wait    | stopped wait | full wait    | full wait    | preempted wait
+replying     | full in:pause | full wait    | full wait    | full in:duck | full in      | full wait    | stopped wait | full wait    | full wait    | preempted wait
+closing      | full in:pause | full in      | full in      | full in      | full in      | stopped wait | stopped wait | stopped wait | full wait    | preempted wait
+tone         | full in:pause | yielded wait | yielded wait | yielded wait | yielded wait | yielded wait | yielded wait | yielded wait | full wait    | preempted wait
+call         | full in:pause | full refused | full refused | full in:duck | full refused | full refused | full refused | full refused | full refused | full refused
 `
 
 func TestEveryRule(t *testing.T) {
@@ -98,7 +101,7 @@ func TestEveryRule(t *testing.T) {
 	whys := map[string]error{"replaced": ErrReplaced, "stopped": ErrStopped, "preempted": ErrPreempted, "yielded": ErrYielded}
 	lines := strings.Split(strings.TrimSpace(table), "\n")
 	columns := strings.Split(lines[0], "|")[1:]
-	if len(lines) != int(uses)+1 || len(columns) != int(uses)-1 { // nobody claims a node to listen
+	if len(lines) != int(uses)+1 || len(columns) != int(uses)-3 { // nobody claims a node to listen, wait or close
 		t.Fatalf("the table has %d rows and %d columns", len(lines)-1, len(columns))
 	}
 	now := func(g *Grant) string {
@@ -125,11 +128,11 @@ func TestEveryRule(t *testing.T) {
 			t.Run(row+" then "+column, func(t *testing.T) {
 				f := New()
 				var there *Grant
-				if row == "listening" {
+				if u := byName[row]; u == Listening || u == Awaiting || u == Closing {
 					there = hold(t, f, Asked)
-					there.SetUse(Listening)
+					there.SetUse(u)
 				} else {
-					there = hold(t, f, byName[row])
+					there = hold(t, f, u)
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
@@ -334,7 +337,7 @@ func TestNobodyIsLeftWaiting(t *testing.T) {
 	var mu sync.Mutex
 	in := make(map[Use]int)
 	check := func() {
-		if talk := in[Announcement] + in[Clip] + in[Asked] + in[Woken] + in[Call] + in[Tone]; talk > 1 || in[Media] > 1 || in[Alert] > 1 {
+		if talk := in[Announcement] + in[Clip] + in[Asked] + in[Woken] + in[Replying] + in[Call] + in[Tone]; talk > 1 || in[Media] > 1 || in[Alert] > 1 {
 			t.Errorf("in at once: %v", in)
 		}
 	}
@@ -342,7 +345,7 @@ func TestNobodyIsLeftWaiting(t *testing.T) {
 	var admitted int
 	for i := range 400 {
 		r := rand.New(rand.NewSource(int64(i)))
-		u := []Use{Media, Announcement, Clip, Alert, Heard, Asked, Woken, Tone, Call}[r.Intn(9)]
+		u := []Use{Media, Announcement, Clip, Alert, Heard, Asked, Woken, Replying, Tone, Call}[r.Intn(10)]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -367,6 +370,9 @@ func TestNobodyIsLeftWaiting(t *testing.T) {
 			if u == Asked || u == Woken {
 				g.SetUse(Listening)
 			}
+			if u == Replying {
+				g.SetUse([]Use{Awaiting, Replying}[r.Intn(2)])
+			}
 			select {
 			case <-time.After(time.Duration(r.Intn(8)) * time.Millisecond):
 			case <-g.Context().Done():
@@ -381,10 +387,33 @@ func TestNobodyIsLeftWaiting(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n := f.Waiting(); n != 0 || len(f.Uses()) != 0 {
+	if n := f.Waiting(); n != 0 || f.Uses() != 0 {
 		t.Fatalf("%d wait, in use for %v", n, f.Uses())
 	}
 	if admitted < 100 {
 		t.Fatalf("only %d got in: nothing was tested", admitted)
+	}
+}
+
+// A claim that would have to wait, or end something, is not tried.
+func TestTry(t *testing.T) {
+	f := New()
+	ctx := context.Background()
+	g := hold(t, f, Awaiting)
+	heard := f.Try(ctx, Claim{Use: Heard, Tag: "me"})
+	if heard == nil || f.Holder(Heard) != "me" || !f.Uses().Has(Heard) {
+		t.Fatal("not let in, or not known")
+	}
+	if f.Try(ctx, Claim{Use: Woken}) != nil || g.Context().Err() != nil {
+		t.Fatal("it ended the other")
+	}
+	heard.Release()
+	if f.Holder(Heard) != nil {
+		t.Fatal("still there")
+	}
+	select {
+	case <-f.Changes():
+	default:
+		t.Fatal("nobody was told of a change")
 	}
 }

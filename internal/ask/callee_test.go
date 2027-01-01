@@ -8,30 +8,28 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // phoneRig is an ask engine over a single node somebody has to answer.
-func phoneRig(t *testing.T, ringTime time.Duration) (*Engine, *audionode.PhoneStub, *node.PhysicalNode, *testASR) {
+func phoneRig(t *testing.T, ringTime time.Duration) (*Engine, *audionode.PhoneStub, *brain.NodeHandle, *testASR) {
 	t.Helper()
 	b := brain.New(testTTS{})
 	phone := &audionode.PhoneStub{RingTime: ringTime}
-	p := node.NewPhysicalNode("phone", "phone")
-	b.RegisterNode("phone", &brain.NodeHandle{Node: p, Audio: phone})
+	p := &brain.NodeHandle{Audio: phone}
+	b.RegisterNode("phone", p)
 	t.Cleanup(func() {
 		b.UnregisterNode("phone")
-		p.Close()
 	})
 	asr := &testASR{}
 	return NewEngine(b, asr, nil, config.SpeakerIDConfig{}), phone, p, asr
 }
 
-func waitState(t *testing.T, p *node.PhysicalNode, want node.NodeState) {
+func waitState(t *testing.T, p *brain.NodeHandle, want brain.Activity) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
-	for p.GetState() != want {
+	for p.Activity() != want {
 		if time.Now().After(deadline) {
-			t.Fatalf("node never reached %s (state %s)", want, p.GetState())
+			t.Fatalf("node never reached %s (state %s)", want, p.Activity())
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -43,12 +41,12 @@ func TestAskRingsAndListensToWhoeverAnswers(t *testing.T) {
 	go func() {
 		done <- e.Run(context.Background(), Config{NodeID: "phone", TTSText: "who is it?", VADTimeoutSeconds: 5, PostSpeechSilenceSeconds: 0.05})
 	}()
-	waitState(t, p, node.StateRinging)
+	waitState(t, p, brain.Ringing)
 	if len(phone.Played) != 0 {
 		t.Fatal("asked before anybody answered")
 	}
 	phone.PickUp()
-	waitState(t, p, node.StateListening)
+	waitState(t, p, brain.Hearing)
 	e.Brain.Sessions().FeedPCM("phone", []float32{0.2, 0.3, 0.2}, true)
 
 	select {
@@ -76,8 +74,8 @@ func TestAskReportsThatNobodyAnswered(t *testing.T) {
 	if len(phone.Played) != 0 || len(asr.samples) != 0 {
 		t.Fatal("an unanswered ask played or transcribed something")
 	}
-	if p.GetState() != node.StateIdle {
-		t.Fatalf("state = %s", p.GetState())
+	if p.Activity() != brain.Idle {
+		t.Fatalf("state = %s", p.Activity())
 	}
 }
 
@@ -88,7 +86,7 @@ func TestAskReportsAHangUp(t *testing.T) {
 	go func() {
 		done <- e.Run(context.Background(), Config{NodeID: "phone", VADTimeoutSeconds: 5})
 	}()
-	waitState(t, p, node.StateListening)
+	waitState(t, p, brain.Hearing)
 	phone.HangUp()
 	select {
 	case result := <-done:
@@ -111,7 +109,7 @@ func TestAnAnswerGivenBeforeHangingUpCounts(t *testing.T) {
 		// The long silence would keep the ask listening: the hang-up ends it.
 		done <- e.Run(context.Background(), Config{NodeID: "phone", VADTimeoutSeconds: 5, PostSpeechSilenceSeconds: 5})
 	}()
-	waitState(t, p, node.StateListening)
+	waitState(t, p, brain.Hearing)
 	e.Brain.Sessions().FeedPCM("phone", []float32{0.2, 0.3}, true)
 	phone.HangUp()
 	select {

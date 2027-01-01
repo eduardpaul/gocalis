@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // TestNamedRemotesGetDistinctIDs verifies a named remote is in the call under
@@ -55,7 +55,7 @@ func TestRemoteInvitesNodesIntoItsCall(t *testing.T) {
 	if joined.CallID != started.CallID || !slices.Equal(joined.NodeIDs, []string{"A", "B"}) {
 		t.Fatalf("joined = %+v, started in %s", joined, started.CallID)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	calls := rig.engine.Calls()
 	if len(calls) != 1 || calls[0].CallID != started.CallID || !slices.Equal(calls[0].NodeIDs, []string{"A", "B"}) || !slices.Equal(calls[0].RemoteIDs, []string{"app"}) || calls[0].RemainingSeconds <= 0 || calls[0].Ringing {

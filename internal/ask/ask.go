@@ -19,7 +19,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/focus"
-	"gocalis/internal/node"
 	"gocalis/internal/session"
 )
 
@@ -62,9 +61,12 @@ type Config struct {
 	Continuation *session.Session
 	Preroll      []float32
 
-	// Turn, when set, is the node already taken for the ask, which then does not
-	// wait for it. The caller releases it.
-	Turn *brain.Turn
+	// Conversation, when set, is the one the ask is part of, with the node it has
+	// taken already. The caller leads it, and goes on with it after the ask.
+	Conversation *brain.Conversation
+	// ConversationID, without one, names the one to go on with. An ask that has
+	// neither begins one of its own.
+	ConversationID string
 
 	// Answered, with Continuation, tells from the transcript whether a command
 	// was said at all. The stop chime then waits for the transcript, and is not
@@ -107,6 +109,10 @@ type Result struct {
 
 	// InCall tells that the ask ran inside the intercom call the node is in.
 	InCall bool
+
+	// ConversationID is that of the conversation it was part of, "" when the ask
+	// did not get as far.
+	ConversationID string
 }
 
 // Engine runs ask sessions against the central brain.
@@ -127,6 +133,18 @@ func NewEngine(b *brain.Brain, asr ai.Transcriber, speakerID ai.SpeakerIdentifie
 	}
 }
 
+// Failed is the result of an ask that did not get its node, for why.
+func Failed(cfg Config, why error) Result {
+	status := "error"
+	switch {
+	case errors.Is(why, audionode.ErrUnanswered):
+		status = "unanswered"
+	case errors.Is(why, focus.ErrStopped):
+		status = "stopped"
+	}
+	return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: why.Error()}
+}
+
 // Run executes the ask flow for the given configuration.
 func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	startedAt := time.Now()
@@ -142,33 +160,43 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	if err := cfg.Validate(); err != nil {
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: "error", ErrorMessage: err.Error()}
 	}
+	var line brain.CallLine
 	if cfg.InCall {
-		if line := e.Brain.CallLine(cfg.NodeID); line != nil {
-			return e.runInCall(ctx, cfg, line)
-		}
+		line = e.Brain.CallLine(cfg.NodeID)
 	}
-	turn := cfg.Turn
-	if turn == nil {
+	talk := cfg.Conversation
+	if talk == nil {
 		var err error
-		turn, err = e.Brain.Acquire(ctx, cfg.NodeID, focus.Claim{Use: focus.Asked, Priority: cfg.Priority})
-		if err != nil {
-			status := "error"
-			switch {
-			case errors.Is(err, audionode.ErrUnanswered):
-				status = "unanswered"
-			case errors.Is(err, focus.ErrStopped):
-				status = "stopped"
-			}
-			return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: err.Error()}
+		if talk, err = e.Brain.Ask(ctx, cfg.NodeID, cfg.ConversationID, cfg.Priority, line != nil); err != nil {
+			return Failed(cfg, err)
 		}
-		defer turn.Release()
+		defer func() {
+			switch result.Status {
+			case "success", "silence_timeout", "verification_failed":
+				talk.Close()
+			default:
+				talk.End()
+			}
+		}()
 	}
+	defer func() { result.ConversationID = talk.ID }()
+	if line != nil {
+		return e.runInCall(ctx, cfg, line, talk)
+	}
+	if talk.Turn() == nil {
+		// It was in a call that the node has left since.
+		if err := talk.Take(ctx, cfg.Priority); err != nil {
+			return Failed(cfg, err)
+		}
+	}
+	turn := talk.Turn()
 	// Run the whole flow on the turn's context: an intercom call that takes the
 	// node over cancels it, ending the ask cleanly with a clear reason instead of
 	// letting it listen to (or answer) the people talking on the intercom. So
 	// does whoever answered the node hanging up, and a stop.
 	requestCtx := ctx
-	ctx = turn.Context()
+	ctx, cancel := talk.Context(ctx)
+	defer cancel()
 	defer func() {
 		// Stopped, it does not hand over a command, even one it already has.
 		if result.Status == "success" && !turn.Stopped() {
@@ -197,9 +225,6 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			log.Printf("[Ask:%s] diagnostics status=%s total=%s stages=%v", cfg.NodeID, result.Status, time.Since(startedAt), timings)
 		}()
 	}
-	defer handle.Node.SetState(node.StateIdle)
-	handle.Node.SetState(node.StateProcessing)
-
 	var sess *session.Session
 	if cfg.Continuation != nil {
 		sess = cfg.Continuation
@@ -263,7 +288,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 						defer close(bargeDone)
 						select {
 						case <-bargeCh:
-							handle.Node.SetState(node.StateListening)
+							talk.Listens()
 							cancelPrompt()
 						case <-promptCtx.Done():
 						}
@@ -272,11 +297,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 					close(bargeDone)
 				}
 
-				// Drive the state machine explicitly: idle -> speaking. The prompt
-				// (with the appended start chime) is played state-neutrally so it
-				// does not emit its own PROCESSING/SPEAKING/IDLE churn — the flow
-				// transitions straight to LISTENING next.
-				handle.Node.SetState(node.StateSpeaking)
+				talk.Speaks()
 				playbackAt := time.Now()
 				heard, said := e.Brain.SayingFrom(source, cfg.TTSText)
 				err := turn.PlayStream(promptCtx, heard)
@@ -302,7 +323,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		// re-capture our own audio as speech.
 		if !barged && !continuing {
 			if !startChimeSpoken {
-				handle.Node.SetState(node.StateSpeaking)
+				talk.Speaks()
 				e.playChime(ctx, turn, chimeStart)
 			}
 			if cfg.CaptureDelaySeconds > 0 {
@@ -321,7 +342,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			}
 			sess.StartCapture()
 		}
-		handle.Node.SetState(node.StateListening)
+		talk.Listens()
 
 		timings["capture_open_offset"] = time.Since(startedAt)
 		captureAt := time.Now()
@@ -347,7 +368,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		e.playChime(ctx, turn, chimeStop)
 	}
 	sess.ToProcessing()
-	handle.Node.SetState(node.StateProcessing)
+	talk.Thinks()
 
 	if len(captured) == 0 {
 		return Result{
@@ -402,8 +423,6 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		if !scoreOk {
 			log.Printf("[Ask:%s] Low confidence or short audio (duration: %.2fs, min: %.2fs). Initiating voice challenge.\n", cfg.NodeID, audioDuration, minDur)
 
-			handle.Node.SetState(node.StateChallenging)
-
 			if len(e.SpeakerCfg.ChallengePrompts) == 0 {
 				return Result{
 					ContextID:    cfg.ContextID,
@@ -431,7 +450,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 				}
 			}
 
-			handle.Node.SetState(node.StateSpeaking)
+			talk.Speaks()
 			said := e.Brain.Saying(challengeText)
 			err = turn.Play(ctx, challengeSamples, challengeSampleRate)
 			said()
@@ -460,7 +479,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 				reset.ResetCapture()
 			}
 			sess.StartCapture()
-			handle.Node.SetState(node.StateListening)
+			talk.Listens()
 
 			waitForEndpoint(ctx, sess, timeout, postSpeechSilence)
 
@@ -470,11 +489,11 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			}
 			e.playChime(ctx, turn, chimeStop)
 			sess.ToProcessing()
-			handle.Node.SetState(node.StateProcessing)
+			talk.Thinks()
 
 			if len(secondaryCaptured) == 0 {
 				log.Printf("[Ask:%s] No speech captured during challenge loop.\n", cfg.NodeID)
-				e.playFailPrompt(ctx, turn, cfg.Priority)
+				e.playFailPrompt(ctx, talk, turn, cfg.Priority)
 				return Result{
 					ContextID: cfg.ContextID,
 					NodeID:    cfg.NodeID,
@@ -485,7 +504,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 			matchedSpkSec, err := e.SpeakerID.IdentifySamples(secondaryCaptured, 16000)
 			if err != nil || matchedSpkSec == "" {
 				log.Printf("[Ask:%s] Challenge verification failed. Matched: %q, Err: %v\n", cfg.NodeID, matchedSpkSec, err)
-				e.playFailPrompt(ctx, turn, cfg.Priority)
+				e.playFailPrompt(ctx, talk, turn, cfg.Priority)
 				return Result{
 					ContextID: cfg.ContextID,
 					NodeID:    cfg.NodeID,
@@ -566,8 +585,7 @@ func (e *Engine) transcribe(ctx context.Context, cfg Config, handle *brain.NodeH
 }
 
 // runInCall is the ask flow for a node that is in an intercom call. The call
-// keeps the node (its state stays INTERCOM and its speaker keeps playing the
-// call's mix), so the ask goes through the node's line into the call: the node
+// keeps the node (its speaker keeps playing the call's mix), so the ask goes through the node's line into the call: the node
 // is set aside from the conversation, hears the prompt and the chimes alone, and
 // is put back as soon as it has been listened to. The others never hear the
 // question, and whatever they say meanwhile reaches neither the node's speaker
@@ -575,7 +593,7 @@ func (e *Engine) transcribe(ctx context.Context, cfg Config, handle *brain.NodeH
 //
 // There is no barge-in and no voice challenge in a call: a speaker that cannot
 // be verified on what it said fails the ask.
-func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine) Result {
+func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine, talk *brain.Conversation) Result {
 	result := func(status, message string) Result {
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: message, InCall: true}
 	}
@@ -602,7 +620,7 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	}
 
 	if cfg.Continuation != nil {
-		return e.continueInCall(ctx, request, cfg, handle, line, hold, failed)
+		return e.continueInCall(ctx, request, cfg, handle, line, talk, hold, failed)
 	}
 
 	sess, closeSession := e.openSession(cfg)
@@ -611,7 +629,7 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 	// An utterance in hand (cfg.Captured) is what the turn heard: there is
 	// nothing to prompt or listen for, only its end to announce to the node.
 	if len(cfg.Captured) > 0 {
-		return e.endInCall(request, cfg, handle, line, hold, sess, cfg.Captured, failed)
+		return e.endInCall(request, cfg, handle, line, talk, hold, sess, cfg.Captured, failed)
 	}
 
 	// The prompt, then the "listening" chime, as one clip.
@@ -625,6 +643,7 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 			cue, rate = append(prompt, renderChimeAt(chimeStart, promptRate)...), promptRate
 		}
 	}
+	talk.Speaks()
 	said := e.Brain.Saying(cfg.TTSText)
 	err = hold.Play(cue, rate)
 	said()
@@ -643,21 +662,23 @@ func (e *Engine) runInCall(ctx context.Context, cfg Config, line brain.CallLine)
 
 	sess.ToListening()
 	sess.StartCapture()
+	talk.Listens()
 	timeout, postSpeechSilence := listenWindow(cfg, handle)
 	waitForEndpoint(ctx, sess, timeout, postSpeechSilence)
 	captured := sess.StopCapture()
 	if ctx.Err() != nil {
 		return failed(ctx.Err())
 	}
-	return e.endInCall(request, cfg, handle, line, hold, sess, captured, failed)
+	return e.endInCall(request, cfg, handle, line, talk, hold, sess, captured, failed)
 }
 
 // continueInCall is runInCall for a command said in one breath with the wake
 // word: the node is set aside and the ask listens on in cfg.Continuation, with
 // no prompt, chime or delay, until the speaker pauses.
-func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle *brain.NodeHandle, line brain.CallLine, hold brain.CallHold, failed func(error) Result) Result {
+func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle *brain.NodeHandle, line brain.CallLine, talk *brain.Conversation, hold brain.CallHold, failed func(error) Result) Result {
 	sess := cfg.Continuation
 	sess.ToListening()
+	talk.Listens()
 	timeout, postSpeechSilence := listenWindow(cfg, handle)
 	waitForEndpoint(ctx, sess, timeout, postSpeechSilence)
 	captured := sess.StopCapture()
@@ -667,14 +688,14 @@ func (e *Engine) continueInCall(ctx, request context.Context, cfg Config, handle
 	if ctx.Err() != nil {
 		return failed(ctx.Err())
 	}
-	return e.endInCall(request, cfg, handle, line, hold, sess, captured, failed)
+	return e.endInCall(request, cfg, handle, line, talk, hold, sess, captured, failed)
 }
 
 // endInCall closes an in-call ask's listening: the "stop" chime, the node back
 // in its call, and what it said worked out. A chime that has to wait for the
 // transcript (Config.Answered) does not keep the node out of its call: it sets
 // the node aside once more, for as long as it plays.
-func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHandle, line brain.CallLine, hold brain.CallHold, sess *session.Session, captured []float32, failed func(error) Result) Result {
+func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHandle, line brain.CallLine, talk *brain.Conversation, hold brain.CallHold, sess *session.Session, captured []float32, failed func(error) Result) Result {
 	result := func(status, message string) Result {
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: message, InCall: true}
 	}
@@ -687,6 +708,7 @@ func (e *Engine) endInCall(ctx context.Context, cfg Config, handle *brain.NodeHa
 	// The node goes back to its call while what it said is worked out.
 	hold.Release()
 	sess.ToProcessing()
+	talk.Thinks()
 
 	if len(captured) == 0 {
 		return result("silence_timeout", "")
@@ -760,12 +782,12 @@ func (e *Engine) playChime(parent context.Context, turn *brain.Turn, kind chimeK
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	if err := turn.Play(ctx, chimePCM(kind), chimeSampleRate); err != nil && !errors.Is(err, context.Canceled) {
-		log.Printf("[Ask:%s] chime playback error: %v", turn.Handle.Node.NodeID, err)
+		log.Printf("[Ask:%s] chime playback error: %v", turn.Handle.ID, err)
 	}
 }
 
 // playFailPrompt plays the challenge failed TTS prompt on the node.
-func (e *Engine) playFailPrompt(ctx context.Context, turn *brain.Turn, priority int) {
+func (e *Engine) playFailPrompt(ctx context.Context, talk *brain.Conversation, turn *brain.Turn, priority int) {
 	prompt := e.SpeakerCfg.ChallengeFailedPrompt
 	if prompt == "" {
 		prompt = "Acceso denegado."
@@ -774,10 +796,7 @@ func (e *Engine) playFailPrompt(ctx context.Context, turn *brain.Turn, priority 
 	if err != nil || len(samples) == 0 {
 		return
 	}
-	handle := turn.Handle
-	if handle != nil {
-		handle.Node.SetState(node.StateSpeaking)
-	}
+	talk.Speaks()
 	defer e.Brain.Saying(prompt)()
 	_ = turn.Play(ctx, samples, sampleRate)
 }

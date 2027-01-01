@@ -16,7 +16,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/focus"
-	"gocalis/internal/node"
 )
 
 // eventCollector records intercom lifecycle events for assertions.
@@ -51,7 +50,7 @@ type testRig struct {
 	engine *Engine
 	events *eventCollector
 	stubs  map[string]*audionode.Stub
-	nodes  map[string]*node.PhysicalNode
+	nodes  map[string]*brain.NodeHandle
 }
 
 func newTestRig(t *testing.T, cfg config.IntercomConfig) *testRig {
@@ -60,13 +59,12 @@ func newTestRig(t *testing.T, cfg config.IntercomConfig) *testRig {
 		brain:  brain.New(nil),
 		events: &eventCollector{},
 		stubs:  map[string]*audionode.Stub{},
-		nodes:  map[string]*node.PhysicalNode{},
+		nodes:  map[string]*brain.NodeHandle{},
 	}
 	for _, id := range []string{"A", "B", "C"} {
 		rig.stubs[id] = &audionode.Stub{}
-		rig.nodes[id] = node.NewPhysicalNode(id, "local")
-		t.Cleanup(rig.nodes[id].Close)
-		rig.brain.RegisterNode(id, &brain.NodeHandle{Node: rig.nodes[id], Audio: rig.stubs[id], Config: config.NodeConfig{NodeID: id, Type: "local"}})
+		rig.nodes[id] = &brain.NodeHandle{Audio: rig.stubs[id], Config: config.NodeConfig{NodeID: id, Type: "local"}}
+		rig.brain.RegisterNode(id, rig.nodes[id])
 	}
 	rig.engine = NewEngine(rig.brain, cfg, rig.events.emit, nil) // nil AEC: verbatim bridge
 	rig.engine.joinChime, rig.engine.leaveChime = nil, nil
@@ -74,16 +72,16 @@ func newTestRig(t *testing.T, cfg config.IntercomConfig) *testRig {
 	return rig
 }
 
-func (rig *testRig) waitForState(t *testing.T, id string, want node.NodeState) {
+func (rig *testRig) waitForState(t *testing.T, id string, want brain.Activity) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if rig.nodes[id].GetState() == want {
+		if rig.nodes[id].Activity() == want {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("node %s did not reach state %s (still %s)", id, want, rig.nodes[id].GetState())
+	t.Fatalf("node %s did not reach state %s (still %s)", id, want, rig.nodes[id].Activity())
 }
 
 func (rig *testRig) waitForEvent(t *testing.T, name, participant string) Event {
@@ -163,8 +161,8 @@ func TestIntercomBridgesMicToPeer(t *testing.T) {
 	}
 
 	// Once both nodes are INTERCOM the taps are installed and streaming.
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	micA := []float32{0.1, -0.2, 0.3, -0.4, 0.5}
 	rig.brain.ForwardRawAudio("A", micA)
@@ -185,8 +183,8 @@ func TestIntercomBridgesMicToPeer(t *testing.T) {
 	}
 
 	// Both nodes return to IDLE after the call.
-	rig.waitForState(t, "A", node.StateIdle)
-	rig.waitForState(t, "B", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
+	rig.waitForState(t, "B", brain.Idle)
 }
 
 // TestIntercomRejectsSpeak verifies a speak/play on a participating node fails
@@ -198,7 +196,7 @@ func TestIntercomRejectsSpeak(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 250 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 
 	err := rig.brain.PlaySamples(context.Background(), "A", []int16{1, 2, 3}, 16000, 0, brain.CallReject)
 	if !errors.Is(err, focus.ErrIntercomActive) {
@@ -241,7 +239,7 @@ func TestIntercomPreemptsTurn(t *testing.T) {
 	if !turn.Preempted() {
 		t.Fatal("turn not marked preempted")
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 	rig.waitForEvent(t, "intercom_ended", "")
 }
 
@@ -259,9 +257,9 @@ func TestIntercomRemoteAndNode(t *testing.T) {
 	if !slices.Equal(started.NodeIDs, []string{"A"}) || !slices.Equal(started.RemoteIDs, []string{remote.ID}) {
 		t.Fatalf("unexpected started event: %+v", started)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	if rig.nodes["B"].GetState() != node.StateIdle {
-		t.Fatalf("node B was drawn into the call: %s", rig.nodes["B"].GetState())
+	rig.waitForState(t, "A", brain.OnCall)
+	if rig.nodes["B"].Activity() != brain.Idle {
+		t.Fatalf("node B was drawn into the call: %s", rig.nodes["B"].Activity())
 	}
 
 	// The node's microphone reaches the page.
@@ -298,7 +296,7 @@ func TestIntercomRemoteAndNode(t *testing.T) {
 	if !contains(rig.played("A"), voice[:320]) {
 		t.Fatal("node A did not play the page's voice")
 	}
-	rig.waitForState(t, "A", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
 	if err := rig.brain.PlaySamples(context.Background(), "A", []int16{1}, 16000, 0, brain.CallReject); err != nil {
 		t.Fatalf("PlaySamples after the call: %v", err)
 	}
@@ -313,7 +311,7 @@ func TestIntercomRemotePlaysNodeItself(t *testing.T) {
 	if err := rig.engine.ConnectRemote(viewer, "A", true, 0); err != nil {
 		t.Fatalf("ConnectRemote failed: %v", err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 
 	// A second page joins the same call instead of being refused.
 	other := rig.engine.NewRemote(nil)
@@ -348,7 +346,7 @@ func TestIntercomRemotePlaysNodeItself(t *testing.T) {
 	if _, ok := rig.events.find("intercom_ended", ""); ok {
 		t.Fatal("the call ended although two participants remain")
 	}
-	if rig.nodes["A"].GetState() != node.StateIntercom {
+	if rig.nodes["A"].Activity() != brain.OnCall {
 		t.Fatal("node A dropped out of the call")
 	}
 
@@ -366,7 +364,7 @@ func TestIntercomNodeJoinsAndLeaves(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	// Naming a node of the running call brings the other ones into it.
 	if err := rig.engine.Connect([]string{"B", "C"}, CallOptions{}); err != nil {
@@ -376,7 +374,7 @@ func TestIntercomNodeJoinsAndLeaves(t *testing.T) {
 	if !slices.Equal(joined.NodeIDs, []string{"A", "B", "C"}) {
 		t.Fatalf("unexpected joined event: %+v", joined)
 	}
-	rig.waitForState(t, "C", node.StateIntercom)
+	rig.waitForState(t, "C", brain.OnCall)
 	if err := rig.engine.Connect([]string{"A", "C"}, CallOptions{}); err == nil {
 		t.Fatal("expected an error connecting nodes that already share the call")
 	}
@@ -393,14 +391,14 @@ func TestIntercomNodeJoinsAndLeaves(t *testing.T) {
 		t.Fatalf("unexpected left event: %+v", left)
 	}
 	// C is free again and played what A said while it was in the call.
-	rig.waitForState(t, "C", node.StateIdle)
+	rig.waitForState(t, "C", brain.Idle)
 	if err := rig.brain.PlaySamples(context.Background(), "C", []int16{1}, 16000, 0, brain.CallReject); err != nil {
 		t.Fatalf("PlaySamples on the node that left: %v", err)
 	}
 	if !contains(rig.played("C"), audio.FloatToPCM16(micA)) {
 		t.Fatal("node C did not hear A while it was in the call")
 	}
-	if rig.nodes["A"].GetState() != node.StateIntercom || rig.nodes["B"].GetState() != node.StateIntercom {
+	if rig.nodes["A"].Activity() != brain.OnCall || rig.nodes["B"].Activity() != brain.OnCall {
 		t.Fatal("the call did not go on for A and B")
 	}
 
@@ -418,7 +416,7 @@ func TestIntercomJoinPushesDeadlineBack(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 200 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 	if err := rig.engine.Connect([]string{"A", "C"}, CallOptions{Duration: 700 * time.Millisecond}); err != nil {
 		t.Fatalf("joining Connect failed: %v", err)
 	}
@@ -442,7 +440,7 @@ func TestIntercomChimes(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 	time.Sleep(100 * time.Millisecond) // the start chime plays out
 
 	page := rig.engine.NewRemote(nil)
@@ -457,7 +455,7 @@ func TestIntercomChimes(t *testing.T) {
 	if got := readRemote(t, page, func(got []int16) bool { return contains(got, leave) }); !contains(got, leave) {
 		t.Fatal("the page did not hear a node leave")
 	}
-	rig.waitForState(t, "B", node.StateIdle)
+	rig.waitForState(t, "B", brain.Idle)
 	// B heard the call start, the page join, and its own leave.
 	b := rig.played("B")
 	if i := slices.Index(b, join[0]); i < 0 || !contains(b[i+len(join):], join) {
@@ -481,7 +479,7 @@ func TestIntercomPlaysInCall(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 	page := rig.engine.NewRemote(nil)
 	if err := rig.engine.ConnectRemote(page, "A", false, 0); err != nil {
 		t.Fatalf("ConnectRemote failed: %v", err)
@@ -526,8 +524,8 @@ func TestIntercomHoldSetsNodeAside(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 	say := func(id string, level float32) int16 {
 		rig.brain.ForwardRawAudio(id, []float32{level, level, level})
 		time.Sleep(80 * time.Millisecond)
@@ -616,8 +614,8 @@ func TestIntercomAskInCall(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	// mic stands in for A's capture path: a node in a call sends its microphone
 	// to the call and, while an ask listens to it, to that ask.
@@ -656,8 +654,8 @@ func TestIntercomAskInCall(t *testing.T) {
 	back := mic(0.7, false)
 	time.Sleep(80 * time.Millisecond)
 
-	if rig.nodes["A"].GetState() != node.StateIntercom {
-		t.Fatalf("the ask took node A out of the call: %s", rig.nodes["A"].GetState())
+	if rig.nodes["A"].Activity() != brain.OnCall {
+		t.Fatalf("the ask took node A out of the call: %s", rig.nodes["A"].Activity())
 	}
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
@@ -688,7 +686,7 @@ func TestIntercomStopImmediatelyAfterStart(t *testing.T) {
 	if ended.Reason != "stopped" || ended.Status != "success" {
 		t.Fatalf("expected stopped/success, got %q/%q", ended.Reason, ended.Status)
 	}
-	rig.waitForState(t, "A", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
 	if err := rig.brain.PlaySamples(context.Background(), "A", []int16{1}, 16000, 0, brain.CallReject); err != nil {
 		t.Fatalf("PlaySamples after the call: %v", err)
 	}
@@ -741,9 +739,7 @@ func (*failingNode) PlayStream(context.Context, audionode.PCM16Source) error {
 // leaves a single participant.
 func TestIntercomDropsFailingNode(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 30})
-	broken := node.NewPhysicalNode("X", "local")
-	t.Cleanup(broken.Close)
-	rig.brain.RegisterNode("X", &brain.NodeHandle{Node: broken, Audio: &failingNode{}, Config: config.NodeConfig{NodeID: "X", Type: "local"}})
+	rig.brain.RegisterNode("X", &brain.NodeHandle{Audio: &failingNode{}, Config: config.NodeConfig{NodeID: "X", Type: "local"}})
 
 	if err := rig.engine.Connect([]string{"A", "B", "X"}, CallOptions{}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
@@ -752,10 +748,10 @@ func TestIntercomDropsFailingNode(t *testing.T) {
 	if left.Status != "error" || left.Message == "" || !slices.Equal(left.NodeIDs, []string{"A", "B"}) {
 		t.Fatalf("unexpected left event: %+v", left)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
-	rig.waitForState(t, "A", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
 
 	rig.events = &eventCollector{}
 	rig.engine.emit = rig.events.emit
@@ -797,7 +793,7 @@ func TestIntercomAECDisabledBypasses(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 250 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	micA := []float32{0.25, -0.25, 0.5}
 	rig.brain.ForwardRawAudio("A", micA)
@@ -828,7 +824,7 @@ func TestIntercomAECEnabledEngaged(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{Duration: 250 * time.Millisecond}); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 
 	rig.brain.ForwardRawAudio("A", []float32{0.4, 0.4, 0.4})
 	rig.waitForEvent(t, "intercom_ended", "")
@@ -851,7 +847,7 @@ func TestIntercomThreeNodeMixMinus(t *testing.T) {
 		t.Fatalf("Connect failed: %v", err)
 	}
 	for _, id := range []string{"A", "B", "C"} {
-		rig.waitForState(t, id, node.StateIntercom)
+		rig.waitForState(t, id, brain.OnCall)
 	}
 
 	micA := []float32{0.2, -0.3, 0.4, -0.5, 0.6}

@@ -11,7 +11,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // demandStub is a node connected on demand (an rtc_stream node with autowake:
@@ -40,12 +39,11 @@ func (d *demandStub) held() int {
 	return d.holds
 }
 
-func addDemandNode(t *testing.T, rig *testRig, id string, d *demandStub) *node.PhysicalNode {
+func addDemandNode(t *testing.T, rig *testRig, id string, d *demandStub) *brain.NodeHandle {
 	t.Helper()
-	p := node.NewPhysicalNode(id, "rtc_stream")
-	t.Cleanup(p.Close)
+	p := &brain.NodeHandle{Audio: d, Config: config.NodeConfig{NodeID: id, Type: "rtc_stream"}}
 	rig.nodes[id] = p
-	rig.brain.RegisterNode(id, &brain.NodeHandle{Node: p, Audio: d, Config: config.NodeConfig{NodeID: id, Type: "rtc_stream"}})
+	rig.brain.RegisterNode(id, p)
 	return p
 }
 
@@ -59,7 +57,7 @@ func TestIntercomHoldsAnOnDemandNodeForTheWholeCall(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "door"}, CallOptions{Duration: 600 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "door", node.StateIntercom)
+	rig.waitForState(t, "door", brain.OnCall)
 	for i := 0; i < 4; i++ {
 		if door.held() != 1 {
 			t.Fatalf("door held %d times during the call, want 1", door.held())

@@ -18,8 +18,11 @@ const maxWaiting = 32
 type Claim struct {
 	Use Use
 	// Priority orders what waits: the highest goes first, and of those the one
-	// that came first. A Call goes before all others, then a Woken; a Tone after.
+	// that came first. A Call goes before all others, then a Woken, then a
+	// Replying; a Tone after.
 	Priority int
+	// Tag is whatever the claimant wants to be known by (Holder).
+	Tag any
 }
 
 // Focus is who uses one node. It holds its lock only to decide, and calls
@@ -31,10 +34,17 @@ type Focus struct {
 	held     []*Grant
 	waiting  []*claim
 	expected map[*Expected]bool
+	changes  chan struct{}
 }
 
 // New is the focus of a node nobody uses.
-func New() *Focus { return &Focus{expected: make(map[*Expected]bool)} }
+func New() *Focus {
+	return &Focus{expected: make(map[*Expected]bool), changes: make(chan struct{}, 1)}
+}
+
+// Changes gives something after the uses have changed: once for several changes
+// that came together.
+func (f *Focus) Changes() <-chan struct{} { return f.changes }
 
 type claim struct {
 	Claim
@@ -54,6 +64,7 @@ type Grant struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
 	use     Use // changes with SetUse
+	tag     any
 	effect  Kind
 	effects chan Kind
 }
@@ -104,7 +115,7 @@ func (f *Focus) Request(ctx context.Context, c Claim) (*Grant, error) {
 	case f.closed:
 		f.mu.Unlock()
 		return nil, ErrClosed
-	case len(f.waiting) >= maxWaiting && !c.Use.first():
+	case len(f.waiting) >= maxWaiting && c.Use.rank() == 0:
 		f.mu.Unlock()
 		return nil, errors.New("too much waits for the node already")
 	}
@@ -138,13 +149,7 @@ func (f *Focus) Request(ctx context.Context, c Claim) (*Grant, error) {
 
 // before is the order in which claims are let in.
 func before(a, b *claim) int {
-	rank := func(c *claim) int {
-		if c.Use.first() {
-			return -int(c.Use)
-		}
-		return 0
-	}
-	return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(b.Priority, a.Priority), cmp.Compare(a.seq, b.seq))
+	return cmp.Or(cmp.Compare(b.Use.rank(), a.Use.rank()), cmp.Compare(b.Priority, a.Priority), cmp.Compare(a.seq, b.seq))
 }
 
 // settle carries out the rules after any change: it ends what has to go, refuses
@@ -162,10 +167,7 @@ func (f *Focus) settle() {
 			switch lets, why := f.lets(w); lets {
 			case in:
 				f.drop(w)
-				ctx, cancel := context.WithCancelCause(w.ctx)
-				g := &Grant{f: f, ctx: ctx, cancel: cancel, use: w.Use, effects: make(chan Kind, 1)}
-				f.held = append(f.held, g)
-				w.result <- result{grant: g}
+				w.result <- result{grant: f.grant(w)}
 				changed = true
 			case refuse:
 				f.drop(w)
@@ -180,6 +182,32 @@ func (f *Focus) settle() {
 	for _, g := range f.held {
 		g.tell(f.effect(g))
 	}
+	select {
+	case f.changes <- struct{}{}:
+	default:
+	}
+}
+
+// grant lets the claim in. f.mu is held.
+func (f *Focus) grant(w *claim) *Grant {
+	ctx, cancel := context.WithCancelCause(w.ctx)
+	g := &Grant{f: f, ctx: ctx, cancel: cancel, use: w.Use, tag: w.Tag, effects: make(chan Kind, 1)}
+	f.held = append(f.held, g)
+	return g
+}
+
+// Try is Request for a claim that is let in now or not at all: nil then, and
+// nothing was ended for it.
+func (f *Focus) Try(ctx context.Context, c Claim) *Grant {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := &claim{Claim: c, ctx: ctx}
+	if verdict, _ := f.lets(w); f.closed || ctx.Err() != nil || verdict != in {
+		return nil
+	}
+	g := f.grant(w)
+	f.settle()
+	return g
 }
 
 // lets is what becomes of the claim now: what holds the node decides, and what
@@ -201,7 +229,7 @@ func (f *Focus) lets(w *claim) (entry, error) {
 		if other == w {
 			break
 		}
-		if other.Use.first() {
+		if other.Use.rank() > 0 {
 			consider(other.Use)
 		}
 	}
@@ -245,17 +273,43 @@ func (g *Grant) tell(k Kind) {
 	g.effects <- k
 }
 
-// Uses tells what the node is used for now.
-func (f *Focus) Uses() []Use {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var all []Use
-	for _, g := range f.held {
-		if g.ctx.Err() == nil {
-			all = append(all, g.use)
+// Set is several uses.
+type Set uint32
+
+// Has tells whether any of the uses is in the set.
+func (s Set) Has(any ...Use) bool {
+	for _, u := range any {
+		if s&(1<<u) != 0 {
+			return true
 		}
 	}
-	return all
+	return false
+}
+
+// Uses tells what the node is used for now.
+func (f *Focus) Uses() Set {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var s Set
+	for _, g := range f.held {
+		if g.ctx.Err() == nil {
+			s |= 1 << g.use
+		}
+	}
+	return s
+}
+
+// Holder is the tag of the claim that has the node for the use, nil when nobody
+// has, or has no tag.
+func (f *Focus) Holder(u Use) any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, g := range f.held {
+		if g.use == u && g.ctx.Err() == nil {
+			return g.tag
+		}
+	}
+	return nil
 }
 
 // Waiting is how many claims wait.

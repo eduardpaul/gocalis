@@ -11,7 +11,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 	"gocalis/internal/webrtc"
 )
@@ -91,22 +90,21 @@ func TestRecognizerHearsTheWakeWordInACall(t *testing.T) {
 	hear("idle", false)
 
 	// In an intercom call with a room.
-	roomNode := node.NewPhysicalNode("room", "local")
-	defer roomNode.Close()
-	b.RegisterNode("room", &brain.NodeHandle{Node: roomNode, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "room", Type: "local"}})
+	roomNode := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "room", Type: "local"}}
+	b.RegisterNode("room", roomNode)
 	engine := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 120}, func(intercom.Event) {}, nil)
 	defer engine.Shutdown()
 	if err := engine.Connect([]string{"camera", "room"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); b.GetNodeHandle("camera").Node.GetState() != node.StateIntercom; {
+	for deadline := time.Now().Add(10 * time.Second); b.GetNodeHandle("camera").Activity() != brain.OnCall; {
 		if time.Now().After(deadline) {
 			t.Fatal("the node did not go into the call")
 		}
 		h.play(make([]float32, 320))
 	}
 	hear("in the call", true)
-	if state := b.GetNodeHandle("camera").Node.GetState(); state != node.StateIntercom {
+	if state := b.GetNodeHandle("camera").Activity(); state != brain.OnCall {
 		t.Fatalf("after the wake the node is %s, not in its call", state)
 	}
 }

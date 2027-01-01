@@ -32,7 +32,7 @@ func TestAcquireOverSpeech(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantStopped(t, first, 0, 3*time.Second)
-	if h.Speaking() || h.StopSpeech() {
+	if h.Speaking() {
 		t.Fatal("the turn counts as speech")
 	}
 	if got := s.played(); !slices.Equal(got, []int16{1}) {

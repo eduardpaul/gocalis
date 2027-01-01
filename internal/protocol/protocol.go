@@ -51,6 +51,12 @@ type Request struct {
 	// on a node that is not in a call.
 	CallMode string `json:"call_mode,omitempty"`
 
+	// ConversationID has a tts or an ask be part of a conversation: the answer to
+	// what a "wake" or an "ask_completed" with that id brought. It then plays at
+	// once; a tts without it waits until no conversation is on. "conversation_end"
+	// ends the conversation: no answer is coming.
+	ConversationID string `json:"conversation_id,omitempty"`
+
 	// Ask-specific fields (used when action == "ask").
 	ContextID         string  `json:"context_id,omitempty"`
 	BargeIn           bool    `json:"barge_in,omitempty"`
@@ -107,13 +113,25 @@ type Request struct {
 
 // Response defines the structure of outgoing events and command responses.
 type Response struct {
-	Event     string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "state_changed", "node_ready", "node_gone", "settings_changed", "sound", "sound_state", "stop_completed", "error"
+	Event     string `json:"event"` // "tts_completed", "asr_completed", "speaker_id_completed", "wake", "speaker_identified", "node_ready", "node_gone", "node_state", "settings_changed", "sound", "sound_state", "stop_completed", "error"
 	NodeID    string `json:"node_id"`
 	ContextID string `json:"context_id,omitempty"` // the request's context_id (asr)
 
 	// Settings is the node's settings now, on "node_ready" (the node is up
-	// and takes commands) and "settings_changed" (the answer to "set").
+	// and takes commands), "settings_changed" (the answer to "set") and
+	// "node_state".
 	Settings *brain.NodeSettings `json:"settings,omitempty"`
+
+	// NodeActivity is what the node is doing now, on "node_state": raised at every
+	// change of it.
+	*brain.NodeActivity
+
+	// ConversationID names the conversation that a "wake" began, or that a tts or
+	// ask was part of. A tts or ask that is the answer carries it back.
+	ConversationID string `json:"conversation_id,omitempty"`
+
+	// Over is, on a "wake", what the node was sounding when the wake word was said.
+	Over *brain.Over `json:"over,omitempty"`
 
 	// StateKey names the retained state this event changed, for a transport
 	// that keeps such states for clients that come and go (MQTT's
@@ -128,7 +146,6 @@ type Response struct {
 	Keyword        string `json:"keyword,omitempty"`          // For Wake Word event
 	Message        string `json:"message,omitempty"`          // For error messages
 	AudioFile      string `json:"audio_file,omitempty"`       // For TTS output
-	State          string `json:"state,omitempty"`            // For NodeState updates ("RINGING": a turn waits for somebody to answer the node)
 
 	// Detector tells what heard the wake word of a "wake" or "wake_rejected"
 	// event: "spotter" (the keyword spotter) or "recognizer" (the speech

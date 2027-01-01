@@ -9,13 +9,14 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
+	"gocalis/internal/focus"
 	"gocalis/internal/session"
 )
 
 // fakeLine is a node's line into a call: it records what is played for the node
 // and whether the node is set aside.
 type fakeLine struct {
+	hangUp func() // the node goes out of its call
 	mu     sync.Mutex
 	held   bool
 	holds  int
@@ -66,19 +67,25 @@ func (h *fakeHold) Release() {
 	h.cancel()
 }
 
-func inCallRig(t *testing.T) (*Engine, *brain.Brain, *testASR, *audionode.Stub, *node.PhysicalNode, *fakeLine, context.CancelCauseFunc) {
+func inCallRig(t *testing.T) (*Engine, *brain.Brain, *testASR, *audionode.Stub, *brain.NodeHandle, *fakeLine, context.CancelCauseFunc) {
 	t.Helper()
 	b := brain.New(testTTS{})
 	asr := &testASR{}
-	p := node.NewPhysicalNode("test", "local")
-	t.Cleanup(p.Close)
 	stub := &audionode.Stub{}
-	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: stub})
+	p := &brain.NodeHandle{Audio: stub}
+	b.RegisterNode("test", p)
 	t.Cleanup(func() { b.UnregisterNode("test") })
-	p.SetState(node.StateIntercom)
+	call, err := b.Acquire(context.Background(), "test", focus.Claim{Use: focus.Call})
+	if err != nil {
+		t.Fatal(err)
+	}
 	seat, unseat := context.WithCancelCause(context.Background())
 	line := &fakeLine{seat: seat, played: make(chan struct{}, 8)}
 	b.EnterCall("test", "call", func([]float32) {}, line)
+	line.hangUp = func() {
+		b.LeaveCall("test")
+		call.Release()
+	}
 	return NewEngine(b, asr, nil, config.SpeakerIDConfig{}), b, asr, stub, p, line, unseat
 }
 
@@ -123,8 +130,8 @@ func TestAskInCallGoesThroughTheLine(t *testing.T) {
 	if len(stub.Played) != 0 {
 		t.Fatal("the ask played on the node directly, behind the call's back")
 	}
-	if p.GetState() != node.StateIntercom {
-		t.Fatalf("the ask changed the node's state to %s", p.GetState())
+	if p.Activity() != brain.OnCall {
+		t.Fatalf("the ask changed the node's state to %s", p.Activity())
 	}
 }
 
@@ -156,8 +163,8 @@ func TestCapturedInCallChimesTheNodeAlone(t *testing.T) {
 	if len(stub.Played) != 0 {
 		t.Fatal("the ask played on the node directly, behind the call's back")
 	}
-	if p.GetState() != node.StateIntercom {
-		t.Fatalf("the ask changed the node's state to %s", p.GetState())
+	if p.Activity() != brain.OnCall {
+		t.Fatalf("the ask changed the node's state to %s", p.Activity())
 	}
 	if n := e.Brain.Sessions().ActiveCount("test"); n != 0 {
 		t.Fatalf("%d sessions left on the node", n)
@@ -187,9 +194,8 @@ func TestAskInCallEndsWhenTheNodeLeaves(t *testing.T) {
 // TestAskInCallNeedsTheOption verifies an ask without the option still fails for
 // a node in a call, and that the option changes nothing for a node in none.
 func TestAskInCallNeedsTheOption(t *testing.T) {
-	e, b, _, stub, p, line, _ := inCallRig(t)
-	b.LeaveCall("test")
-	p.SetState(node.StateIdle)
+	e, _, _, stub, _, line, _ := inCallRig(t)
+	line.hangUp()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	result := e.Run(ctx, Config{NodeID: "test", VADTimeoutSeconds: 0.05, InCall: true})
@@ -230,8 +236,8 @@ func TestAskInCallContinuesACapture(t *testing.T) {
 	if n := b.Sessions().ActiveCount("test"); n != 0 {
 		t.Fatalf("%d sessions left on the node", n)
 	}
-	if p.GetState() != node.StateIntercom {
-		t.Fatalf("the ask changed the node's state to %s", p.GetState())
+	if p.Activity() != brain.OnCall {
+		t.Fatalf("the ask changed the node's state to %s", p.Activity())
 	}
 }
 

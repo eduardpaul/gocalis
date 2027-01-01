@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"time"
 
@@ -46,7 +45,7 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	var stopped []string
 	for _, h := range handles {
 		if h.Focus.Stop(stoppable, queued) {
-			stopped = append(stopped, h.Node.NodeID)
+			stopped = append(stopped, h.ID)
 		}
 	}
 	sort.Strings(stopped)
@@ -55,17 +54,14 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 
 // stoppable tells whether a use is one that Stop ends.
 func stoppable(u focus.Use) bool {
-	return u == focus.Announcement || u == focus.Clip || u == focus.Alert || u.Conversation()
+	return u == focus.Announcement || u == focus.Clip || u == focus.Alert || u == focus.Asked || u == focus.Woken || u == focus.Listening || u == focus.Replying
 }
 
-// StopSpeech stops a text that the node says, and nothing else.
-func (h *NodeHandle) StopSpeech() bool {
-	return h.Focus.Stop(func(u focus.Use) bool { return u == focus.Announcement }, false)
+// Speaking tells whether the node says a text that the wake word may cut: not a clip, a question or an
+// intercom call.
+func (h *NodeHandle) Speaking() bool {
+	return h.Focus.Uses().Has(focus.Announcement, focus.Replying)
 }
-
-// Speaking tells whether the node says a text: not a clip, the prompt of an ask or
-// an intercom call.
-func (h *NodeHandle) Speaking() bool { return slices.Contains(h.Focus.Uses(), focus.Announcement) }
 
 // say takes the node for c, a text or a clip, and runs play on it, which tells in
 // heard how much of it was. Stopped, at whatever point, it fails with a StoppedError.
@@ -76,6 +72,11 @@ func (b *Brain) say(ctx context.Context, handle *NodeHandle, c focus.Claim, play
 		defer turn.Release()
 		err = focus.Reason(turn.ctx, play(turn.ctx, &heard))
 	}
+	return stopped(err, heard)
+}
+
+// stopped is err, as a StoppedError if it is that something was stopped.
+func stopped(err error, heard time.Duration) error {
 	if errors.Is(err, focus.ErrStopped) {
 		return &StoppedError{Played: heard}
 	}

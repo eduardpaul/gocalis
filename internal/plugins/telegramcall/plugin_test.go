@@ -20,7 +20,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 	"gocalis/internal/plugin"
 	"gocalis/internal/protocol"
 	"gocalis/internal/runtime"
@@ -214,7 +213,7 @@ type rig struct {
 	t        *testing.T
 	brain    *brain.Brain
 	door     *audionode.Stub
-	doorNode *node.PhysicalNode
+	doorNode *brain.NodeHandle
 	engine   *intercom.Engine
 	ask      *ask.Engine
 	asr      *fixedASR
@@ -234,9 +233,9 @@ type rig struct {
 
 // Publish records the node's state changes.
 func (r *rig) Publish(ev protocol.Response) {
-	if ev.Event == "state_changed" && ev.NodeID == "telegram" {
+	if ev.Event == "node_state" && ev.NodeID == "telegram" {
 		r.mu.Lock()
-		r.states = append(r.states, ev.State)
+		r.states = append(r.states, ev.NodeActivity.String())
 		r.mu.Unlock()
 	}
 }
@@ -259,9 +258,8 @@ func newRig(t *testing.T) *rig {
 func newRigWith(t *testing.T, settings string) *rig {
 	t.Helper()
 	r := &rig{t: t, brain: brain.New(toneTTS{}), door: &audionode.Stub{}, asr: &fixedASR{}, telegram: newFakeTelegram(), stopped: make(chan struct{})}
-	r.doorNode = node.NewPhysicalNode("door", "local")
-	t.Cleanup(r.doorNode.Close)
-	r.brain.RegisterNode("door", &brain.NodeHandle{Node: r.doorNode, Audio: r.door, Config: config.NodeConfig{NodeID: "door", Type: "local"}})
+	r.doorNode = &brain.NodeHandle{Audio: r.door, Config: config.NodeConfig{NodeID: "door", Type: "local"}}
+	r.brain.RegisterNode("door", r.doorNode)
 	r.engine = intercom.NewEngine(r.brain, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(ev intercom.Event) {
 		r.mu.Lock()
 		r.intercom = append(r.intercom, ev)
@@ -408,8 +406,8 @@ func (r *rig) played() []int16 {
 	return out
 }
 
-func (r *rig) telegramState() node.NodeState {
-	return r.brain.GetNodeHandle("telegram").Node.GetState()
+func (r *rig) telegramState() brain.Activity {
+	return r.brain.GetNodeHandle("telegram").Activity()
 }
 
 func floats(pcm []int16) []float32 {
@@ -444,7 +442,7 @@ func TestSayingRingsTheGroupAndSpeaksToWhoeverComesIn(t *testing.T) {
 	if !r.telegram.did("started:Timbre") || !r.telegram.did("joined:payload") {
 		t.Fatalf("the voice chat was not started and joined: %v", r.telegram.log)
 	}
-	r.until("the node to be RINGING", func() bool { return r.was("RINGING") })
+	r.until("the node to be RINGING", func() bool { return r.was("call ringing") })
 	time.Sleep(100 * time.Millisecond)
 	if len(r.conn().got()) != 0 {
 		t.Fatal("spoke into a voice chat with nobody in it")
@@ -482,7 +480,7 @@ func TestSayingRingsTheGroupAndSpeaksToWhoeverComesIn(t *testing.T) {
 	if !r.telegram.did("left") || !r.telegram.did("ended") {
 		t.Fatalf("the voice chat was not left and closed: %v", r.telegram.log)
 	}
-	if r.plugin.Answered() || r.telegramState() != node.StateIdle {
+	if r.plugin.Answered() || r.telegramState() != brain.Idle {
 		t.Fatalf("after the call: answered=%v state=%s", r.plugin.Answered(), r.telegramState())
 	}
 }
@@ -502,7 +500,7 @@ func TestSayingFailsWhenNobodyComesIn(t *testing.T) {
 	if !r.telegram.did("left") || !r.telegram.did("ended") {
 		t.Fatalf("the voice chat was not left and closed: %v", r.telegram.log)
 	}
-	if r.telegramState() != node.StateIdle {
+	if r.telegramState() != brain.Idle {
 		t.Fatalf("state = %s", r.telegramState())
 	}
 }
@@ -517,7 +515,7 @@ func TestAskingHearsTheAnswerFromTheVoiceChat(t *testing.T) {
 	}()
 	r.event("call_ringing")
 	r.telegram.set(func() { r.telegram.others = []person{ana} })
-	r.until("the ask to listen", func() bool { return r.telegramState() == node.StateListening })
+	r.until("the ask to listen", func() bool { return r.telegramState() == brain.Hearing })
 	if tonePower(r.conn().got(), 660) < 2000 {
 		t.Fatal("the question was not put to the voice chat")
 	}
@@ -564,14 +562,14 @@ func TestAnIntercomCallStartsWhenSomebodyComesIn(t *testing.T) {
 	r.call("intercom_ringing")
 	r.event("call_ringing")
 	time.Sleep(150 * time.Millisecond)
-	if state := r.doorNode.GetState(); state != node.StateIdle {
+	if state := r.doorNode.Activity(); state != brain.Idle {
 		t.Fatalf("the door is %s while nobody has answered", state)
 	}
 
 	r.telegram.set(func() { r.telegram.others = []person{ana, luis} })
 	r.call("intercom_started")
-	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
-	r.until("the node to be in the call", func() bool { return r.telegramState() == node.StateIntercom })
+	r.until("the door to be in the call", func() bool { return r.doorNode.Activity() == brain.OnCall })
+	r.until("the node to be in the call", func() bool { return r.telegramState() == brain.OnCall })
 
 	// The door talks, and the two on Telegram talk at once.
 	conn := r.conn()
@@ -598,7 +596,7 @@ func TestAnIntercomCallStartsWhenSomebodyComesIn(t *testing.T) {
 	if ended := r.event("call_ended"); ended.Reason != "hung_up" || ended.Data["answered"] != true {
 		t.Fatalf("unexpected ended event: %+v", ended)
 	}
-	r.until("the door to be free", func() bool { return r.doorNode.GetState() == node.StateIdle })
+	r.until("the door to be free", func() bool { return r.doorNode.Activity() == brain.Idle })
 	heard := r.played()
 	if tonePower(heard, 1000) < 500 || tonePower(heard, 600) < 500 {
 		t.Fatalf("the door did not hear both people (%.0f and %.0f)", tonePower(heard, 1000), tonePower(heard, 600))
@@ -623,7 +621,7 @@ func TestAnIntercomCallNobodyAnswers(t *testing.T) {
 	if ended := r.event("call_ended"); ended.Reason != "unanswered" {
 		t.Fatalf("unexpected ended event: %+v", ended)
 	}
-	if len(r.door.Played) != 0 || r.doorNode.GetState() != node.StateIdle {
+	if len(r.door.Played) != 0 || r.doorNode.Activity() != brain.Idle {
 		t.Fatal("the door was used by a call nobody answered")
 	}
 }
@@ -639,7 +637,7 @@ func TestTheEndOfAnIntercomCallHangsUp(t *testing.T) {
 	if ringing := r.event("call_ringing"); ringing.Data["started_voice_chat"] != false {
 		t.Fatalf("unexpected ringing event: %+v", ringing)
 	}
-	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
+	r.until("the door to be in the call", func() bool { return r.doorNode.Activity() == brain.OnCall })
 
 	if !r.engine.Stop("door") {
 		t.Fatal("the door is in no call")
@@ -658,7 +656,7 @@ func TestClosingTheVoiceChatEndsTheCall(t *testing.T) {
 	if err := r.engine.Connect([]string{"door", "telegram"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
+	r.until("the door to be in the call", func() bool { return r.doorNode.Activity() == brain.OnCall })
 
 	r.telegram.set(func() { r.telegram.running = false })
 	if ended := r.event("call_ended"); ended.Reason != "closed" || ended.Status != "success" {
@@ -667,7 +665,7 @@ func TestClosingTheVoiceChatEndsTheCall(t *testing.T) {
 	if left := r.call("intercom_left"); left.ParticipantID != "telegram" || left.Reason != "hung_up" {
 		t.Fatalf("unexpected left event: %+v", left)
 	}
-	r.until("the door to be free", func() bool { return r.doorNode.GetState() == node.StateIdle })
+	r.until("the door to be free", func() bool { return r.doorNode.Activity() == brain.Idle })
 }
 
 // "hangup" takes gocalis out at whatever point it is.
@@ -738,7 +736,7 @@ func TestAFailedMediaConnectionJoinsAgain(t *testing.T) {
 		t.Fatalf("gocalis did not leave and join again: %v, %d connections", r.telegram.log, r.connections())
 	}
 	r.telegram.set(func() { r.telegram.others = []person{ana} })
-	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
+	r.until("the door to be in the call", func() bool { return r.doorNode.Activity() == brain.OnCall })
 	if _, ended := r.find("call_ended"); ended {
 		t.Fatal("the call ended")
 	}
@@ -755,7 +753,7 @@ func TestDroppedWhileRingingJoinsAgain(t *testing.T) {
 	r.telegram.set(func() { r.telegram.in = false })
 	r.until("gocalis to join again", func() bool { return r.telegram.joins() == 2 })
 	r.telegram.set(func() { r.telegram.others = []person{ana} })
-	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
+	r.until("the door to be in the call", func() bool { return r.doorNode.Activity() == brain.OnCall })
 	if _, ended := r.find("call_ended"); ended {
 		t.Fatal("the call ended")
 	}
@@ -774,7 +772,7 @@ func TestLostWhileRingingJoinsAgain(t *testing.T) {
 	close(r.conn().down)
 	r.until("gocalis to join again", func() bool { return r.telegram.joins() == 2 })
 	r.telegram.set(func() { r.telegram.others = []person{ana} })
-	r.until("the door to be in the call", func() bool { return r.doorNode.GetState() == node.StateIntercom })
+	r.until("the door to be in the call", func() bool { return r.doorNode.Activity() == brain.OnCall })
 }
 
 // Joining again is tried once: a second failure ends the call.

@@ -19,7 +19,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 	"gocalis/internal/plugin"
 	"gocalis/internal/taskgroup"
 )
@@ -113,7 +112,7 @@ func TestExecutorAskConfigCaptureDelay(t *testing.T) {
 	b := brain.New(nil)
 	cfg := config.NodeConfig{NodeID: "door"}
 	cfg.KWS.AutoAskCaptureDelaySeconds = 0.8
-	b.RegisterNode("door", &brain.NodeHandle{Node: node.NewPhysicalNode("door", "rtc_stream"), Audio: &audionode.Stub{}, Config: cfg})
+	b.RegisterNode("door", &brain.NodeHandle{Audio: &audionode.Stub{}, Config: cfg})
 	e := &Executor{Brain: b}
 
 	zero, one := 0.0, 1.0
@@ -191,7 +190,7 @@ func (k *knock) Command(_ context.Context, cmd plugin.Command) error {
 // marked with its id, and so does the error for a command it refuses.
 func TestExecutorRunsPluginCommands(t *testing.T) {
 	b := brain.New(nil)
-	b.RegisterNode("door", &brain.NodeHandle{Node: node.NewPhysicalNode("door", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "door"}})
+	b.RegisterNode("door", &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "door"}})
 	out := &recorder{}
 	e := &Executor{Brain: b, Publisher: out}
 
@@ -294,7 +293,7 @@ func TestExecutorTranscribesInlineAudio(t *testing.T) {
 func wakeNode(b *brain.Brain, id string, hasWake bool) *brain.NodeHandle {
 	cfg := config.NodeConfig{NodeID: id}
 	cfg.KWS.Enabled = hasWake
-	h := &brain.NodeHandle{Node: node.NewPhysicalNode(id, "local"), Audio: &audionode.Stub{}, Config: cfg}
+	h := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: cfg}
 	b.RegisterNode(id, h)
 	return h
 }
@@ -427,7 +426,7 @@ func TestRetainedStates(t *testing.T) {
 		t.Fatalf("intercom state %s", data)
 	}
 	node, ok := e.State("node/living_room")
-	if data, _ := json.Marshal(node); !ok || string(data) != `{"node_id":"living_room","ready":true,"settings":{"wake":true}}` {
+	if data, _ := json.Marshal(node); !ok || string(data) != `{"node_id":"living_room","settings":{"wake":true},"ready":true,"roles":["announcement","alert"]}` {
 		t.Fatalf("node state %s", data)
 	}
 	if _, ok := e.State("node/garage"); ok {
@@ -449,10 +448,10 @@ func TestRetainedStates(t *testing.T) {
 
 func TestExecutorSwitchesTheSoundMeter(t *testing.T) {
 	b := brain.New(nil)
-	yard := &brain.NodeHandle{Node: node.NewPhysicalNode("camara-patio-trasero", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "camara-patio-trasero", Sound: config.SoundConfig{Enabled: true}}}
-	door := &brain.NodeHandle{Node: node.NewPhysicalNode("front_door", "rtc_stream"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}}
+	yard := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "camara-patio-trasero", Sound: config.SoundConfig{Enabled: true}}}
+	door := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}}
 	for _, h := range []*brain.NodeHandle{yard, door} {
-		b.RegisterNode(h.Node.NodeID, h)
+		b.RegisterNode(h.Config.NodeID, h)
 	}
 	out := &recorder{}
 	e := &Executor{Brain: b, Publisher: out}
@@ -499,16 +498,16 @@ func TestIntercomRequestWithWaitTone(t *testing.T) {
 	}
 
 	b := brain.New(nil)
-	doorNode := node.NewPhysicalNode("front_door", "local")
 	rang := make(chan struct{})
 	var once sync.Once
-	doorNode.OnStateChanged(func(_, now node.NodeState) {
-		if now == node.StateSpeaking {
+	doorNode := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}}
+	b.RegisterNode("front_door", doorNode)
+	go doorNode.Watch(t.Context(), func() {
+		if doorNode.Activity() == brain.Talking {
 			once.Do(func() { close(rang) })
 		}
 	})
-	b.RegisterNode("front_door", &brain.NodeHandle{Node: doorNode, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}})
-	b.RegisterNode("telegram", &brain.NodeHandle{Node: node.NewPhysicalNode("telegram", "phone"), Audio: &audionode.PhoneStub{}, Config: config.NodeConfig{NodeID: "telegram"}})
+	b.RegisterNode("telegram", &brain.NodeHandle{Audio: &audionode.PhoneStub{}, Config: config.NodeConfig{NodeID: "telegram"}})
 	out := &recorder{}
 	e := NewExecutor(t.Context(), b, nil, nil, out, config.SpeakerIDConfig{}, config.IntercomConfig{})
 	t.Cleanup(e.IntercomEngine.Shutdown)
@@ -559,7 +558,7 @@ func TestIntercomRequestToWaitAlone(t *testing.T) {
 	}
 
 	b := brain.New(nil)
-	b.RegisterNode("front_door", &brain.NodeHandle{Node: node.NewPhysicalNode("front_door", "local"), Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}})
+	b.RegisterNode("front_door", &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "front_door"}})
 	out := &recorder{}
 	e := NewExecutor(t.Context(), b, nil, nil, out, config.SpeakerIDConfig{}, config.IntercomConfig{})
 	t.Cleanup(e.IntercomEngine.Shutdown)

@@ -11,7 +11,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // roomGate is a VAD by level.
@@ -128,8 +127,8 @@ func TestOneWakeWordOneRoom(t *testing.T) {
 			events.mu.Lock()
 			defer events.mu.Unlock()
 			for _, e := range events.events {
-				if e.Event == "state_changed" && e.NodeID == other && e.State != string(node.StateIdle) {
-					t.Errorf("%s went to %s", other, e.State)
+				if e.Event == "node_state" && e.NodeID == other && e.Conversation != nil {
+					t.Errorf("%s: %s", other, e.NodeActivity)
 				}
 			}
 		})

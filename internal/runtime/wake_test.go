@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -157,7 +156,7 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		ask:       asker,
 		sessions:  sessions,
 		events:    events,
-		speak: func(context.Context, string) error {
+		speak: func(context.Context, string, string) error {
 			t.Error("the wake reply was spoken outside the ask turn")
 			return nil
 		},
@@ -165,8 +164,18 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		floor:      &wakeflow.Floor{},
 		continuing: &continuing,
 		signs:      newSigns(&audionode.Stub{}),
+		talk:       detected(t),
 	}
 	return turn, asker, events, sessions
+}
+
+// detected is a conversation that the wake word may have begun on testNode.
+func detected(t *testing.T) *brain.Conversation {
+	b := brain.New(nil)
+	h := &brain.NodeHandle{Audio: &audionode.Stub{}}
+	b.RegisterNode(testNode, h)
+	t.Cleanup(func() { b.UnregisterNode(testNode) })
+	return b.Detect(h, false, false)
 }
 
 // commandAt is speech from 400 ms to 900 ms after the detection: a command
@@ -364,9 +373,21 @@ func TestWakeTurnCheckTranscriptDoesNotCutOneBreath(t *testing.T) {
 // Told to stop while it waited for the node, the turn does not ask for it again.
 func TestWakeTurnStoppedWhileItWaitsForTheNode(t *testing.T) {
 	turn, asker, events, sessions := newTurn(t, turnSetup{verify: true, heard: "ambrosio apaga la luz", oneBreath: true, speech: commandAt})
-	turn.interrupt = func(context.Context) (*brain.Turn, error) {
-		return nil, fmt.Errorf("node 'door': %w", focus.ErrStopped)
+	b := brain.New(nil)
+	h := &brain.NodeHandle{Audio: &audionode.Stub{}}
+	b.RegisterNode(testNode, h)
+	clip, err := b.Acquire(context.Background(), testNode, focus.Claim{Use: focus.Clip})
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer clip.Release()
+	turn.talk = b.Detect(h, false, false)
+	go func() {
+		for h.Focus.Waiting() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		h.Focus.Stop(func(u focus.Use) bool { return u == focus.Woken }, true)
+	}()
 	turn.run(context.Background())
 	if got := events.names(); !slices.Equal(got, []string{"wake"}) || len(asker.calls) != 0 {
 		t.Fatalf("events = %v, turns = %d", got, len(asker.calls))

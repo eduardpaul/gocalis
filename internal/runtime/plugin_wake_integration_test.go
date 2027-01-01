@@ -12,7 +12,6 @@ import (
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 )
 
@@ -81,9 +80,8 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 
 	// In an intercom call with a room (kws.wake_in_call), the wake word still
 	// starts a turn, and a command said in one breath with it is heard.
-	roomNode := node.NewPhysicalNode("room", "local")
-	defer roomNode.Close()
-	b.RegisterNode("room", &brain.NodeHandle{Node: roomNode, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "room", Type: "local"}})
+	roomNode := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "room", Type: "local"}}
+	b.RegisterNode("room", roomNode)
 	engine := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 120}, func(intercom.Event) {}, nil)
 	defer engine.Shutdown()
 	// As live: the assistant's reply is said to the node, and the call starts
@@ -94,7 +92,7 @@ func TestPluginNodeHearsItsWakeWord(t *testing.T) {
 	if err := engine.Connect([]string{"tg", "room"}, intercom.CallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	for b.GetNodeHandle("tg").Node.GetState() != node.StateIntercom {
+	for b.GetNodeHandle("tg").Activity() != brain.OnCall {
 		h.play(make([]float32, 320))
 	}
 	heard = false

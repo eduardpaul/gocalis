@@ -186,7 +186,7 @@ func TestTheWakeWordOverSpeechInTwoRooms(t *testing.T) {
 			var mu sync.Mutex
 			var cut []string
 			var speech sync.WaitGroup
-			speak := func(id, text string) {
+			speak := func(id, text, conversation string) {
 				speech.Add(1)
 				go func() {
 					defer speech.Done()
@@ -197,7 +197,7 @@ func TestTheWakeWordOverSpeechInTwoRooms(t *testing.T) {
 					case c.play:
 						err = b.PlaySamples(ctx, id, make([]int16, 4*16000), 16000, 0, brain.CallReject)
 					default:
-						err = b.Speak(ctx, id, text, 0, brain.CallReject)
+						err = b.Answer(ctx, conversation, id, text, 0, brain.CallReject)
 					}
 					if errors.Is(err, focus.ErrStopped) {
 						mu.Lock()
@@ -209,7 +209,7 @@ func TestTheWakeWordOverSpeechInTwoRooms(t *testing.T) {
 				}()
 			}
 			for _, id := range c.on {
-				speak(id, c.say)
+				speak(id, c.say, "")
 			}
 
 			ticker := time.NewTicker(20 * time.Millisecond)
@@ -230,10 +230,10 @@ func TestTheWakeWordOverSpeechInTwoRooms(t *testing.T) {
 					}
 					nodes[id].Emit(chunk)
 				}
-				if !answered && events.has("wake") && at < 5*time.Second && !c.play {
+				if wake, woke := events.find("wake"); woke && !answered && at < 5*time.Second && !c.play {
 					// What answers the command says its name. Nobody wakes to it.
 					answered = true
-					speak("near", named)
+					speak("near", named, wake.ConversationID)
 				}
 				<-ticker.C
 			}

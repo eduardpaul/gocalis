@@ -148,19 +148,20 @@ type action struct {
 
 // actions is every command, by the name requests and MQTT topics use.
 var actions = map[string]action{
-	"tts":             {run: (*Executor).executeTTS},
-	"asr":             {run: (*Executor).executeASR},
-	"speaker_id":      {run: (*Executor).executeSpeakerID},
-	"ask":             {run: (*Executor).executeAsk},
-	"play":            {run: (*Executor).executePlay},
-	"intercom":        {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercom(req) }},
-	"intercom_leave":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomLeave(req) }},
-	"intercom_extend": {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomExtend(req) }},
-	"intercom_stop":   {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomStop(req) }},
-	"plugin":          {run: (*Executor).executePlugin},
-	"set":             {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
-	"sound":           {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
-	"stop":            {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeStop(req) }},
+	"tts":              {run: (*Executor).executeTTS},
+	"asr":              {run: (*Executor).executeASR},
+	"speaker_id":       {run: (*Executor).executeSpeakerID},
+	"ask":              {run: (*Executor).executeAsk},
+	"play":             {run: (*Executor).executePlay},
+	"intercom":         {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercom(req) }},
+	"intercom_leave":   {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomLeave(req) }},
+	"intercom_extend":  {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomExtend(req) }},
+	"intercom_stop":    {run: func(e *Executor, _ context.Context, req Request) { e.executeIntercomStop(req) }},
+	"plugin":           {run: (*Executor).executePlugin},
+	"conversation_end": {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeConversationEnd(req) }},
+	"set":              {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
+	"sound":            {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
+	"stop":             {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeStop(req) }},
 }
 
 // Actions lists the commands of the API, sorted: what a transport that has
@@ -202,6 +203,9 @@ func (e *Executor) executeTTS(ctx context.Context, req Request) {
 	if req.NodeID == "all" {
 		log.Printf("[Executor] TTS to all nodes: \"%s\"\n", req.Text)
 		err = e.Brain.SpeakAll(ctx, req.Text, req.Priority, req.callMode())
+	} else if req.ConversationID != "" {
+		log.Printf("[Executor] TTS to node '%s' in %s: \"%s\"\n", req.NodeID, req.ConversationID, req.Text)
+		err = e.Brain.Answer(ctx, req.ConversationID, req.NodeID, req.Text, req.Priority, req.callMode())
 	} else {
 		log.Printf("[Executor] TTS to node '%s': \"%s\"\n", req.NodeID, req.Text)
 		err = e.Brain.Speak(ctx, req.NodeID, req.Text, req.Priority, req.callMode())
@@ -355,8 +359,8 @@ func (e *Executor) StateKeys() []string {
 }
 
 // State is the value of a retained state now: the calls in progress
-// ({"calls": [...]}) for "intercom", the node ({"node_id", "ready",
-// "settings"}) for "node/<id>". ok is false for a key there is no state for.
+// ({"calls": [...]}) for "intercom", the node
+// (brain.NodeStatus) for "node/<id>". ok is false for a key there is no state for.
 func (e *Executor) State(key string) (value any, ok bool) {
 	if key == intercomStateKey {
 		calls := []intercom.CallInfo{}
@@ -436,6 +440,14 @@ func (e *Executor) executeStop(req Request) {
 	e.Publisher.Publish(Response{Event: "stop_completed", NodeID: req.NodeID, NodeIDs: nodes, Status: "success", Stopped: &stopped})
 }
 
+// executeConversationEnd ends a conversation for which no answer is coming. There
+// may be none left to end, which is no error.
+func (e *Executor) executeConversationEnd(req Request) {
+	if e.Brain != nil {
+		log.Printf("[Executor] Conversation %s ends: %v\n", req.ConversationID, e.Brain.EndConversation(req.ConversationID))
+	}
+}
+
 func (e *Executor) executeSpeakerID(ctx context.Context, req Request) {
 	audioFile, err := e.resolveAudioFile(req.AudioFile)
 	if err != nil {
@@ -476,6 +488,8 @@ func (e *Executor) executeAsk(ctx context.Context, req Request) {
 		Speaker: result.Speaker,
 		Message: result.ErrorMessage,
 		InCall:  result.InCall,
+
+		ConversationID: result.ConversationID,
 	}
 
 	switch req.OutputFormat {
@@ -639,7 +653,7 @@ func (r Request) AskConfig() ask.Config {
 	if r.CaptureDelaySeconds != nil {
 		captureDelay = *r.CaptureDelaySeconds
 	}
-	return ask.Config{ContextID: r.ContextID, NodeID: r.NodeID, TTSText: r.Text, BargeIn: r.BargeIn, RequireSpeakerID: r.RequireSpeakerID, VADTimeoutSeconds: r.VADTimeoutSeconds, PostSpeechSilenceSeconds: r.PostSpeechSilenceSeconds, CaptureDelaySeconds: captureDelay, Priority: r.Priority, InCall: r.CallMode == "node"}
+	return ask.Config{ContextID: r.ContextID, ConversationID: r.ConversationID, NodeID: r.NodeID, TTSText: r.Text, BargeIn: r.BargeIn, RequireSpeakerID: r.RequireSpeakerID, VADTimeoutSeconds: r.VADTimeoutSeconds, PostSpeechSilenceSeconds: r.PostSpeechSilenceSeconds, CaptureDelaySeconds: captureDelay, Priority: r.Priority, InCall: r.CallMode == "node"}
 }
 
 // callMode converts the request's call_mode for the brain.
@@ -690,7 +704,7 @@ func (r Request) Validate() error {
 	if len(r.Text) > ai.MaxTextBytes {
 		return fmt.Errorf("text exceeds %d bytes", ai.MaxTextBytes)
 	}
-	if len(r.ContextID) > 256 || len(r.NodeID) > 256 || len(r.AudioFile) > 4096 {
+	if len(r.ContextID) > 256 || len(r.ConversationID) > 256 || len(r.NodeID) > 256 || len(r.AudioFile) > 4096 {
 		return fmt.Errorf("request identifier or path is too long")
 	}
 	if r.OutputFormat != "" && r.OutputFormat != "text" && r.OutputFormat != "audio" && r.OutputFormat != "both" {
@@ -761,6 +775,10 @@ func (r Request) Validate() error {
 		}
 		if _, err := r.nodeSettings(); err != nil {
 			return err
+		}
+	case "conversation_end":
+		if r.ConversationID == "" {
+			return fmt.Errorf("conversation_end requires conversation_id")
 		}
 	case "stop":
 		if r.NodeID == "" {

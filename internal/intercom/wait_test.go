@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 // Two nodes, without wait: the call is live at once, as always.
@@ -20,7 +20,7 @@ func TestTwoNodesWithoutWaitStartAtOnce(t *testing.T) {
 		t.Fatalf("started event = %+v", started)
 	}
 	rig.never(t, "intercom_ringing", "")
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "B", brain.OnCall)
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
 }
@@ -56,7 +56,7 @@ func TestTheDoorWaitsAloneAndANodeAnswers(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if state := rig.nodes["A"].GetState(); state != node.StateIdle {
+	if state := rig.nodes["A"].Activity(); state != brain.Idle {
 		t.Fatalf("the door is %s while it waits", state)
 	}
 
@@ -68,8 +68,8 @@ func TestTheDoorWaitsAloneAndANodeAnswers(t *testing.T) {
 		t.Fatalf("started event = %+v", started)
 	}
 	rig.never(t, "intercom_joined", "B")
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "B", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "B", brain.OnCall)
 	if calls := rig.engine.Calls(); len(calls) != 1 || calls[0].Ringing {
 		t.Fatalf("calls = %+v", calls)
 	}
@@ -91,7 +91,7 @@ func TestTheDoorWaitsAloneAndARemoteAnswers(t *testing.T) {
 	if started := rig.waitForEvent(t, "intercom_started", ""); started.ParticipantID != "app" {
 		t.Fatalf("started event = %+v", started)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 	rig.engine.Stop("app")
 	rig.waitForEvent(t, "intercom_ended", "")
 }
@@ -143,7 +143,7 @@ func TestTheDoorWaitingAloneLeavesOrIsStopped(t *testing.T) {
 	if ended := rig.waitForEvent(t, "intercom_ended", ""); ended.Reason != "stopped" {
 		t.Fatalf("ended event = %+v, want stopped", ended)
 	}
-	rig.waitForState(t, "A", node.StateIdle)
+	rig.waitForState(t, "A", brain.Idle)
 }
 
 // A call that rings and waits longer than the ring goes on waiting when nobody
@@ -162,7 +162,7 @@ func TestAWaitLongerThanTheRingOutlivesIt(t *testing.T) {
 	if calls := rig.engine.Calls(); len(calls) != 1 || !calls[0].Ringing || !slices.Equal(calls[0].NodeIDs, []string{"A"}) {
 		t.Fatalf("calls = %+v, want the door still waiting", calls)
 	}
-	rig.waitForState(t, "P", node.StateIdle)
+	rig.waitForState(t, "P", brain.Idle)
 
 	if err := rig.engine.Connect([]string{"A", "B"}, CallOptions{}); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestAWaitLongerThanTheRingOutlivesIt(t *testing.T) {
 	if started := rig.waitForEvent(t, "intercom_started", ""); started.ParticipantID != "B" {
 		t.Fatalf("started event = %+v", started)
 	}
-	rig.waitForState(t, "A", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
 }
@@ -200,12 +200,12 @@ func TestAWaitShorterThanTheRingEndsItAtTheDeadline(t *testing.T) {
 	if err := rig.engine.Connect([]string{"A", "P"}, CallOptions{WaitTimeout: 150 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
-	rig.waitForState(t, "P", node.StateRinging)
+	rig.waitForState(t, "P", brain.Ringing)
 	ended := rig.waitForEvent(t, "intercom_ended", "")
 	if took := time.Since(t0); ended.Reason != "unanswered" || took < 130*time.Millisecond || len(ended.RingingIDs) != 0 {
 		t.Fatalf("ended event = %+v after %v, want unanswered at the deadline", ended, took)
 	}
-	rig.waitForState(t, "P", node.StateIdle)
+	rig.waitForState(t, "P", brain.Idle)
 	if phone.Ringing() {
 		t.Fatal("the phone still rings")
 	}
@@ -228,8 +228,8 @@ func TestAnAnsweredPhoneStartsAWaitingCallAtOnce(t *testing.T) {
 		t.Fatalf("started event = %+v", started)
 	}
 	rig.never(t, "intercom_ringing", "")
-	rig.waitForState(t, "A", node.StateIntercom)
-	rig.waitForState(t, "P", node.StateIntercom)
+	rig.waitForState(t, "A", brain.OnCall)
+	rig.waitForState(t, "P", brain.OnCall)
 	rig.engine.Stop("A")
 	rig.waitForEvent(t, "intercom_ended", "")
 }
@@ -248,7 +248,7 @@ func TestTheWaitToneForADoorWaitingAloneStopsOnAnswer(t *testing.T) {
 	}
 	rig.waitForEvent(t, "intercom_started", "B")
 	tones := door.count(rig.engine.waitTone)
-	rig.waitForState(t, "door", node.StateIntercom)
+	rig.waitForState(t, "door", brain.OnCall)
 	time.Sleep(150 * time.Millisecond)
 	if got := door.count(rig.engine.waitTone); got != tones {
 		t.Fatalf("the tone played %d more times in the live call", got-tones)

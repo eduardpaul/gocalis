@@ -17,7 +17,6 @@ import (
 	"gocalis/internal/config"
 	"gocalis/internal/httpsec"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 )
 
@@ -35,9 +34,8 @@ func brainWithNodes(t *testing.T, ids ...string) *brain.Brain {
 	t.Helper()
 	b := brain.New(nil)
 	for _, id := range ids {
-		p := node.NewPhysicalNode(id, "local")
-		t.Cleanup(p.Close)
-		b.RegisterNode(id, &brain.NodeHandle{Node: p, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: id, Type: "local"}})
+		p := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: id, Type: "local"}}
+		b.RegisterNode(id, p)
 	}
 	return b
 }

@@ -14,7 +14,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 )
 
@@ -52,9 +51,9 @@ func (d *loudDetector) Close() {}
 // lampNode is a device with a light.
 type lampNode struct {
 	*audionode.Stub
-	state func() node.NodeState
+	state func() brain.Activity
 	mu    sync.Mutex
-	shown []string // the sign, and the node's state then
+	shown []string // the sign, and what the node was doing then
 }
 
 func (l *lampNode) Indicate(sign audionode.Sign) {
@@ -70,8 +69,8 @@ func TestATelevisionDoesNotHoldTheTurnOpen(t *testing.T) {
 	cfg.KWS = config.KWSConfig{Enabled: true, Keyword: "AMBROSIO", AutoAsk: true, OneBreath: true,
 		PostSpeechSilenceSeconds: 0.4, IgnoreQuieterDB: 12}
 	events, b := &busLog{}, brain.New(nil)
-	line := func() *node.PhysicalNode { return b.GetNodeHandle("line").Node }
-	dev := &lampNode{Stub: &audionode.Stub{}, state: func() node.NodeState { return line().GetState() }}
+	line := func() *brain.NodeHandle { return b.GetNodeHandle("line") }
+	dev := &lampNode{Stub: &audionode.Stub{}, state: func() brain.Activity { return line().Activity() }}
 	rt := NewOnTransport(cfg, dev, &config.Config{}, events, b,
 		ask.NewEngine(b, &fakeASR{text: "ambrosio apaga la luz"}, nil, config.SpeakerIDConfig{}), 1)
 	rt.newGate = func() (SpeechGate, error) { return alwaysSpeech{}, nil }
@@ -95,7 +94,7 @@ func TestATelevisionDoesNotHoldTheTurnOpen(t *testing.T) {
 	}
 	tv := float32(0.3 * math.Pow(10, -20.0/20))
 	play(1200*time.Millisecond, 0.3) // "Ambrosio, apaga la luz"
-	if line().GetState() == node.StateIdle {
+	if line().Activity() == brain.Idle {
 		play(400*time.Millisecond, 0.3)
 	}
 	ended := false
@@ -110,21 +109,34 @@ func TestATelevisionDoesNotHoldTheTurnOpen(t *testing.T) {
 		t.Fatal("the television held the turn open for 4 s")
 	}
 	// The light: from the wake word on, before the turn takes the node; then
-	// that the answer is coming, until it is spoken.
-	line().SetState(node.StateSpeaking)
+	// that the answer is coming, until there is none.
+	wake, _ := events.find("wake")
+	time.Sleep(50 * time.Millisecond)
+	if !b.EndConversation(wake.ConversationID) {
+		t.Error("the conversation did not wait for its answer")
+	}
 	time.Sleep(50 * time.Millisecond)
 	dev.mu.Lock()
 	defer dev.mu.Unlock()
 	n := len(dev.shown)
-	if n < 3 || dev.shown[0] != "listening IDLE" || !strings.HasPrefix(dev.shown[n-2], "thinking") || dev.shown[n-1] != "off SPEAKING" {
+	if n < 3 || dev.shown[0] != "listening idle" || !strings.HasPrefix(dev.shown[n-2], "thinking") || dev.shown[n-1] != "off idle" {
 		t.Errorf("the light showed %q", dev.shown)
 	}
 }
 
 func (b *busLog) has(event string) bool {
+	_, ok := b.find(event)
+	return ok
+}
+
+// find is the first event of that name.
+func (b *busLog) find(event string) (e protocol.Response, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.ContainsFunc(b.events, func(e protocol.Response) bool { return e.Event == event })
+	if i := slices.IndexFunc(b.events, func(e protocol.Response) bool { return e.Event == event }); i >= 0 {
+		return b.events[i], true
+	}
+	return e, false
 }
 
 // The recognizer's utterance goes on after the wake word: its level is not that

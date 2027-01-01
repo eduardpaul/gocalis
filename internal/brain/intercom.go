@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"gocalis/internal/audionode"
-	"gocalis/internal/node"
 )
 
 // ErrCallLeft is returned to an in-call speak, play or ask whose node went out
@@ -122,19 +121,16 @@ func (b *Brain) playInCall(ctx context.Context, nodeID string, mode CallMode, cl
 // StreamOut plays a live PCM16 source on the turn's node for the duration of an
 // intercom call. Holding the Turn (a focus.Call) is what makes this
 // exclusive: other speak/ask/play requests for the node fail with
-// focus.ErrIntercomActive until the call releases it. StreamOut
-// drives the node's state (INTERCOM while streaming, back to IDLE on return).
+// focus.ErrIntercomActive until the call releases it.
 //
 // onPlayed, when non-nil, is invoked with each chunk of PCM16 actually pushed to
 // the device output (post output-gain). The intercom engine uses this as the
 // far-end reference for that node's acoustic echo canceller.
 func (t *Turn) StreamOut(ctx context.Context, src audionode.PCM16Source, onPlayed func(pcm []int16)) error {
 	handle := t.Handle
-	handle.Node.SetState(node.StateIntercom)
 	_, err := handle.voice(ctx, src, audionode.PlayOptions{Tap: onPlayed})
-	handle.Node.SetState(node.StateIdle)
 	if err != nil && !errors.Is(err, context.Canceled) {
-		return fmt.Errorf("intercom stream on node '%s' failed: %w", handle.Node.NodeID, err)
+		return fmt.Errorf("intercom stream on node '%s' failed: %w", handle.ID, err)
 	}
 	return nil
 }

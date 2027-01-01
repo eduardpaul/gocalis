@@ -20,15 +20,15 @@ import (
 	"gocalis/internal/diagnostics"
 	"gocalis/internal/focus"
 	"gocalis/internal/hostmix"
-	"gocalis/internal/node"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
 )
 
 // NodeHandle bundles everything the brain needs to control a single physical audio node.
 type NodeHandle struct {
+	// ID is the node's, set by RegisterNode.
+	ID       string
 	Recorder *diagnostics.Recorder
-	Node     *node.PhysicalNode
 	Audio    audionode.AudioNode
 	// Output is the node's speaker. RegisterNode makes one that mixes here when
 	// it is not set.
@@ -44,6 +44,11 @@ type NodeHandle struct {
 	// soundUntil: the sound meter is on until then (unix ms; the "sound"
 	// command). Not kept across restarts.
 	soundUntil atomic.Int64
+
+	brain   *Brain
+	talk    talk
+	ringing atomic.Int32  // claims that wait for somebody to answer the node
+	changes chan struct{} // of its conversation (Watch)
 }
 
 // SoundOn says whether the node's sound meter is on at now: configured
@@ -83,15 +88,11 @@ func (h *NodeHandle) Settings() NodeSettings {
 
 // NodeInfo is a read-only snapshot of a registered node for dashboards/APIs.
 type NodeInfo struct {
-	NodeID string `json:"node_id"`
-	Type   string `json:"type"`
-	State  string `json:"state"`
+	NodeStatus
+	Type string `json:"type"`
 	// Answer is "auto" for a node that is always there (a speaker, a doorbell)
 	// and "call" for one somebody has to answer before anything plays on it.
 	Answer string `json:"answer"`
-	// Settings is what the "set" command can change on the node, as it is
-	// now: "wake", whether its wake word is on, absent on a node without one.
-	Settings NodeSettings `json:"settings"`
 	// Sound: whether its sound meter is on; absent on a node without one.
 	Sound       *bool `json:"sound,omitempty"`
 	Diagnostics any   `json:"diagnostics,omitempty"`
@@ -110,6 +111,8 @@ type Brain struct {
 	calls   map[string]callSeat
 	callsMu sync.RWMutex
 
+	conversations conversations
+
 	// rooms has one node answer a wake word that several heard.
 	rooms wakeflow.Rooms
 	// said is what gocalis is saying, or was lately (Saying).
@@ -124,11 +127,12 @@ type Brain struct {
 // New creates a new Brain backed by the given TTS engine.
 func New(ttsEngine ai.Synthesizer) *Brain {
 	return &Brain{
-		ttsEngine: ttsEngine,
-		nodes:     make(map[string]*NodeHandle),
-		sessions:  session.NewRegistry(),
-		calls:     make(map[string]callSeat),
-		settings:  settingsStore{declared: make(map[string]bool), set: make(map[string]NodeSettings)},
+		ttsEngine:     ttsEngine,
+		nodes:         make(map[string]*NodeHandle),
+		sessions:      session.NewRegistry(),
+		calls:         make(map[string]callSeat),
+		conversations: conversations{all: make(map[string]*exchange)},
+		settings:      settingsStore{declared: make(map[string]bool), set: make(map[string]NodeSettings)},
 	}
 }
 
@@ -147,6 +151,7 @@ func (b *Brain) FeedAudio(nodeID string, samples []float32) {
 // RegisterNode registers a physical node so the brain can route commands to
 // it. The node starts with what was set on its id (see Set).
 func (b *Brain) RegisterNode(nodeID string, handle *NodeHandle) {
+	handle.ID, handle.brain, handle.changes = nodeID, b, make(chan struct{}, 1)
 	if handle.Output == nil {
 		handle.Output = hostmix.New(handle.Audio, handle.Config.RTCStream.OutputGainDb)
 	}
@@ -203,11 +208,9 @@ func (b *Brain) ListNodes() []NodeInfo {
 			sound = &on
 		}
 		infos = append(infos, NodeInfo{
-			NodeID:      h.Node.NodeID,
-			Type:        h.Node.Type,
-			State:       string(h.Node.GetState()),
+			NodeStatus:  NodeStatus{NodeID: h.ID, Settings: h.Settings(), NodeActivity: h.State()},
+			Type:        h.Config.Type,
 			Answer:      h.answer(),
-			Settings:    h.Settings(),
 			Sound:       sound,
 			Diagnostics: diagnostics,
 		})
@@ -250,7 +253,7 @@ func (b *Brain) Speak(ctx context.Context, nodeID string, text string, priority 
 	// rejects the request (focus.ErrIntercomActive), and a call starting mid-utterance
 	// cuts it off (focus.ErrPreempted).
 	err = b.say(ctx, handle, focus.Claim{Use: focus.Announcement, Priority: priority}, func(ctx context.Context, heard *time.Duration) error {
-		return b.speakToHandle(ctx, handle, text, priority, heard)
+		return b.speakToHandle(ctx, handle, text, priority, heard, func() {})
 	})
 	if err != nil {
 		return fmt.Errorf("node '%s': %w", nodeID, err)
@@ -310,19 +313,15 @@ func (b *Brain) PlaySamplesAll(ctx context.Context, samples []int16, sampleRate 
 	return b.playAll(ctx, handles, nil, "", samples, sampleRate, priority, inCall)
 }
 
-// playSamplesToHandle plays pre-recorded samples on a single node with the same
-// state transitions as speakToHandle, and tells in heard how much of it was. The
-// caller must already hold the node.
+// playSamplesToHandle plays pre-recorded samples on a single node, and tells in
+// heard how much of it was. The caller must already hold the node.
 func playSamplesToHandle(ctx context.Context, handle *NodeHandle, samples []int16, sampleRate int, heard *time.Duration) error {
 	if len(samples) == 0 {
 		return nil
 	}
 
-	handle.Node.SetState(node.StateProcessing)
-	handle.Node.SetState(node.StateSpeaking)
 	var err error
 	*heard, err = handle.voice(ctx, audionode.NewSliceSource(samples, sampleRate), audionode.PlayOptions{})
-	handle.Node.SetState(node.StateIdle)
 	if err != nil {
 		return fmt.Errorf("failed to play audio: %w", err)
 	}
@@ -424,7 +423,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 				return
 			}
 			said := func() {}
-			done, err := b.playInCall(ctx, handle.Node.NodeID, inCall, func() ([]int16, int, error) {
+			done, err := b.playInCall(ctx, handle.ID, inCall, func() ([]int16, int, error) {
 				said = b.Saying(text)
 				return samples, rate, nil
 			})
@@ -438,7 +437,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 				return playSamplesToHandle(ctx, handle, samples, rate, heard)
 			})
 			if errors.Is(err, focus.ErrIntercomActive) {
-				log.Printf("[Brain] broadcast skips node '%s': %v\n", handle.Node.NodeID, err)
+				log.Printf("[Brain] broadcast skips node '%s': %v\n", handle.ID, err)
 				skipped[i] = true
 				return
 			}
@@ -446,7 +445,7 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 				return
 			}
 			if err != nil {
-				errs[i] = fmt.Errorf("node %s: %w", handle.Node.NodeID, err)
+				errs[i] = fmt.Errorf("node %s: %w", handle.ID, err)
 			}
 		}()
 	}
@@ -470,8 +469,9 @@ func (b *Brain) playAll(ctx context.Context, handles []*NodeHandle, expected []*
 }
 
 // speakToHandle synthesizes audio for a single node and streams it as it is
-// generated, so playback can begin before synthesis completes.
-func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text string, priority int, heard *time.Duration) error {
+// generated, so playback can begin before synthesis completes. begun is called when
+// it does.
+func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text string, priority int, heard *time.Duration, begun func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Empty text is a no-op: never spin up the TTS pipeline for nothing.
@@ -479,19 +479,14 @@ func (b *Brain) speakToHandle(ctx context.Context, handle *NodeHandle, text stri
 		return nil
 	}
 
-	handle.Node.SetState(node.StateProcessing)
-
 	audioStream, err := b.ttsEngine.SynthesizeToStream(ctx, text, ai.JobOptions{Priority: priority})
 	if err != nil {
-		handle.Node.SetState(node.StateIdle)
 		return fmt.Errorf("TTS synthesis failed: %w", err)
 	}
 
-	handle.Node.SetState(node.StateSpeaking)
-	src, said := b.SayingFrom(audioStream, text)
+	src, said := b.sayingFrom(audioStream, text, begun)
 	*heard, err = handle.voice(ctx, src, audionode.PlayOptions{})
 	said()
-	handle.Node.SetState(node.StateIdle)
 	if err != nil {
 		return fmt.Errorf("failed to stream audio: %w", err)
 	}
@@ -552,19 +547,7 @@ func (t *Turn) Stopped() bool {
 	return t.ctx != nil && errors.Is(context.Cause(t.ctx), focus.ErrStopped)
 }
 
-// PlayClip plays a clip on the turn's node the way PlaySamples does, unlike
-// Play: the node is SPEAKING while it plays (so a half-duplex node does not
-// hear itself) and IDLE after.
-func (t *Turn) PlayClip(ctx context.Context, samples []int16, sampleRate int) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if sampleRate <= 0 {
-		return fmt.Errorf("invalid sample rate")
-	}
-	return focus.Reason(t.ctx, playSamplesToHandle(ctx, t.Handle, samples, sampleRate, new(time.Duration)))
-}
-
+// Play plays a clip on the turn's node.
 func (t *Turn) Play(ctx context.Context, samples []int16, sampleRate int) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -619,7 +602,7 @@ func (b *Brain) IsCallee(nodeID string) bool {
 	return callee
 }
 
-// take is Acquire on a handle. The node is RINGING until somebody answered.
+// take is Acquire on a handle.
 func (b *Brain) take(ctx context.Context, handle *NodeHandle, c focus.Claim) (*Turn, error) {
 	grant, err := handle.Focus.Request(ctx, c)
 	if err != nil {
@@ -642,12 +625,17 @@ func (b *Brain) take(ctx context.Context, handle *NodeHandle, c focus.Claim) (*T
 	if !ok {
 		return turn, nil
 	}
-	if !callee.Answered() {
-		handle.Node.SetState(node.StateRinging)
+	rings := !callee.Answered()
+	if rings {
+		handle.ringing.Add(1)
+		handle.changed()
 	}
 	line, err := callee.Call(turn.ctx)
+	if rings {
+		handle.ringing.Add(-1)
+		handle.changed()
+	}
 	if err != nil {
-		handle.Node.SetState(node.StateIdle)
 		err = focus.Reason(turn.ctx, err)
 		turn.release()
 		return nil, err
@@ -664,11 +652,6 @@ func (b *Brain) take(ctx context.Context, handle *NodeHandle, c focus.Claim) (*T
 	turn.ctx = callCtx
 	turn.release = sync.OnceFunc(func() {
 		cancel(nil)
-		// A turn that never set a state (it was cut off right after the
-		// answer) must not leave the node ringing.
-		if handle.Node.GetState() == node.StateRinging {
-			handle.Node.SetState(node.StateIdle)
-		}
 		line.Release(c.Use == focus.Call) // a call that is over hangs up at once
 		inner()
 	})

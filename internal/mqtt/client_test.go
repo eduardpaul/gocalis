@@ -37,8 +37,8 @@ func TestStatesToPublishComeFromTheEvents(t *testing.T) {
 
 func TestStatePayload(t *testing.T) {
 	on := true
-	status := brain.NodeStatus{NodeID: "living_room", Ready: true, Settings: brain.NodeSettings{Wake: &on}}
-	if got := string(statePayload(status)); got != `{"node_id":"living_room","ready":true,"settings":{"wake":true}}` {
+	status := brain.NodeStatus{NodeID: "living_room", Settings: brain.NodeSettings{Wake: &on}, NodeActivity: brain.NodeActivity{Ready: true}}
+	if got := string(statePayload(status)); got != `{"node_id":"living_room","settings":{"wake":true},"ready":true}` {
 		t.Fatalf("node state: %s", got)
 	}
 	// No value: an empty retained message, which takes the retained one away.

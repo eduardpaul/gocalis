@@ -44,7 +44,12 @@ func (b *Brain) Saying(text string) (ended func()) {
 // from the moment src, which is to be played in its place, gives any. ended must
 // be called once that is no longer read.
 func (b *Brain) SayingFrom(src audionode.PCM16Source, text string) (playing audionode.PCM16Source, ended func()) {
-	s := &saidSource{PCM16Source: src, begin: func() func() { return b.Saying(text) }}
+	return b.sayingFrom(src, text, func() {})
+}
+
+// sayingFrom is SayingFrom that calls begun too, from that moment.
+func (b *Brain) sayingFrom(src audionode.PCM16Source, text string, begun func()) (playing audionode.PCM16Source, ended func()) {
+	s := &saidSource{PCM16Source: src, begin: func() func() { begun(); return b.Saying(text) }}
 	return s, func() {
 		if s.ended != nil {
 			s.ended()

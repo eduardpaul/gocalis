@@ -24,12 +24,12 @@ type NodeSettings struct {
 // Empty tells whether the change changes nothing.
 func (s NodeSettings) Empty() bool { return s.Wake == nil }
 
-// NodeStatus is one node for whoever keeps track of them from outside: whether
-// it is up, and its settings (those asked for, while it is not up yet).
+// NodeStatus is one node for whoever keeps track of them from outside: what it is
+// doing, and its settings (those asked for, while it is not up yet).
 type NodeStatus struct {
 	NodeID   string       `json:"node_id"`
-	Ready    bool         `json:"ready"`
 	Settings NodeSettings `json:"settings"`
+	NodeActivity
 }
 
 // settingsStore holds what was set on each node, by node id: a setting
@@ -181,7 +181,10 @@ func (b *Brain) NodeIDs() []string {
 
 // statusLocked is NodeStatus with the store's lock held.
 func (b *Brain) statusLocked(id string) NodeStatus {
-	status := NodeStatus{NodeID: id, Ready: b.GetNodeHandle(id) != nil}
+	status := NodeStatus{NodeID: id}
+	if h := b.GetNodeHandle(id); h != nil {
+		status.NodeActivity = h.State()
+	}
 	if b.settings.declared[id] {
 		on := b.settings.set[id].Wake == nil // the only override there is: off
 		status.Settings.Wake = &on

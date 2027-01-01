@@ -12,7 +12,6 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/audionode"
 	"gocalis/internal/focus"
-	"gocalis/internal/node"
 )
 
 // speaker plays in real time, having taken up to ahead of the audio before.
@@ -56,12 +55,9 @@ func (s *speaker) played() []int16 {
 func registerSpeaker(t *testing.T, b *Brain, id string) (*speaker, *NodeHandle) {
 	t.Helper()
 	s := &speaker{}
-	h := &NodeHandle{Node: node.NewPhysicalNode(id, "local"), Audio: s}
+	h := &NodeHandle{Audio: s}
 	b.RegisterNode(id, h)
-	t.Cleanup(func() {
-		b.UnregisterNode(id)
-		h.Node.Close()
-	})
+	t.Cleanup(func() { b.UnregisterNode(id) })
 	return s, h
 }
 
@@ -128,8 +124,8 @@ func TestStopCutsTheTurnAndLeavesTheQueue(t *testing.T) {
 	if got := s.played(); !slices.Equal(got, []int16{1, 2}) {
 		t.Fatalf("played %v", got)
 	}
-	if h.Node.GetState() != node.StateIdle {
-		t.Fatalf("state after the turns = %s", h.Node.GetState())
+	if h.Activity() != Idle {
+		t.Fatalf("state after the turns = %s", h.Activity())
 	}
 }
 

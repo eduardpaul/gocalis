@@ -10,7 +10,6 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 	"gocalis/internal/taskgroup"
 )
 
@@ -52,7 +51,7 @@ func (r *recorder) find(names ...string) (Response, bool) {
 func TestStopCommand(t *testing.T) {
 	b := brain.New(shortTTS{})
 	kitchen := &endless{playing: make(chan struct{}, 1)}
-	b.RegisterNode("kitchen", &brain.NodeHandle{Node: node.NewPhysicalNode("kitchen", "local"), Audio: kitchen, Config: config.NodeConfig{NodeID: "kitchen"}})
+	b.RegisterNode("kitchen", &brain.NodeHandle{Audio: kitchen, Config: config.NodeConfig{NodeID: "kitchen"}})
 	defer b.UnregisterNode("kitchen")
 	out := &recorder{}
 	// One task is all there is room for, and the speech is it: busy.

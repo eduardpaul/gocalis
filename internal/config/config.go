@@ -393,7 +393,7 @@ type RTCStreamConfig struct {
 
 	// EchoCancellation indicates the device (or transport) performs acoustic echo
 	// cancellation. When false (default), the brain runs in half-duplex mode and
-	// mutes the capture/VAD path while the node is SPEAKING so the microphone does
+	// mutes the capture/VAD path while the node can be heard so the microphone does
 	// not pick up the node's own TTS output (preventing self-wake / self-barge-in).
 	EchoCancellation bool `yaml:"echo_cancellation"`
 

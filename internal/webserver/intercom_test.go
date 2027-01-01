@@ -19,7 +19,6 @@ import (
 	"gocalis/internal/focus"
 	"gocalis/internal/httpsec"
 	"gocalis/internal/intercom"
-	"gocalis/internal/node"
 	"gocalis/internal/protocol"
 )
 
@@ -29,12 +28,10 @@ func newIntercomTestServer(t *testing.T, tune ...func(*Server)) (*httptest.Serve
 	t.Helper()
 	b := brain.New(nil)
 	stub := &audionode.Stub{}
-	p := node.NewPhysicalNode("door", "rtc_stream")
-	t.Cleanup(p.Close)
-	b.RegisterNode("door", &brain.NodeHandle{Node: p, Audio: stub, Config: config.NodeConfig{NodeID: "door", Type: "rtc_stream"}})
-	hall := node.NewPhysicalNode("hall", "local")
-	t.Cleanup(hall.Close)
-	b.RegisterNode("hall", &brain.NodeHandle{Node: hall, Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "hall", Type: "local"}})
+	p := &brain.NodeHandle{Audio: stub, Config: config.NodeConfig{NodeID: "door", Type: "rtc_stream"}}
+	b.RegisterNode("door", p)
+	hall := &brain.NodeHandle{Audio: &audionode.Stub{}, Config: config.NodeConfig{NodeID: "hall", Type: "local"}}
+	b.RegisterNode("hall", hall)
 	eng := intercom.NewEngine(b, config.IntercomConfig{DefaultTimeoutSeconds: 30}, func(intercom.Event) {}, nil)
 	t.Cleanup(eng.Shutdown)
 	s := NewServer("", b, &protocol.Executor{IntercomEngine: eng}, nil, "secret", nil)

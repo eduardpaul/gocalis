@@ -815,9 +815,7 @@ func (c *call) ringBack(ctx context.Context, nodeID string) {
 	for {
 		turn, err := e.brain.Acquire(ctx, nodeID, focus.Claim{Use: focus.Tone})
 		if err == nil {
-			// As a clip played on the node: SPEAKING while it plays, which
-			// keeps a half-duplex node from hearing it.
-			err = turn.PlayClip(turn.Context(), e.waitTone, bridgeRate)
+			err = focus.Reason(turn.Context(), turn.Play(turn.Context(), e.waitTone, bridgeRate))
 			turn.Release()
 		}
 		if ctx.Err() != nil {

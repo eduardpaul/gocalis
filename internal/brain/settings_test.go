@@ -8,13 +8,12 @@ import (
 
 	"gocalis/internal/audionode"
 	"gocalis/internal/config"
-	"gocalis/internal/node"
 )
 
 func registerWake(b *Brain, id string, hasWake bool) *NodeHandle {
 	cfg := config.NodeConfig{NodeID: id}
 	cfg.KWS.Enabled = hasWake
-	h := &NodeHandle{Node: node.NewPhysicalNode(id, "local"), Audio: &audionode.Stub{}, Config: cfg}
+	h := &NodeHandle{Audio: &audionode.Stub{}, Config: cfg}
 	b.RegisterNode(id, h)
 	return h
 }
