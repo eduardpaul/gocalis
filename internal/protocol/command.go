@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -137,10 +138,10 @@ func (e *Executor) resolveAudioFile(audioFile string) (string, error) {
 
 // action is one command of the API.
 type action struct {
-	// control marks a command that only changes state at once (a setting):
-	// Submit runs it before it returns, so two of them take effect in the
-	// order they were sent. The others are work (speech, a call), which
-	// Submit queues.
+	// control marks a command that only changes state at once (a setting, a
+	// stop): Submit runs it before it returns, so two of them take effect in
+	// the order they were sent, and also when the service is busy. The others
+	// are work (speech, a call), which Submit queues.
 	control bool
 	run     func(e *Executor, ctx context.Context, req Request)
 }
@@ -159,6 +160,7 @@ var actions = map[string]action{
 	"plugin":          {run: (*Executor).executePlugin},
 	"set":             {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSet(req) }},
 	"sound":           {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeSound(req) }},
+	"stop":            {control: true, run: func(e *Executor, _ context.Context, req Request) { e.executeStop(req) }},
 }
 
 // Actions lists the commands of the API, sorted: what a transport that has
@@ -205,16 +207,7 @@ func (e *Executor) executeTTS(ctx context.Context, req Request) {
 		err = e.Brain.Speak(ctx, req.NodeID, req.Text, req.Priority, req.callMode())
 	}
 
-	if err != nil {
-		e.publishFailure(req.NodeID, err)
-		return
-	}
-
-	e.Publisher.Publish(Response{
-		Event:  "tts_completed",
-		NodeID: req.NodeID,
-		Status: "success",
-	})
+	e.publishSpoken("tts_completed", req.NodeID, err)
 }
 
 // executePlay plays back a base64-encoded PCM16 WAV recording on a node,
@@ -250,16 +243,7 @@ func (e *Executor) executePlay(ctx context.Context, req Request) {
 		err = e.Brain.PlaySamples(ctx, req.NodeID, samples, sampleRate, req.Priority, req.callMode())
 	}
 
-	if err != nil {
-		e.publishFailure(req.NodeID, err)
-		return
-	}
-
-	e.Publisher.Publish(Response{
-		Event:  "play_completed",
-		NodeID: req.NodeID,
-		Status: "success",
-	})
+	e.publishSpoken("play_completed", req.NodeID, err)
 }
 
 // inlineASRPieceSeconds is the longest piece of an inline recording (asr with
@@ -434,6 +418,24 @@ func (e *Executor) executeSound(req Request) {
 	e.Publisher.Publish(Response{Event: "sound_state", NodeID: req.NodeID, Status: "success", Enabled: &on, Seconds: seconds})
 }
 
+// executeStop cuts short what a node, or with "all" every node, is saying or
+// asking, and answers with a "stop_completed" event that tells whether there was
+// anything to stop. What was stopped completes on its own.
+func (e *Executor) executeStop(req Request) {
+	if e.Brain == nil {
+		e.publishError(req.NodeID, "no nodes")
+		return
+	}
+	nodes, err := e.Brain.Stop(req.NodeID, req.Queued)
+	if err != nil {
+		e.publishError(req.NodeID, err.Error())
+		return
+	}
+	log.Printf("[Executor] Stop '%s' (queued=%v): stopped on [%s]\n", req.NodeID, req.Queued, strings.Join(nodes, ", "))
+	stopped := len(nodes) > 0
+	e.Publisher.Publish(Response{Event: "stop_completed", NodeID: req.NodeID, NodeIDs: nodes, Status: "success", Stopped: &stopped})
+}
+
 func (e *Executor) executeSpeakerID(ctx context.Context, req Request) {
 	audioFile, err := e.resolveAudioFile(req.AudioFile)
 	if err != nil {
@@ -573,6 +575,23 @@ func (e *Executor) publishError(nodeID string, message string) {
 	})
 }
 
+// publishSpoken reports how a tts or play came out: event when it was played, or
+// stopped, and otherwise the error.
+func (e *Executor) publishSpoken(event, nodeID string, err error) {
+	resp := Response{Event: event, NodeID: nodeID, Status: "success"}
+	var stopped *brain.StoppedError
+	switch {
+	case errors.As(err, &stopped):
+		log.Printf("[Executor] %s (node: %s): %v\n", event, nodeID, err)
+		played := math.Round(stopped.Played.Seconds()*10) / 10
+		resp.Status, resp.PlayedSeconds = "stopped", &played
+	case err != nil:
+		e.publishFailure(nodeID, err)
+		return
+	}
+	e.Publisher.Publish(resp)
+}
+
 // publishFailure reports why a tts or play did not happen. On a node somebody
 // has to answer the error also says, in reason, that nobody did ("unanswered")
 // or that they left before it was through ("hung_up").
@@ -595,8 +614,9 @@ func (e *Executor) Submit(req Request) error {
 	}
 	if actions[req.Action].control {
 		// Done here, in the order the commands came: an "off" followed by an
-		// "on" must not end off because their goroutines swapped places.
-		ctx, finish, err := e.Tasks.Start(context.Background())
+		// "on" must not end off because their goroutines swapped places. And
+		// whatever the service is busy with: it may be what a stop is for.
+		ctx, finish, err := e.Tasks.StartBrief(context.Background())
 		if err != nil {
 			return err
 		}
@@ -741,6 +761,10 @@ func (r Request) Validate() error {
 		}
 		if _, err := r.nodeSettings(); err != nil {
 			return err
+		}
+	case "stop":
+		if r.NodeID == "" {
+			return fmt.Errorf("stop requires node_id")
 		}
 	case "sound":
 		if r.NodeID == "" || r.Enabled == nil {

@@ -146,6 +146,44 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     }
     ```
 
+*   **Stop command** (`"all"`: every node):
+    ```json
+    {
+      "action": "stop",
+      "node_id": "kitchen"
+    }
+    ```
+    Returns (`stopped`: whether there was anything to stop, `node_ids`: where):
+    ```json
+    {
+      "event": "stop_completed",
+      "node_id": "kitchen",
+      "node_ids": ["kitchen"],
+      "status": "success",
+      "stopped": true
+    }
+    ```
+    It cuts short what the node is doing: a `tts`, a `play` or an `ask`, also
+    while the node is still connecting or ringing. What waits for the node stays
+    and follows; `"queued": true` drops it too. An idle node is not an error, an
+    unknown one is. An intercom call, and what is said inside one (`call_mode`),
+    goes on: that is `intercom_stop`. Stop works however busy gocalis is.
+
+    The request that was cut completes with status `stopped`: a `tts` or `play`
+    with about how much of it was heard, an `ask` without a transcription. A
+    broadcast stopped on some of its nodes plays on and succeeds on the others.
+    ```json
+    {
+      "event": "tts_completed",
+      "node_id": "kitchen",
+      "status": "stopped",
+      "played_seconds": 2.4
+    }
+    ```
+    What the device itself has already taken is still heard: up to 0.2 s on a
+    `satellite`, and as much as go2rtc and the camera hold on an `rtc_stream`
+    talkback.
+
 ### 2. Events Broadcast (Go Proxy -> Node-RED)
 *   **Wake word trigger**:
     ```json
@@ -221,7 +259,7 @@ Publish JSON payloads to:
       "audio_file": "received_audio.wav"
     }
     ```
-*   `gocalis/cmd/ask` and `gocalis/cmd/play` take the same payloads as over WebSocket.
+*   `gocalis/cmd/ask`, `gocalis/cmd/play` and `gocalis/cmd/stop` take the same payloads as over WebSocket.
 *   `gocalis/cmd/intercom`
     ```json
     {

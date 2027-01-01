@@ -58,6 +58,14 @@ func (b *Brain) Declare(nodeID string, hasWake bool) {
 	b.settings.declared[nodeID] = hasWake
 }
 
+// declared tells whether gocalis has, or is to have, the node.
+func (b *Brain) declared(nodeID string) bool {
+	b.settings.mu.Lock()
+	defer b.settings.mu.Unlock()
+	_, known := b.settings.declared[nodeID]
+	return known
+}
+
 // LoadSettings reads the settings kept in file and keeps later changes there.
 // Call it after Declare and before the nodes register. A file that is not
 // there yet is not an error; settings for nodes that are not declared, or

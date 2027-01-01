@@ -80,7 +80,8 @@ type Result struct {
 	NodeID    string
 	// Status is "success", "silence_timeout", "verification_failed" or "error";
 	// on a node somebody has to answer also "unanswered" (nobody did) and
-	// "hung_up" (they left before giving an answer).
+	// "hung_up" (they left before giving an answer). "stopped": it was told to
+	// stop (the "stop" command).
 	Status        string
 	Transcription string
 	Speaker       string
@@ -137,8 +138,11 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	turn, err := e.Brain.AcquireNode(ctx, cfg.NodeID, cfg.Priority)
 	if err != nil {
 		status := "error"
-		if errors.Is(err, audionode.ErrUnanswered) {
+		switch {
+		case errors.Is(err, audionode.ErrUnanswered):
 			status = "unanswered"
+		case errors.Is(err, brain.ErrStopped):
+			status = "stopped"
 		}
 		return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: err.Error()}
 	}
@@ -146,7 +150,7 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	// Run the whole flow on the turn's context: an intercom call that takes the
 	// node over cancels it, ending the ask cleanly with a clear reason instead of
 	// letting it listen to (or answer) the people talking on the intercom. So
-	// does whoever answered the node hanging up.
+	// does whoever answered the node hanging up, and a stop.
 	requestCtx := ctx
 	ctx = turn.Context()
 	defer func() {
@@ -160,6 +164,9 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		case turn.HungUp():
 			result.Status = "hung_up"
 			result.ErrorMessage = audionode.ErrHungUp.Error()
+		case turn.Stopped():
+			result.Status = "stopped"
+			result.ErrorMessage = brain.ErrStopped.Error()
 		default:
 			return
 		}

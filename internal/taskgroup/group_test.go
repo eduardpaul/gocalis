@@ -57,3 +57,31 @@ func TestParentCancellationReachesTask(t *testing.T) {
 		t.Fatal("parent cancellation did not propagate")
 	}
 }
+
+func TestStartBriefGetsInWhenFull(t *testing.T) {
+	group := New(context.Background(), 1)
+	_, finish, err := group.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, brief, err := group.StartBrief(context.Background())
+	if err != nil {
+		t.Fatalf("brief task = %v", err)
+	}
+	finish()
+	// It took no slot, and is joined all the same.
+	_, finish, err = group.Start(context.Background())
+	if err != nil {
+		t.Fatalf("a brief task took a slot: %v", err)
+	}
+	finish()
+	closed := make(chan struct{})
+	go func() { group.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close did not wait for the brief task")
+	case <-time.After(20 * time.Millisecond):
+	}
+	brief()
+	<-closed
+}

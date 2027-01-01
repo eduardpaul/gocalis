@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log"
 	"sync/atomic"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
 	"gocalis/internal/audio"
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/logx"
 	"gocalis/internal/protocol"
@@ -302,7 +304,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	log.Printf("[Node:%s] TTS: Routing wake reply through brain: \"%s\"\n", t.node.NodeID, replyText)
 	// In a call the reply is for the node alone.
-	if err := t.speak(wakeCtx, replyText); err != nil {
+	if err := t.speak(wakeCtx, replyText); err != nil && !errors.Is(err, brain.ErrStopped) {
 		log.Printf("[Node:%s] TTS: Failed to play wake reply: %v\n", t.node.NodeID, err)
 	}
 }

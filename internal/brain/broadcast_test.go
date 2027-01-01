@@ -28,7 +28,7 @@ type failedAudio struct {
 	err error
 }
 
-func (a *failedAudio) Play(context.Context, []int16, int) error { return a.err }
+func (a *failedAudio) PlayStream(context.Context, audionode.PCM16Source) error { return a.err }
 
 func TestBroadcastSynthesizesOnceAndKeepsSharedPCMImmutable(t *testing.T) {
 	tts := &countingTTS{}
