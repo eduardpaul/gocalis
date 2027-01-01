@@ -153,6 +153,20 @@ Silero wrapper starts speech at a probability of 0.5 and ends it below 0.35
 (hysteresis), and needs 0.25 s of speech to start, so a cough does not restart
 the silence count.
 
+### Two devices in one room (`kws.room`)
+
+Two devices that hear the same "Ambrosio" each started a turn: two chimes, and
+the command carried out twice, once as the worse microphone heard it
+(2026-12-31 and 2027-01-01, a speakerphone and a ReSpeaker Lite, 0.1 to 0.3 s
+apart). With the same `room` on both, the first whose wake word passes the
+second opinion takes the turn, and the other drops its own in silence. A device
+the check refused takes nothing, so the other still answers. The room is free
+again when the turn is over, and 2 s after the wake word at the earliest: a
+device on Wi-Fi may hear it late.
+
+First come is not best heard: levels of different microphones do not compare.
+In an intercom call the setting does not apply.
+
 ### The recognizer as a second spotter (`kws.asr_fallback`)
 
 ```yaml

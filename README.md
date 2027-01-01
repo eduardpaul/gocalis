@@ -468,7 +468,7 @@ tries a node's engine on a recording.
 
 ### Wake word: second opinion, one breath, VAD gain, the recognizer as a spotter
 
-Five per-node options under `kws:`, after Home Assistant's Voice Support app
+Six per-node options under `kws:`, after Home Assistant's Voice Support app
 ([details and measurements](docs/wake-word.md)):
 
 - `verify.enabled: true` — the ASR model transcribes the 1.5 s before each
@@ -492,6 +492,12 @@ Five per-node options under `kws:`, after Home Assistant's Voice Support app
   is off. The log says the wake word's level at each turn. A television as loud
   at the microphone as the speaker still keeps the turn open, and a small value
   ends it on a speaker who lowers their voice.
+
+- `room: salon` — for two devices in one room: of the nodes with the same
+  `room`, only the first whose wake word stands answers, and the others leave it
+  the turn (no chime, no event; the log says so). Until that turn is over the
+  others do not answer a wake word at all. A node in an intercom call answers in
+  any case, and does not keep the others from it.
 
 - `asr_fallback: {enabled: true}` — for a microphone the keyword spotter
   hears badly (a narrowband camera): every utterance the spotter did not fire

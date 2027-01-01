@@ -525,6 +525,11 @@ type KWSConfig struct {
 	// speaker who lowers their voice.
 	IgnoreQuieterDB float64 `yaml:"ignore_quieter_db"`
 
+	// Room names the room the node is in, for devices that hear the same
+	// person: of the nodes with the same room, only the first whose wake word
+	// stands answers it. Empty: the node answers by itself.
+	Room string `yaml:"room"`
+
 	// ASRFallback makes the speech recognizer a second spotter, for a
 	// microphone the keyword spotter hears badly. Off unless enabled.
 	ASRFallback ASRFallbackConfig `yaml:"asr_fallback"`

@@ -10,6 +10,7 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
 	"gocalis/internal/audio"
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/logx"
 	"gocalis/internal/protocol"
@@ -50,6 +51,11 @@ type wakeTurn struct {
 	// said after the phrase, "" when the wake phrase came alone.
 	heard   string
 	command string
+
+	// detected is when the node heard the wake word, and rooms tells whether
+	// another device in its room (kws.room) answers it.
+	detected time.Time
+	rooms    *brain.Rooms
 
 	ask      asker
 	sessions *session.Registry
@@ -153,6 +159,17 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 				spotted = after
 			}
 		}
+	}
+
+	// One answer a room: another device in it may have this wake word already.
+	// In a call it is the node that heard it that is meant ("cuelga").
+	if !t.inCall {
+		release, by, ok := t.rooms.Take(t.node.KWS.Room, t.node.NodeID, t.detected)
+		if !ok {
+			log.Printf("[Node:%s] Wake word left to '%s', in the same room\n", t.node.NodeID, by)
+			return
+		}
+		defer release()
 	}
 
 	// The recognizer found the wake phrase with a command after it, in the

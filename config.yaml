@@ -252,6 +252,9 @@ nodes:
       # Speech this many dB below the wake word does not count in the turn: a
       # television does not keep it open. 0: off.
       ignore_quieter_db: 0
+      # Devices that hear the same person: of the nodes with the same room only
+      # the first whose wake word stands answers.
+      # room: salon
       # The recognizer as a second spotter, for a microphone the keyword
       # spotter hears badly (a narrowband camera): every utterance the spotter
       # did not fire on is transcribed, and a wake phrase in it (verify.phrases)

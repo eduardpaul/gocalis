@@ -12,6 +12,7 @@ import (
 	"gocalis/internal/ai"
 	"gocalis/internal/ask"
 	"gocalis/internal/audionode"
+	"gocalis/internal/brain"
 	"gocalis/internal/config"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
@@ -151,6 +152,8 @@ func newTurn(t *testing.T, setup turnSetup) (*wakeTurn, *fakeAsk, *wakeEvents, *
 		verifier:  ai.NewWakeVerifier(&fakeASR{text: setup.heard, err: setup.asrErr}, nodeCfg.KWS.Verify, "es", 10),
 		postroll:  wakeflow.SecondsToSamples(nodeCfg.KWS.Verify.PostRollSeconds),
 		oneBreath: setup.oneBreath,
+		detected:  time.Now(),
+		rooms:     &brain.Rooms{},
 		ask:       asker,
 		sessions:  sessions,
 		events:    events,
@@ -380,5 +383,40 @@ func TestWakeTurnQuietCommandIsNotCut(t *testing.T) {
 		if ev := events.last(); ev.Text != "enciende la luz." {
 			t.Fatalf("check heard %q: wake = %+v", heard, ev)
 		}
+	}
+}
+
+// Two devices in one room hear the same wake word: the first whose check
+// accepts it answers, and the other drops its turn without an event.
+func TestWakeTurnOneAnswerARoom(t *testing.T) {
+	setup := turnSetup{verify: true, heard: "ambrosio", oneBreath: true, speech: commandAt,
+		results: []ask.Result{{Status: "success", Transcription: "Ambrosio, enciende la luz."}}}
+	first, firstAsk, firstEvents, _ := newTurn(t, setup)
+	second, secondAsk, secondEvents, sessions := newTurn(t, setup)
+	refused, _, _, _ := newTurn(t, turnSetup{verify: true, heard: "la alfombra", oneBreath: true, speech: commandAt})
+	for i, turn := range []*wakeTurn{refused, first, second} {
+		turn.node.NodeID = []string{"refused", "first", "second"}[i]
+		turn.node.KWS.Room, turn.rooms = "salon", first.rooms
+	}
+
+	refused.run(context.Background()) // takes nothing
+	first.run(context.Background())
+	second.run(context.Background())
+	if len(firstAsk.calls) != 1 || !slices.Equal(firstEvents.names(), []string{"wake"}) {
+		t.Fatalf("the first device: %d turns, events %v", len(firstAsk.calls), firstEvents.names())
+	}
+	if len(secondAsk.calls) != 0 || len(secondEvents.names()) != 0 {
+		t.Fatalf("the second device answered too: %d turns, events %v", len(secondAsk.calls), secondEvents.names())
+	}
+	if n := sessions.ActiveCount(testNode); n != 0 {
+		t.Fatalf("the second device's capture is still registered (%d sessions)", n)
+	}
+
+	// In a call the node that heard it is meant.
+	inCall, inCallAsk, _, _ := newTurn(t, setup)
+	inCall.node.NodeID, inCall.node.KWS.Room, inCall.rooms, inCall.inCall = "third", "salon", first.rooms, true
+	inCall.run(context.Background())
+	if len(inCallAsk.calls) != 1 {
+		t.Fatal("a node in a call left its wake word to another device")
 	}
 }
