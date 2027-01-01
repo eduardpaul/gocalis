@@ -25,13 +25,19 @@ func (s testTTS) SynthesizeToStream(context.Context, string, ai.JobOptions) (ai.
 func (s testTTS) SynthesizeToFile(context.Context, string, string, ai.JobOptions) error { return s.err }
 func (s testTTS) Close()                                                                {}
 
-type testASR struct{ samples []float32 }
+type testASR struct {
+	samples []float32
+	err     error
+}
 
 func (s *testASR) TranscribeSamples(ctx context.Context, samples []float32, _ int, _ ai.JobOptions) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	s.samples = append([]float32(nil), samples...)
+	if s.err != nil {
+		return "", s.err
+	}
 	return "heard speech", nil
 }
 func (s *testASR) TranscribeFile(context.Context, string, ai.JobOptions) (string, error) {

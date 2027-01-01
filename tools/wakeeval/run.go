@@ -493,7 +493,7 @@ func (w *worker) run(s *stream) result {
 		for pos := at; pos+chunk <= len(x) && follow.Fed() < wakeflow.Samples(wakeflow.FollowWindow); pos += chunk {
 			follow.FeedPCM(x[pos:pos+chunk], flags[pos/chunk])
 		}
-		follows[at] = wakeflow.SpeechFollows(follow)
+		follows[at] = wakeflow.SpeechFollows(wakeflow.WakeAudio(pre), follow)
 		return v, follows[at]
 	}
 

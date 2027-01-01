@@ -213,6 +213,9 @@ func TestWakeTurnOneBreath(t *testing.T) {
 	if asker.calls[0].Continuation != follow || !asker.stillThere[0] {
 		t.Fatal("the turn did not take over the live follow capture")
 	}
+	if answered := asker.calls[0].Answered; !answered("Ambrosio, enciende la luz.") || answered("Ambrosio.") || answered("") {
+		t.Fatal("the turn ends with its chime when a command was said, and only then")
+	}
 	if !asker.continued[0] || turn.continuing.Load() {
 		t.Fatalf("the VAD hold was %v during the turn and %v after it", asker.continued[0], turn.continuing.Load())
 	}

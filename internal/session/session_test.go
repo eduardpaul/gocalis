@@ -1,6 +1,9 @@
 package session
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestSessionCaptureLifecycle(t *testing.T) {
 	s := New("s1", "node1")
@@ -141,14 +144,8 @@ func TestContinuationKeepsEverythingAndCountsSpeech(t *testing.T) {
 	if got := len(s.Snapshot()); got != 5*320 {
 		t.Fatalf("Snapshot holds %d samples, want all %d", got, 5*320)
 	}
-	if got := s.SpeechBetween(0, s.Fed()); got != 3*320 {
-		t.Errorf("SpeechBetween(all) = %d", got)
-	}
-	if got := s.SpeechBetween(320+160, s.Fed()); got != 160+320+320 {
-		t.Errorf("SpeechBetween(mid-run, end) = %d", got)
-	}
-	if got := s.SpeechBetween(320+160, 4*320); got != 160+320 {
-		t.Errorf("SpeechBetween(mid-run, before the last run) = %d", got)
+	if got, want := s.SpeechRuns(), [][2]int{{320, 3 * 320}, {4 * 320, 5 * 320}}; !slices.Equal(got, want) {
+		t.Errorf("SpeechRuns = %v, want %v", got, want)
 	}
 	if started, last := s.SpeechActivity(); started.IsZero() || last.IsZero() {
 		t.Error("a continuation starts with speech under way")
