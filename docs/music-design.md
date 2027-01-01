@@ -122,7 +122,8 @@ A node is claimed for a *use*:
 | `listening` | either of those two, while the person is to speak |
 | `heard` | a sound that may be the wake word, until that is decided |
 | `alert` | what somebody has to react to: alarms, timers, a warning |
-| `announcement` | a `tts` that answers nobody; a clip |
+| `announcement` | a `tts` that answers nobody |
+| `clip` | a recording that answers nobody, as `play` sends |
 | `media` | music, radio, podcasts |
 
 ### The table
@@ -145,6 +146,8 @@ rest about one that is there.
 - **Ducked:** 20 dB quieter, in 100 ms; back in 500 ms.
 - **Paused:** the sound stops and keeps its position.
 - **Muted:** the sound runs on unheard.
+- **A `clip`** is like an `announcement`, in its row and its column, except that the wake word does not cut it: gocalis
+  cannot know whether the recording says the wake word.
 - **Whoever ends another** gets in once that one has let go.
 - **What waits** goes by `priority`, then by arrival. Texts, clips and questions share one order, so that a client's
   `tts`, `tts`, `ask` stays in that order. A conversation begun by the wake word goes before all of them, and a call
@@ -541,7 +544,7 @@ With no `speaker` block a node sounds as it does today.
 | Today | New |
 |---|---|
 | `tts` (`speechTurn`) | `announcement`; with a `conversation_id`, part of that conversation |
-| `play` (`ordinaryTurn`) | a playback, `announcement` unless it has another `role` |
+| `play` (`ordinaryTurn`) | a playback: `clip` (`announcement` when it has texts only) unless it has another `role` |
 | `ask` (`ordinaryTurn`) | `asked` |
 | Wake word turn (`overSpeechTurn`) | `heard` from the detection on, `woken` once confirmed |
 | Intercom (`exclusiveTurn`) | `call` |
@@ -549,7 +552,7 @@ With no `speaker` block a node sounds as it does today.
 | `AcquireNode` and its three variants | one `Acquire` with a claim |
 | `Turn` | the same name: a grant with its node connected, and answered where somebody has to |
 | `nodeQueue.expect`, `over` (a broadcast still being synthesized) | `Focus.Expect` |
-| `Speaking()`, `StopSpeech()` | the holder of `announcement`, which a `play` is too: the wake word cuts a clip as it does a text |
+| `Speaking()`, `StopSpeech()` | the holder of `announcement` |
 | `IDLE`, `LISTENING`, `PROCESSING`, `CHALLENGING` | states of the conversation |
 | `SPEAKING` | `sounding`, and `Audible` for the half-duplex gate |
 | `INTERCOM`, `RINGING` | `call`, and the call's own state |

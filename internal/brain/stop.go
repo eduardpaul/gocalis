@@ -4,22 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
+
+	"gocalis/internal/focus"
 )
 
 // StoppedError is what a speak or play request that was stopped fails with. It
-// is an ErrStopped.
+// is an focus.ErrStopped.
 type StoppedError struct {
 	// Played is about how much of it was heard.
 	Played time.Duration
 }
 
 func (e *StoppedError) Error() string {
-	return fmt.Sprintf("%v after %.1f s", ErrStopped, e.Played.Seconds())
+	return fmt.Sprintf("%v after %.1f s", focus.ErrStopped, e.Played.Seconds())
 }
 
-func (e *StoppedError) Unwrap() error { return ErrStopped }
+func (e *StoppedError) Unwrap() error { return focus.ErrStopped }
 
 // Stop cuts short what a node is doing, or with nodeID "all" what every node
 // is: a speak, a play or an ask, also while its node connects or rings. With
@@ -42,7 +45,7 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	}
 	var stopped []string
 	for _, h := range handles {
-		if h.queue.stop(false, queued) {
+		if h.Focus.Stop(stoppable, queued) {
 			stopped = append(stopped, h.Node.NodeID)
 		}
 	}
@@ -50,23 +53,30 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	return stopped, nil
 }
 
-// StopSpeech stops a tts the node is saying, and nothing else.
-func (h *NodeHandle) StopSpeech() bool { return h.queue.stop(true, false) }
+// stoppable tells whether a use is one that Stop ends.
+func stoppable(u focus.Use) bool {
+	return u == focus.Announcement || u == focus.Clip || u == focus.Alert || u.Conversation()
+}
 
-// Speaking tells whether the node's turn is a tts: not a play, the prompt of an
-// ask or an intercom call.
-func (h *NodeHandle) Speaking() bool { return h.queue.speaking() }
+// StopSpeech stops a text that the node says, and nothing else.
+func (h *NodeHandle) StopSpeech() bool {
+	return h.Focus.Stop(func(u focus.Use) bool { return u == focus.Announcement }, false)
+}
 
-// say takes the node for a tts (speechTurn) or play (ordinaryTurn) and runs play
-// on it, which tells in heard how much of it was. Stopped, at whatever point, it fails with a StoppedError.
-func (b *Brain) say(ctx context.Context, handle *NodeHandle, priority int, kind turnKind, play func(ctx context.Context, heard *time.Duration) error) error {
+// Speaking tells whether the node says a text: not a clip, the prompt of an ask or
+// an intercom call.
+func (h *NodeHandle) Speaking() bool { return slices.Contains(h.Focus.Uses(), focus.Announcement) }
+
+// say takes the node for c, a text or a clip, and runs play on it, which tells in
+// heard how much of it was. Stopped, at whatever point, it fails with a StoppedError.
+func (b *Brain) say(ctx context.Context, handle *NodeHandle, c focus.Claim, play func(ctx context.Context, heard *time.Duration) error) error {
 	var heard time.Duration
-	turnCtx, release, err := b.take(ctx, handle, priority, kind)
+	turn, err := b.take(ctx, handle, c)
 	if err == nil {
-		defer release()
-		err = turnErr(turnCtx, play(turnCtx, &heard))
+		defer turn.Release()
+		err = focus.Reason(turn.ctx, play(turn.ctx, &heard))
 	}
-	if errors.Is(err, ErrStopped) {
+	if errors.Is(err, focus.ErrStopped) {
 		return &StoppedError{Played: heard}
 	}
 	return err

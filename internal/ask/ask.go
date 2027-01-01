@@ -18,6 +18,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 	"gocalis/internal/session"
 )
@@ -149,13 +150,13 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 	turn := cfg.Turn
 	if turn == nil {
 		var err error
-		turn, err = e.Brain.AcquireNode(ctx, cfg.NodeID, cfg.Priority)
+		turn, err = e.Brain.Acquire(ctx, cfg.NodeID, focus.Claim{Use: focus.Asked, Priority: cfg.Priority})
 		if err != nil {
 			status := "error"
 			switch {
 			case errors.Is(err, audionode.ErrUnanswered):
 				status = "unanswered"
-			case errors.Is(err, brain.ErrStopped):
+			case errors.Is(err, focus.ErrStopped):
 				status = "stopped"
 			}
 			return Result{ContextID: cfg.ContextID, NodeID: cfg.NodeID, Status: status, ErrorMessage: err.Error()}
@@ -176,13 +177,13 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (result Result) {
 		switch {
 		case turn.Preempted():
 			result.Status = "error"
-			result.ErrorMessage = brain.ErrPreempted.Error()
+			result.ErrorMessage = focus.ErrPreempted.Error()
 		case turn.HungUp():
 			result.Status = "hung_up"
 			result.ErrorMessage = audionode.ErrHungUp.Error()
 		case turn.Stopped():
 			result.Status = "stopped"
-			result.ErrorMessage = brain.ErrStopped.Error()
+			result.ErrorMessage = focus.ErrStopped.Error()
 		default:
 			return
 		}

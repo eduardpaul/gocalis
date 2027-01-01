@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"gocalis/internal/focus"
 )
 
 // The wake word's turn cuts a speech and goes before what waits, but waits for
@@ -14,7 +16,7 @@ func TestAcquireOverSpeech(t *testing.T) {
 	s, h := registerSpeaker(t, b, "kitchen")
 	first := make(chan error, 1)
 	go func() {
-		first <- b.say(context.Background(), h, 10, speechTurn, func(ctx context.Context, heard *time.Duration) error {
+		first <- b.say(context.Background(), h, focus.Claim{Use: focus.Announcement, Priority: 10}, func(ctx context.Context, heard *time.Duration) error {
 			return playSamplesToHandle(ctx, h, clip(1, 10), 16000, heard)
 		})
 	}()
@@ -25,7 +27,7 @@ func TestAcquireOverSpeech(t *testing.T) {
 	second := play(b, "kitchen", 2, 0.02)
 	eventually(t, "the second waits", func() bool { return waiting(h) == 1 })
 
-	turn, err := b.AcquireNodeOverSpeech(context.Background(), "kitchen", 10)
+	turn, err := b.Acquire(context.Background(), "kitchen", focus.Claim{Use: focus.Woken, Priority: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +41,7 @@ func TestAcquireOverSpeech(t *testing.T) {
 
 	next := make(chan *Turn, 1)
 	go func() {
-		turn, _ := b.AcquireNodeOverSpeech(context.Background(), "kitchen", 10)
+		turn, _ := b.Acquire(context.Background(), "kitchen", focus.Claim{Use: focus.Woken, Priority: 10})
 		next <- turn
 	}()
 	eventually(t, "the next turn waits", func() bool { return waiting(h) == 2 })
@@ -50,40 +52,5 @@ func TestAcquireOverSpeech(t *testing.T) {
 	(<-next).Release()
 	if err := outcome(t, second); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// A tts that waits does not start over the command, however urgent it is. A turn
-// that is not one keeps its place by priority.
-func TestOverSpeechGoesBeforeAnyWaitingSpeech(t *testing.T) {
-	q := newNodeQueue()
-	h := &NodeHandle{queue: q}
-	_, release, err := q.acquire(context.Background(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	order := make(chan string, 4)
-	wait := func(name string, priority int, kind turnKind) {
-		before := waiting(h)
-		go func() {
-			_, release, err := q.acquireMode(context.Background(), priority, kind)
-			if err != nil {
-				name = err.Error()
-			} else {
-				defer release()
-			}
-			order <- name
-		}()
-		eventually(t, name+" waits", func() bool { return waiting(h) == before+1 })
-	}
-	wait("urgent tts", 20, speechTurn)
-	wait("the wake word's turn", 5, overSpeechTurn)
-	wait("more urgent tts", 30, speechTurn)
-	wait("urgent ask", 10, ordinaryTurn)
-	release()
-	for _, want := range []string{"urgent ask", "the wake word's turn", "more urgent tts", "urgent tts"} {
-		if got := <-order; got != want {
-			t.Errorf("%s had the node; want %s", got, want)
-		}
 	}
 }

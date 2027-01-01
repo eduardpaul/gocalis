@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gocalis/internal/audionode"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 )
 
@@ -107,7 +108,7 @@ func TestAskAndIntercomTurnsHoldAnOnDemandNode(t *testing.T) {
 	b := New(&countingTTS{})
 	d, _ := registerDemand(t, b, "door")
 
-	turn, err := b.AcquireNode(context.Background(), "door", 0)
+	turn, err := b.Acquire(context.Background(), "door", focus.Claim{Use: focus.Asked})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestAskAndIntercomTurnsHoldAnOnDemandNode(t *testing.T) {
 		t.Fatalf("after the ask: %d holds", holds)
 	}
 
-	call, err := b.AcquireNodeIntercom(context.Background(), "door")
+	call, err := b.Acquire(context.Background(), "door", focus.Claim{Use: focus.Call})
 	if err != nil {
 		t.Fatal(err)
 	}

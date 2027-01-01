@@ -10,6 +10,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 )
 
@@ -190,8 +191,8 @@ func TestACallThatRingsEndsOnceThePhoneIsFree(t *testing.T) {
 	rig.waitForEvent(t, "intercom_ended", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	turn, err := rig.brain.AcquireNode(ctx, "P", 0)
-	if errors.Is(err, brain.ErrIntercomActive) {
+	turn, err := rig.brain.Acquire(ctx, "P", focus.Claim{Use: focus.Asked})
+	if errors.Is(err, focus.ErrIntercomActive) {
 		t.Fatalf("the phone is still taken over after the call ended: %v", err)
 	}
 	if err == nil {

@@ -10,6 +10,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 	"gocalis/internal/session"
 )
@@ -109,7 +110,7 @@ func TestPromptFailureReleasesNodeAndRestoresState(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	turn, err := b.AcquireNode(ctx, "test", 0)
+	turn, err := b.Acquire(ctx, "test", focus.Claim{Use: focus.Asked})
 	if err != nil {
 		t.Fatal("turn was not released:", err)
 	}
@@ -190,7 +191,7 @@ func TestIntercomEndsAskCleanly(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	turn, err := b.AcquireNodeIntercom(ctx, "test")
+	turn, err := b.Acquire(ctx, "test", focus.Claim{Use: focus.Call})
 	if err != nil {
 		t.Fatalf("intercom could not take the node over: %v", err)
 	}
@@ -198,7 +199,7 @@ func TestIntercomEndsAskCleanly(t *testing.T) {
 
 	select {
 	case result := <-done:
-		if result.Status != "error" || result.ErrorMessage != brain.ErrPreempted.Error() {
+		if result.Status != "error" || result.ErrorMessage != focus.ErrPreempted.Error() {
 			t.Fatalf("result = %+v, want the preemption error", result)
 		}
 	case <-time.After(2 * time.Second):
@@ -260,7 +261,7 @@ func TestStopEndsAskWithTheCommandInHand(t *testing.T) {
 	defer p.Close()
 	b.RegisterNode("test", &brain.NodeHandle{Node: p, Audio: &audionode.Stub{}})
 	defer b.UnregisterNode("test")
-	turn, err := b.AcquireNode(context.Background(), "test", 0)
+	turn, err := b.Acquire(context.Background(), "test", focus.Claim{Use: focus.Asked})
 	if err != nil {
 		t.Fatal(err)
 	}

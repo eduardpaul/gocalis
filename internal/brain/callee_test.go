@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gocalis/internal/audionode"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 )
 
@@ -120,7 +121,7 @@ func TestHangingUpEndsTheTurn(t *testing.T) {
 	// Nobody is on the phone any more: the next turn rings again.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	turn, err := b.AcquireNode(ctx, "phone", 0)
+	turn, err := b.Acquire(ctx, "phone", focus.Claim{Use: focus.Asked})
 	if err == nil {
 		turn.Release()
 		t.Fatal("a turn started with nobody on the phone and nobody answering")
@@ -136,7 +137,7 @@ func TestAnIntercomCallHangsUpWhenItIsOver(t *testing.T) {
 	registerPhone(t, b, "phone", phone)
 	phone.PickUp()
 
-	turn, err := b.AcquireNodeIntercom(context.Background(), "phone")
+	turn, err := b.Acquire(context.Background(), "phone", focus.Claim{Use: focus.Call})
 	if err != nil {
 		t.Fatal(err)
 	}

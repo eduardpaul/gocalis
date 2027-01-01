@@ -15,6 +15,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 )
 
 // Two rooms with the door open: each microphone hears the person, and what the
@@ -198,7 +199,7 @@ func TestTheWakeWordOverSpeechInTwoRooms(t *testing.T) {
 					default:
 						err = b.Speak(ctx, id, text, 0, brain.CallReject)
 					}
-					if errors.Is(err, brain.ErrStopped) {
+					if errors.Is(err, focus.ErrStopped) {
 						mu.Lock()
 						cut = append(cut, id)
 						mu.Unlock()

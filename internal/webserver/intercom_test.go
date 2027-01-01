@@ -16,6 +16,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/httpsec"
 	"gocalis/internal/intercom"
 	"gocalis/internal/node"
@@ -219,7 +220,7 @@ func TestIntercomWSPagesShareACall(t *testing.T) {
 	}
 
 	// The call goes on for the first page and the node.
-	if err := b.PlaySamples(t.Context(), "door", []int16{1}, 16000, 0, brain.CallReject); !errors.Is(err, brain.ErrIntercomActive) {
+	if err := b.PlaySamples(t.Context(), "door", []int16{1}, 16000, 0, brain.CallReject); !errors.Is(err, focus.ErrIntercomActive) {
 		t.Fatalf("PlaySamples during the call = %v, want ErrIntercomActive", err)
 	}
 
@@ -286,7 +287,7 @@ func TestIntercomWSListenOnly(t *testing.T) {
 	if runLength(heard, 16383) < 3 {
 		t.Fatal("the listening page did not hear the node")
 	}
-	if err := b.PlaySamples(t.Context(), "door", []int16{1}, 16000, 0, brain.CallReject); !errors.Is(err, brain.ErrIntercomActive) {
+	if err := b.PlaySamples(t.Context(), "door", []int16{1}, 16000, 0, brain.CallReject); !errors.Is(err, focus.ErrIntercomActive) {
 		t.Fatalf("PlaySamples = %v: the call did not last", err)
 	}
 }

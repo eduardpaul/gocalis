@@ -13,6 +13,7 @@ import (
 	"gocalis/internal/audio"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/logx"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
@@ -69,7 +70,7 @@ type wakeTurn struct {
 	speak func(ctx context.Context, text string) error
 	// interrupt, set with kws.wake_while_speaking, stops what the node is
 	// saying once the wake word stands, and with AutoAsk returns the node, taken
-	// for the turn, or why it could not be (brain.ErrStopped: it was told to stop
+	// for the turn, or why it could not be (focus.ErrStopped: it was told to stop
 	// while it waited).
 	interrupt func(ctx context.Context) (*brain.Turn, error)
 
@@ -233,7 +234,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 		if err != nil {
 			log.Printf("[Node:%s] The wake word could not take the node: %v\n", t.node.NodeID, err)
 		}
-		if errors.Is(err, brain.ErrStopped) {
+		if errors.Is(err, focus.ErrStopped) {
 			// It ends as an ask that was stopped does: it does not ask for the
 			// node again.
 			t.signs.done(false)
@@ -414,7 +415,7 @@ func (t *wakeTurn) run(wakeCtx context.Context) {
 	}
 	log.Printf("[Node:%s] TTS: Routing wake reply through brain: \"%s\"\n", t.node.NodeID, replyText)
 	// In a call the reply is for the node alone.
-	if err := t.speak(wakeCtx, replyText); err != nil && !errors.Is(err, brain.ErrStopped) {
+	if err := t.speak(wakeCtx, replyText); err != nil && !errors.Is(err, focus.ErrStopped) {
 		log.Printf("[Node:%s] TTS: Failed to play wake reply: %v\n", t.node.NodeID, err)
 	}
 }

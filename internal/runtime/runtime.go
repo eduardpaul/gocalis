@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gocalis/internal/focus"
 	"gocalis/internal/taskgroup"
 	"log"
 	"net/url"
@@ -360,7 +361,7 @@ func (r *NodeRuntime) Run(ctx context.Context) {
 				handle.StopSpeech()
 				return nil, nil
 			}
-			return r.brain.AcquireNodeOverSpeech(ctx, nodeCfg.NodeID, nodeCfg.KWS.Priority)
+			return r.brain.Acquire(ctx, nodeCfg.NodeID, focus.Claim{Use: focus.Woken, Priority: nodeCfg.KWS.Priority})
 		}
 	}
 

@@ -15,6 +15,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 )
 
@@ -200,11 +201,11 @@ func TestIntercomRejectsSpeak(t *testing.T) {
 	rig.waitForState(t, "A", node.StateIntercom)
 
 	err := rig.brain.PlaySamples(context.Background(), "A", []int16{1, 2, 3}, 16000, 0, brain.CallReject)
-	if !errors.Is(err, brain.ErrIntercomActive) {
+	if !errors.Is(err, focus.ErrIntercomActive) {
 		t.Fatalf("PlaySamples during the call = %v, want ErrIntercomActive", err)
 	}
-	if _, err := rig.brain.AcquireNode(context.Background(), "B", 1000); !errors.Is(err, brain.ErrIntercomActive) {
-		t.Fatalf("AcquireNode during the call = %v, want ErrIntercomActive", err)
+	if _, err := rig.brain.Acquire(context.Background(), "B", focus.Claim{Use: focus.Asked, Priority: 1000}); !errors.Is(err, focus.ErrIntercomActive) {
+		t.Fatalf("Acquire during the call = %v, want ErrIntercomActive", err)
 	}
 
 	rig.waitForEvent(t, "intercom_ended", "")
@@ -218,7 +219,7 @@ func TestIntercomRejectsSpeak(t *testing.T) {
 func TestIntercomPreemptsTurn(t *testing.T) {
 	rig := newTestRig(t, config.IntercomConfig{DefaultTimeoutSeconds: 5})
 
-	turn, err := rig.brain.AcquireNode(context.Background(), "A", 10)
+	turn, err := rig.brain.Acquire(context.Background(), "A", focus.Claim{Use: focus.Asked, Priority: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

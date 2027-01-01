@@ -15,6 +15,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/protocol"
 	"gocalis/internal/session"
 	"gocalis/internal/wakeflow"
@@ -364,7 +365,7 @@ func TestWakeTurnCheckTranscriptDoesNotCutOneBreath(t *testing.T) {
 func TestWakeTurnStoppedWhileItWaitsForTheNode(t *testing.T) {
 	turn, asker, events, sessions := newTurn(t, turnSetup{verify: true, heard: "ambrosio apaga la luz", oneBreath: true, speech: commandAt})
 	turn.interrupt = func(context.Context) (*brain.Turn, error) {
-		return nil, fmt.Errorf("node 'door': %w", brain.ErrStopped)
+		return nil, fmt.Errorf("node 'door': %w", focus.ErrStopped)
 	}
 	turn.run(context.Background())
 	if got := events.names(); !slices.Equal(got, []string{"wake"}) || len(asker.calls) != 0 {

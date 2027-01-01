@@ -18,7 +18,7 @@ var ErrCallLeft = errors.New("node left the intercom call")
 type CallMode int
 
 const (
-	// CallReject fails the request with ErrIntercomActive.
+	// CallReject fails the request with focus.ErrIntercomActive.
 	CallReject CallMode = iota
 	// CallNode plays it in the call for that node alone, on top of what the
 	// node hears from the call.
@@ -120,9 +120,9 @@ func (b *Brain) playInCall(ctx context.Context, nodeID string, mode CallMode, cl
 }
 
 // StreamOut plays a live PCM16 source on the turn's node for the duration of an
-// intercom call. Holding the Turn (from AcquireNodeIntercom) is what makes this
+// intercom call. Holding the Turn (a focus.Call) is what makes this
 // exclusive: other speak/ask/play requests for the node fail with
-// ErrIntercomActive until the call releases it. StreamOut
+// focus.ErrIntercomActive until the call releases it. StreamOut
 // drives the node's state (INTERCOM while streaming, back to IDLE on return).
 //
 // onPlayed, when non-nil, is invoked with each chunk of PCM16 actually pushed to

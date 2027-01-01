@@ -11,6 +11,7 @@ import (
 
 	"gocalis/internal/ai"
 	"gocalis/internal/audionode"
+	"gocalis/internal/focus"
 	"gocalis/internal/node"
 )
 
@@ -79,9 +80,7 @@ func play(b *Brain, id string, value int16, seconds float64) <-chan error {
 }
 
 func waiting(h *NodeHandle) int {
-	h.queue.mu.Lock()
-	defer h.queue.mu.Unlock()
-	return h.queue.pq.Len()
+	return h.Focus.Waiting()
 }
 
 func outcome(t *testing.T, done <-chan error) error {
@@ -100,7 +99,7 @@ func wantStopped(t *testing.T, done <-chan error, least, most time.Duration) {
 	t.Helper()
 	err := outcome(t, done)
 	var stopped *StoppedError
-	if !errors.As(err, &stopped) || !errors.Is(err, ErrStopped) {
+	if !errors.As(err, &stopped) || !errors.Is(err, focus.ErrStopped) {
 		t.Fatalf("outcome = %v, want stopped", err)
 	}
 	if stopped.Played < least || stopped.Played > most {
@@ -168,7 +167,7 @@ func TestStopOfAnIdleOrUnknownNode(t *testing.T) {
 func TestStopLeavesAnIntercomCallAlone(t *testing.T) {
 	b := New(nil)
 	registerSpeaker(t, b, "door")
-	call, err := b.AcquireNodeIntercom(context.Background(), "door")
+	call, err := b.Acquire(context.Background(), "door", focus.Claim{Use: focus.Call})
 	if err != nil {
 		t.Fatal(err)
 	}

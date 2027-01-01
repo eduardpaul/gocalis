@@ -19,6 +19,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 	"gocalis/internal/plugin"
 	"gocalis/internal/protocol"
 	"gocalis/internal/runtime"
@@ -357,7 +358,7 @@ func TestInGocalis(t *testing.T) {
 	for range 2 { // the device, and the device again after a restart
 		d := connect(t, r)
 		eventually(t, "the node is in the brain", func() bool { return b.GetNodeHandle("kitchen") != nil })
-		turn, err := b.AcquireNode(context.Background(), "kitchen", 0)
+		turn, err := b.Acquire(context.Background(), "kitchen", focus.Claim{Use: focus.Asked})
 		if err != nil {
 			t.Fatal(err)
 		}

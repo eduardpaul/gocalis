@@ -4,7 +4,7 @@
 // participant is either a node (a registered audio node: the doorbell, a local
 // speakerphone) or a remote (an app or intercom web page, which streams its
 // microphone to gocalis and plays the mix gocalis sends back). Every node is taken over for
-// as long as it is in the call with brain.AcquireNodeIntercom, which preempts
+// as long as it is in the call as a focus.Call, which preempts
 // the TTS or ask turn in progress and rejects any other turn until the node
 // leaves: the call's mix is the only audio sent to that node's speaker, through
 // the node's normal output path (for the doorbell, the one WHIP talkback track
@@ -37,6 +37,7 @@ import (
 	"gocalis/internal/audionode"
 	"gocalis/internal/brain"
 	"gocalis/internal/config"
+	"gocalis/internal/focus"
 )
 
 // MaxParticipants bounds one call (nodes plus remotes); each participant costs a
@@ -773,11 +774,11 @@ func (c *call) open() {
 // startTones plays the ring-back tone to every node of the call that is not
 // being rung, until the call is answered or ends, or the node leaves.
 //
-// The tone is played in background turns (brain.AcquireNodeBackground), one
+// The tone is played in turns of its own (focus.Tone), one
 // per tone, not by taking the nodes over. While the call waits its nodes are
 // not in it yet: they must keep working for everything else, as the doorbell
 // says "un momento, por favor" or asks who is there while the group is rung. A
-// background turn only plays when nobody else wants the node and gives way at
+// tone only plays when nobody else wants the node and gives way at
 // once to any turn that comes, so a speak, play or ask on the node goes ahead as
 // if the tone were not there, and the tone carries on after it. Taking the node
 // over (as the call does once live) would reject those turns, and an ordinary
@@ -812,7 +813,7 @@ func (c *call) ringBack(ctx context.Context, nodeID string) {
 	e := c.e
 	reported := false
 	for {
-		turn, err := e.brain.AcquireNodeBackground(ctx, nodeID)
+		turn, err := e.brain.Acquire(ctx, nodeID, focus.Claim{Use: focus.Tone})
 		if err == nil {
 			// As a clip played on the node: SPEAKING while it plays, which
 			// keeps a half-duplex node from hearing it.
@@ -823,7 +824,7 @@ func (c *call) ringBack(ctx context.Context, nodeID string) {
 			return
 		}
 		// Another turn wanted the node: the tone resumes after it.
-		if err != nil && !errors.Is(err, brain.ErrYielded) && !reported {
+		if err != nil && !errors.Is(err, focus.ErrYielded) && !reported {
 			reported = true
 			log.Printf("[Intercom] no ring-back tone on '%s': %v\n", nodeID, err)
 		}
@@ -1179,7 +1180,7 @@ func (c *call) acquireLater(m *nodeMember) {
 // before that, run puts every initial participant in together. It takes mu.
 func (c *call) acquire(m *nodeMember) {
 	e := c.e
-	turn, err := e.brain.AcquireNodeIntercom(m.ctx, m.id)
+	turn, err := e.brain.Acquire(m.ctx, m.id, focus.Claim{Use: focus.Call})
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
