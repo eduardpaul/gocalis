@@ -2,10 +2,54 @@ package brain
 
 import (
 	"log"
+	"slices"
 	"time"
 
 	"gocalis/internal/wakeflow"
 )
+
+// saidKept is how long what was said is remembered: the recognizer may still be
+// on an utterance of that time (kws.asr_fallback).
+const saidKept = time.Minute
+
+// saying is a text gocalis says out loud somewhere.
+type saying struct {
+	text  string
+	began time.Time
+	ended time.Time // zero while it is being said
+}
+
+// Saying tells that text is being said on some node, until the returned function
+// is called: a microphone that hears it may take it for the wake word.
+func (b *Brain) Saying(text string) (ended func()) {
+	b.saidMu.Lock()
+	defer b.saidMu.Unlock()
+	now := time.Now()
+	b.said = slices.DeleteFunc(b.said, func(s *saying) bool { return !s.ended.IsZero() && now.Sub(s.ended) > saidKept })
+	if text == "" {
+		return func() {}
+	}
+	s := &saying{text: text, began: now}
+	b.said = append(b.said, s)
+	return func() {
+		b.saidMu.Lock()
+		defer b.saidMu.Unlock()
+		s.ended = time.Now()
+	}
+}
+
+// SaidBetween is what gocalis was saying, in any room, between from and to.
+func (b *Brain) SaidBetween(from, to time.Time) []string {
+	b.saidMu.Lock()
+	defer b.saidMu.Unlock()
+	var texts []string
+	for _, s := range b.said {
+		if !s.began.After(to) && (s.ended.IsZero() || !s.ended.Before(from)) {
+			texts = append(texts, s.text)
+		}
+	}
+	return texts
+}
 
 // WakeHeard enters a wake word nodeID heard between from and to, level dBFS
 // loud: of the nodes that heard the same one, the claims let one answer. Only

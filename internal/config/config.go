@@ -503,6 +503,15 @@ type KWSConfig struct {
 	// the assistant through that speaker.
 	WakeInCall bool `yaml:"wake_in_call"`
 
+	// WakeWhileSpeaking keeps the wake word armed while the node says a tts:
+	// saying it stops that, as the "stop" command does, and the turn starts as on
+	// an idle node. Not during a play, whose words gocalis does not know, nor an
+	// ask, whose prompt has barge_in. Needs Verify, which has to hear the wake
+	// word before anything is cut, and a node that does not hear itself
+	// (echo_cancellation, or a plugin's echo_free): any other has its microphone
+	// closed while it speaks.
+	WakeWhileSpeaking bool `yaml:"wake_while_speaking"`
+
 	// Verify is the wake word's second opinion: the recognizer transcribes the
 	// audio around each detection and the detection stands only if the text
 	// holds the wake phrase. Off unless enabled.
@@ -739,6 +748,9 @@ func (c *Config) validateKWS(owner string, k *KWSConfig) error {
 	}
 	if k.ASRFallback.Enabled && (!k.Enabled || !k.Verify.Enabled || len(k.Verify.Phrases) == 0) {
 		return fmt.Errorf("%s: kws.asr_fallback needs kws.enabled and kws.verify.enabled with phrases", owner)
+	}
+	if k.WakeWhileSpeaking && (!k.Enabled || !k.Verify.Enabled) {
+		return fmt.Errorf("%s: kws.wake_while_speaking needs kws.enabled and kws.verify.enabled", owner)
 	}
 	if err := k.ASRFallback.Normalize(); err != nil {
 		return fmt.Errorf("%s: kws.asr_fallback: %w", owner, err)
@@ -1009,6 +1021,9 @@ func (c *Config) normalizeAndValidate() error {
 		}
 		if err := c.validateKWS("node "+n.NodeID, &n.KWS); err != nil {
 			return err
+		}
+		if n.KWS.WakeWhileSpeaking && !n.CancelsEcho() {
+			return fmt.Errorf("node %s: kws.wake_while_speaking needs a node that does not hear itself (echo_cancellation under audio or rtc_stream)", n.NodeID)
 		}
 		if err := validateSound(n.NodeID, n.Sound); err != nil {
 			return err

@@ -48,7 +48,18 @@ const (
 	// waits behind every other request and gives way to any that arrives
 	// while it holds the node: it is cut off with ErrYielded.
 	backgroundTurn
+	// speechTurn is an ordinary turn that only says a text (tts).
+	speechTurn
+	// overSpeechTurn is an ordinary turn that does not wait for what the node
+	// is saying: a speechTurn that holds the node is stopped (ErrStopped), and
+	// the turn goes ahead of those waiting with its own priority. Any other
+	// holder is waited for.
+	overSpeechTurn
 )
+
+// ordinary tells whether a turn of the kind waits for its node like the rest,
+// and can be stopped.
+func (k turnKind) ordinary() bool { return k != exclusiveTurn && k != backgroundTurn }
 
 // nodeQueue serializes access to a single node's audio output so that at most
 // one "turn" owns the device at a time. A turn is either a speak utterance
@@ -136,13 +147,18 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 		}
 		// Ordinary waiters must notice the takeover and leave.
 		q.cond.Broadcast()
-	} else if kind == ordinaryTurn && q.busy && q.holder == backgroundTurn {
+	} else if kind.ordinary() && q.busy && q.holder == backgroundTurn {
 		// A background turn gives way to every other.
 		q.preempt(ErrYielded)
+	} else if kind == overSpeechTurn && q.busy && q.holder == speechTurn {
+		q.preempt(ErrStopped)
 	}
 
-	w := &waiter{kind: kind, priority: priority, seq: q.seq}
 	q.seq++
+	w := &waiter{kind: kind, priority: priority, seq: q.seq}
+	if kind == overSpeechTurn {
+		w.seq = 0
+	}
 	heap.Push(&q.pq, w)
 
 	// Wake parked waiters without a watcher goroutine per queued turn.
@@ -201,20 +217,21 @@ func (q *nodeQueue) acquireMode(ctx context.Context, priority int, kind turnKind
 	}
 }
 
-// stop ends the ordinary turn that holds the node (cause ErrStopped) and, with
-// queued, the ordinary ones that wait for it. An intercom call and its tones are
-// left alone. It tells whether there was anything to stop.
-func (q *nodeQueue) stop(queued bool) bool {
+// stop ends the ordinary turn that holds the node (cause ErrStopped), only a
+// speechTurn with speechOnly, and, with queued, the ordinary ones that wait for
+// it. An intercom call and its tones are left alone. It tells whether there was
+// anything to stop.
+func (q *nodeQueue) stop(speechOnly, queued bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	stopped := false
-	if q.busy && q.turn.Err() == nil && q.holder == ordinaryTurn {
+	if q.busy && q.turn.Err() == nil && (q.holder == speechTurn || !speechOnly && q.holder.ordinary()) {
 		q.preempt(ErrStopped)
 		stopped = true
 	}
 	if queued {
 		for _, w := range q.pq {
-			if w.kind == ordinaryTurn && !w.stopped {
+			if w.kind.ordinary() && !w.stopped {
 				w.stopped, stopped = true, true
 			}
 		}
@@ -223,6 +240,13 @@ func (q *nodeQueue) stop(queued bool) bool {
 		q.cond.Broadcast()
 	}
 	return stopped
+}
+
+// speaking tells whether a speechTurn holds the node.
+func (q *nodeQueue) speaking() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.busy && q.holder == speechTurn
 }
 
 // expectedTurn is a turn whose audio is still being made: a broadcast takes its

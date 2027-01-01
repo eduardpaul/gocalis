@@ -44,7 +44,7 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	}
 	var stopped []string
 	for _, h := range handles {
-		if h.queue.stop(queued) {
+		if h.queue.stop(false, queued) {
 			stopped = append(stopped, h.Node.NodeID)
 		}
 	}
@@ -52,11 +52,18 @@ func (b *Brain) Stop(nodeID string, queued bool) ([]string, error) {
 	return stopped, nil
 }
 
-// say takes the node for a tts or play and runs play on it. Stopped, at
-// whatever point, it fails with a StoppedError.
-func (b *Brain) say(ctx context.Context, handle *NodeHandle, priority int, play func(ctx context.Context, heard *meter) error) error {
+// StopSpeech stops a tts the node is saying, and nothing else.
+func (h *NodeHandle) StopSpeech() bool { return h.queue.stop(true, false) }
+
+// Speaking tells whether the node's turn is a tts: not a play, the prompt of an
+// ask or an intercom call.
+func (h *NodeHandle) Speaking() bool { return h.queue.speaking() }
+
+// say takes the node for a tts (speechTurn) or play (ordinaryTurn) and runs play
+// on it. Stopped, at whatever point, it fails with a StoppedError.
+func (b *Brain) say(ctx context.Context, handle *NodeHandle, priority int, kind turnKind, play func(ctx context.Context, heard *meter) error) error {
 	var heard meter
-	turnCtx, release, err := b.take(ctx, handle, priority, ordinaryTurn)
+	turnCtx, release, err := b.take(ctx, handle, priority, kind)
 	if err == nil {
 		defer release()
 		err = turnErr(turnCtx, play(turnCtx, &heard))

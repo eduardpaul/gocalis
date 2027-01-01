@@ -206,6 +206,8 @@ The embedded WebSocket server listens at `/ws` (default port: `:9090`) and compl
     ```
     `reason` `other_node` means that another node, in `node_ids`, answered the
     same wake word (below, "One wake word, one room"); there is no `text`.
+    `own_voice` means that gocalis was saying the wake phrase itself, and
+    `unverified` that the check failed while the node was saying something.
 *   **Speaker identified**:
     ```json
     {
@@ -560,6 +562,29 @@ to 1.5 s apart are taken for one wake word, in a call too, so two people who say
 it in two rooms at that same moment get one answer. With a single node that has
 its wake word on nothing changes; with more, a node without `verify` answers 0.3 s
 later ([details](docs/wake-word.md#one-wake-word-one-room)).
+
+Nor does gocalis wake itself: while it says something that holds the wake phrase
+("Soy Ambrosio, ..."), in whatever room, and for 1.5 s after, detections raise
+`wake_rejected` with `reason: own_voice`. This goes by the text, so it does not
+cover a recording (`play`).
+
+#### The wake word while the node speaks
+
+`kws.wake_while_speaking: true` (off by default) has a node listen for its wake
+word while it says a `tts`. Saying it cuts that short, as the `stop` command does,
+and the turn starts as on an idle node. It needs:
+
+- `verify.enabled`: nothing is cut before the recognizer has heard the wake
+  phrase. A check that fails or hears nothing, which on an idle node accepts the
+  detection, cuts nothing.
+- a node whose microphone does not carry what it plays: `echo_cancellation` under
+  `audio` or `rtc_stream`, or a plugin's `echo_free`. Without it gocalis refuses
+  the configuration, or, for a plugin's node, logs that the option is ignored.
+
+Only the room that answers is cut: another one that is speaking goes on, as do the
+other rooms of a broadcast. A `play`, an `ask` (its prompt has `barge_in`) and an
+intercom call are not cut, and neither is a text that holds the wake phrase. Where
+another room can still be heard over the command, set `ignore_quieter_db`.
 
 ### Sound meter (lights that follow the music)
 

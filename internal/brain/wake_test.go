@@ -2,6 +2,7 @@ package brain
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -45,5 +46,32 @@ func TestANodeThatHearsTheCallAnswersLast(t *testing.T) {
 	said.Answer()
 	if ok, other := speaker.First(context.Background()); ok || other != "kitchen" {
 		t.Fatalf("the other room: %v, %q", ok, other)
+	}
+}
+
+func TestWhatWasSaidIsRememberedByItsTime(t *testing.T) {
+	b := New(nil)
+	before := time.Now()
+	time.Sleep(5 * time.Millisecond)
+	ended := b.Saying("uno")
+	b.Saying("")()
+	if got := b.SaidBetween(before, time.Now()); !slices.Equal(got, []string{"uno"}) {
+		t.Fatalf("while it is said: %q", got)
+	}
+	if got := b.SaidBetween(before.Add(-time.Second), before); len(got) != 0 {
+		t.Fatalf("before it was said: %q", got)
+	}
+	ended()
+	time.Sleep(5 * time.Millisecond)
+	if got := b.SaidBetween(time.Now(), time.Now()); len(got) != 0 {
+		t.Fatalf("after it was said: %q", got)
+	}
+	if got := b.SaidBetween(before, time.Now()); len(got) != 1 {
+		t.Fatalf("in an utterance that began before: %q", got)
+	}
+	b.said[0].ended = time.Now().Add(-2 * saidKept)
+	b.Saying("dos")
+	if len(b.said) != 1 || b.said[0].text != "dos" {
+		t.Errorf("%d texts kept", len(b.said))
 	}
 }

@@ -233,6 +233,9 @@ nodes:
       # not pick up their own speaker (hardware echo cancellation); otherwise
       # anyone in the call can wake the assistant through that speaker.
       # wake_in_call: true
+      # Hear the wake word while this node says a tts, and cut it short. Needs
+      # verify, and echo_cancellation above: the node must not hear itself.
+      # wake_while_speaking: true
       # Second opinion on the wake word (docs/wake-word.md): the ASR model
       # transcribes the 1.5 s before each detection and the detection stands
       # only if the text holds the wake phrase. Fails open: a slow or broken

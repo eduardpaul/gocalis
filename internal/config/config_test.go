@@ -72,6 +72,24 @@ func TestRejectInvalidConfiguration(t *testing.T) {
 	}
 }
 
+// kws.wake_while_speaking is for a node that does not hear itself, with a second
+// opinion to ask before anything is cut.
+func TestWakeWhileSpeakingNeeds(t *testing.T) {
+	const (
+		kws    = "    kws:\n      enabled: true\n      engine: livekit\n      model: wake.onnx\n      keyword: AMBROSIO\n      wake_while_speaking: true\n"
+		verify = "      verify:\n        enabled: true\n"
+		echo   = "    audio:\n      echo_cancellation: true\n"
+	)
+	if cfg, err := loadText(t, minimalConfig+echo+kws+verify); err != nil || !cfg.Nodes[0].KWS.WakeWhileSpeaking {
+		t.Fatalf("refused: %v", err)
+	}
+	for name, text := range map[string]string{"kws.verify": echo + kws, "echo_cancellation": kws + verify} {
+		if _, err := loadText(t, minimalConfig+text); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("without %s: %v", name, err)
+		}
+	}
+}
+
 // nemoConfig selects the NeMo transducer, which needs a joiner as well.
 var nemoConfig = strings.Replace(strings.Replace(minimalConfig, "engine: moonshine", "engine: nemo_transducer", 1),
 	"    tokens: tokens.txt", "    joiner: joiner.onnx\n    tokens: tokens.txt", 1)

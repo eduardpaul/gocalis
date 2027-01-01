@@ -122,7 +122,39 @@ much more sensitive than the others that it always wins:
 ```
 
 A node that is speaking does not listen for its wake word, so a person who talks
-to it then may be answered by the next room.
+to it then may be answered by the next room. With `wake_while_speaking` it does.
+
+### gocalis's own voice
+
+A node's echo cancellation takes out what that node plays, not what the next room
+does. A reply with the name in it ("Soy Ambrosio") is a wake word to every other
+microphone that hears it, said by a clear voice, and passes the check. So the brain
+keeps what is being said, in every room, and a detection during it or up to 1.5 s
+after is refused (`own_voice`) when the text holds the wake phrase, by the same
+comparison and `verify.phrases` the check uses. It counts for the whole text, not
+only for the moment of the name: a long reply that holds it cannot be interrupted
+by voice, and a wake word said meanwhile in any room has to be repeated.
+
+What does not hold the phrase needs nothing more: the recognizer hears something
+else and the check refuses it. A node without `verify` has only its spotter.
+
+### While the node speaks (`kws.wake_while_speaking`)
+
+Off by default. The spotter (and `asr_fallback`) stays on during a `tts`. Of what
+happens on a detection this is different:
+
+1. The speech goes on while the rooms are compared and the recognizer checks.
+2. It is cut only if the recognizer wrote the wake phrase. `fail_open` and
+   `empty` do not count here: they refuse (`unverified`, `empty`).
+3. The node is taken for the turn in the same step, so that nothing that waits for
+   it is said over the command.
+
+Rooms that hear each other were tested with two simulated ones, each with the
+other's speaker in its microphone and a spotter that fires on any voice: one
+speaking or both, a broadcast, replies with and without the name, a check that
+fails. One room at most is cut, and the answer to the command, which said the name,
+woke neither. What real microphones, and their echo cancellation at full volume,
+make of it has not been measured.
 
 ### One breath (`kws.one_breath`)
 
